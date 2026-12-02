@@ -183,10 +183,15 @@ impl Db {
     pub fn open(path: &Path) -> DbResult<Db> {
         let mut con = Connection::open(path)?;
         let had_lib = !columns(&con, "prompt_lib")?.is_empty();
-        con.execute_batch(SCHEMA)?;
-        if !had_lib {
-            // 第一次開啟有提示詞庫的版本：舊的預設組抄進來（presets 表原樣保留）
-            con.execute(&lib_from_presets_sql("main"), [now()])?;
+        if had_lib {
+            con.execute_batch(SCHEMA)?;
+        } else {
+            // 第一次開啟有提示詞庫的版本：舊的預設組抄進來（presets 表原樣保留）。
+            // 建表和搬資料在同一個交易：中途關掉或寫入失敗就整個不算，下次開啟（還是沒有 prompt_lib）會再搬一次
+            let tx = con.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.execute(&lib_from_presets_sql("main"), [now()])?;
+            tx.commit()?;
         }
         let cols = columns(&con, "images")?;
         if !cols.contains("idea") {
@@ -401,6 +406,19 @@ impl Db {
         params: &Value,
         job: Option<&str>,
     ) -> DbResult<i64> {
+        self.add_image_with_status(filename, subfolder, typ, info, params, job)
+            .map(|(id, _)| id)
+    }
+
+    pub(crate) fn add_image_with_status(
+        &self,
+        filename: &str,
+        subfolder: &str,
+        typ: &str,
+        info: &Value,
+        params: &Value,
+        job: Option<&str>,
+    ) -> DbResult<(i64, bool)> {
         let g = |k: &str| to_sql(info.get(k));
         let idea = if truthy(info.get("idea")) {
             g("idea")
@@ -441,11 +459,11 @@ impl Db {
                 // 舊紀錄的檔案已經遺失（deleted=2），新圖另開一筆（不然新圖會掛著舊的提示詞和舊縮圖，也對不到這個任務）
                 if job.is_some() && old_job.as_deref() != job {
                     self.run("UPDATE images SET deleted=2 WHERE id=?", [iid])?;
-                    return self.run(INSERT, params_from_iter(args));
+                    return self.run(INSERT, params_from_iter(args)).map(|id| (id, true));
                 }
-                Ok(iid)
+                Ok((iid, false))
             }
-            other => other,
+            other => other.map(|id| (id, true)),
         }
     }
 

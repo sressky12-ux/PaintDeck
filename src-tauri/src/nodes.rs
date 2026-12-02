@@ -290,6 +290,13 @@ pub fn input_files(nodes: &Value) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for n in nodes.as_object().into_iter().flat_map(|o| o.values()) {
         let class = n["class_type"].as_str().unwrap_or("");
+        if class == "SnapRefSimple" {
+            for key in ["reference", "reference_2", "reference_3", "reference_4", "reference_5", "reference_6", "reference_7", "reference_8"] {
+                if let Some(f) = n["inputs"][key].as_str().filter(|s| !s.is_empty() && *s != "none" && Path::new(s).file_name().and_then(|n| n.to_str()) == Some(*s)) {
+                    if !out.iter().any(|x| x == f) { out.push(f.to_owned()); }
+                }
+            }
+        }
         if !matches!(class, "LoadImage" | "LoadImageMask") {
             continue;
         }

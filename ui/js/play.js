@@ -335,8 +335,22 @@ function axisRow(k, withNone) {
   return el("div", { class: "xy-axis" }, el("b", {}, `${k} 軸`), type, lora, vals);
 }
 
+// 對照表預覽圖的 Blob 網址：換新的或關掉對話框就釋放，不然每拼一次就多佔一張 PNG 的記憶體
+let xyUrl = null;
+function dropXyUrl() {
+  if (!xyUrl) return;
+  URL.revokeObjectURL(xyUrl);
+  xyUrl = null;
+  $("#xyImg")?.removeAttribute("src");
+  $("#xyDl")?.removeAttribute("href");
+  const out = $("#xyOut");
+  if (out) out.hidden = true;
+}
+
 function buildXY() {
   const d = dialog("xyModal", "X/Y 對照表：一次比較兩種設定", "wide");
+  // 關掉（按 ✕、點背景都會把 hidden 打開）就釋放預覽圖
+  new MutationObserver(() => { if (d.m.hidden) dropXyUrl(); }).observe(d.m, { attributes: true, attributeFilter: ["hidden"] });
   d.body.append(
     el("div", { class: "muted sm" }, "用生成頁目前的所有設定（模型、提示詞、LoRA、模式），只改你選的那一兩個參數，每個組合畫一格，最後拼成一張表存進圖庫。種子沒選成軸的話，所有格子用同一個種子。"),
     axisRow("X", false), axisRow("Y", true),
@@ -509,7 +523,8 @@ async function compose(r) {
   });
   const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
   if (xyDlg) {
-    const url = URL.createObjectURL(blob);
+    dropXyUrl();
+    const url = xyUrl = URL.createObjectURL(blob);
     $("#xyImg").src = url; $("#xyDl").href = url; $("#xyOut").hidden = false;
   }
   const fd = new FormData();

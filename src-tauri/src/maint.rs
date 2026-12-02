@@ -229,6 +229,13 @@ fn write_json(path: &Path, v: &Value) -> io::Result<()> {
     std::fs::write(path, settings::to_text(v))
 }
 
+/// 先寫暫存再換名：寫到一半當掉也不會留下讀不懂的 manifest（救回清單會看不到這次）
+fn write_json_atomic(path: &Path, v: &Value) -> io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    write_json(&tmp, v)?;
+    std::fs::rename(&tmp, path)
+}
+
 // ---------------------------------------------------------------- 恢復原廠
 pub struct ResetTarget<'a> {
     pub root: &'a Path,
@@ -261,43 +268,44 @@ pub fn reset(parts: &[String], t: &ResetTarget, db: &Db) -> io::Result<Value> {
     let backup = bx.join("anima.db");
     db.with_conn(|c| c.execute("VACUUM INTO ?1", [backup.to_string_lossy()]))
         .map_err(|e| err(format!("備份資料庫失敗：{e}")))?;
+    // 第一次搬檔前就寫一份「進行中」的 manifest，之後每搬一項就更新：中途失敗（檔案被鎖、磁碟錯誤）時，
+    // 已經搬走的都記在裡面，救回清單看得到、按救回就搬得回去
+    let mp = bx.join("manifest.json");
+    let record = |moved: &Vec<Value>, complete: bool| -> io::Result<()> {
+        write_json_atomic(&mp, &json!({"name": name, "time": now(), "parts": parts, "moved": moved, "restored": false, "complete": complete}))
+    };
+    record(&moved, false)?;
+    let step = |src: &Path, dst: &Path, moved: &mut Vec<Value>| -> io::Result<()> {
+        move_logged(src, dst, moved)?;
+        record(moved, false)
+    };
     if has("gallery") {
         // ComfyUI\output 裡全部（含直接在 ComfyUI 產生的圖、_trash）
         for e in sorted_entries(t.output)? {
-            move_logged(
-                &e.path(),
-                &files.join("output").join(e.file_name()),
-                &mut moved,
-            )?;
+            step(&e.path(), &files.join("output").join(e.file_name()), &mut moved)?;
         }
         if t.thumbs.is_dir() {
             for e in sorted_entries(t.thumbs)? {
-                move_logged(
-                    &e.path(),
-                    &files.join("thumbs").join(e.file_name()),
-                    &mut moved,
-                )?;
+                step(&e.path(), &files.join("thumbs").join(e.file_name()), &mut moved)?;
             }
         }
     }
     if has("uploads") && t.input.is_dir() {
         for e in sorted_entries(t.input)? {
             if e.file_name().to_string_lossy().starts_with("aw_") && e.path().is_file() {
-                move_logged(
-                    &e.path(),
-                    &files.join("input").join(e.file_name()),
-                    &mut moved,
-                )?;
+                step(&e.path(), &files.join("input").join(e.file_name()), &mut moved)?;
             }
         }
     }
+    // 資料表一起清或都不清（交易）：清到一半失敗不會留下半套
     db.with_conn(|c| -> rusqlite::Result<()> {
+        let tx = c.unchecked_transaction()?;
         for p in &parts {
             for tb in db_tables(p) {
-                c.execute(&format!("DELETE FROM {tb}"), [])?;
+                tx.execute(&format!("DELETE FROM {tb}"), [])?;
             }
         }
-        Ok(())
+        tx.commit()
     })
     .map_err(|e| err(format!("清資料表失敗：{e}")))?;
     if has("settings") && t.settings.exists() {
@@ -315,9 +323,7 @@ pub fn reset(parts: &[String], t: &ResetTarget, db: &Db) -> io::Result<Value> {
         fresh.insert(settings::KEY.into(), json!(settings::civitai_key(&cur)));
         settings::save(t.settings, &fresh)?;
     }
-    let manifest =
-        json!({"name": name, "time": now(), "parts": parts, "moved": moved, "restored": false});
-    write_json(&bx.join("manifest.json"), &manifest)?;
+    record(&moved, true)?;
     Ok(json!({"name": name, "moved": moved.len(), "parts": parts}))
 }
 
@@ -352,8 +358,10 @@ pub fn list_resets(root: &Path) -> Vec<Value> {
         else {
             continue;
         };
+        // complete＝false：那次恢復原廠做到一半就失敗了，已經搬走的照樣可以救回（舊版的紀錄沒有這欄，都是做完的）
         out.push(json!({"name": n, "time": m["time"], "parts": m["parts"], "files": m["moved"].as_array().map(Vec::len).unwrap_or(0),
-                        "restored": m.get("restored").cloned().unwrap_or(json!(false))}));
+                        "restored": m.get("restored").cloned().unwrap_or(json!(false)),
+                        "complete": m.get("complete").cloned().unwrap_or(json!(true))}));
     }
     out
 }
@@ -519,6 +527,70 @@ pub fn undo(
 mod tests {
     use super::splitext;
     use std::path::Path;
+
+    /// 只用假資料夾（不碰真的 ComfyUI）：root、output、input、thumbs 都在暫存目錄
+    struct Fake {
+        base: std::path::PathBuf,
+    }
+    impl Fake {
+        fn new(tag: &str) -> Fake {
+            let base = std::env::temp_dir().join(format!("anima_reset_{tag}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            for d in ["root", "output", "input", "thumbs"] {
+                std::fs::create_dir_all(base.join(d)).unwrap();
+            }
+            Fake { base }
+        }
+        fn p(&self, d: &str) -> std::path::PathBuf {
+            self.base.join(d)
+        }
+    }
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn reset_writes_complete_manifest() {
+        let f = Fake::new("ok");
+        std::fs::write(f.p("output").join("a.png"), b"a").unwrap();
+        let db = crate::db::Db::open(&f.p("anima.db")).unwrap();
+        let (root, output, input, thumbs, settings) = (f.p("root"), f.p("output"), f.p("input"), f.p("thumbs"), f.p("settings.json"));
+        let t = super::ResetTarget { root: &root, output: &output, input: &input, thumbs: &thumbs, settings: &settings };
+        let r = super::reset(&["gallery".into()], &t, &db).unwrap();
+        assert_eq!(r["moved"], 1);
+        let list = super::list_resets(&root);
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0]["files"].clone(), list[0]["complete"].clone()), (serde_json::json!(1), serde_json::json!(true)));
+        assert!(!output.join("a.png").exists());
+    }
+
+    /// 中途有檔案被鎖住：已經搬走的要記在 manifest（標成沒做完），救回清單看得到、救得回來
+    #[cfg(windows)]
+    #[test]
+    fn half_done_reset_can_be_undone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = Fake::new("half");
+        std::fs::write(f.p("output").join("a.png"), b"a").unwrap();
+        std::fs::write(f.p("output").join("b.png"), b"b").unwrap();
+        let db = crate::db::Db::open(&f.p("anima.db")).unwrap();
+        let (root, output, input, thumbs, settings) = (f.p("root"), f.p("output"), f.p("input"), f.p("thumbs"), f.p("settings.json"));
+        let t = super::ResetTarget { root: &root, output: &output, input: &input, thumbs: &thumbs, settings: &settings };
+        // b.png 不讓別人讀寫刪（被別的程式鎖住）：a.png 搬走後，b.png 搬不動
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(output.join("b.png")).unwrap();
+        assert!(super::reset(&["gallery".into()], &t, &db).is_err());
+        drop(lock);
+        assert!(!output.join("a.png").exists(), "a.png 已經搬走");
+        let list = super::list_resets(&root);
+        assert_eq!(list.len(), 1, "做到一半的也要出現在救回清單");
+        assert_eq!((list[0]["files"].clone(), list[0]["complete"].clone()), (serde_json::json!(1), serde_json::json!(false)));
+        let name = list[0]["name"].as_str().unwrap().to_string();
+        let r = super::undo(&name, &root, &output, &db, &settings).unwrap();
+        assert_eq!(r["files"], 1);
+        assert_eq!(std::fs::read(output.join("a.png")).unwrap(), b"a");
+        assert!(output.join("b.png").exists());
+    }
 
     #[test]
     fn splitext_like_python() {

@@ -1802,6 +1802,8 @@ impl Core {
             .map_err(|e| PeError(format!("llama-server 啟動失敗：{e}")))?;
         let pid = child.id() as i64;
         crate::diagnostics::event("llm_process_started", json!({"pid":pid}));
+        // 綁進整個程式共用的 Job：生圖站被強制結束時 llama-server（占顯存）不會變孤兒（閒置自動關靠的是生圖站自己的執行緒）
+        crate::job::bind_child(&child);
         if !win::no_throttle(pid) {
             self.log_line("關閉節能限速失敗");
         }

@@ -6955,41 +6955,6 @@
   }
  },
  {
-  "name": "multiref anima error",
-  "params": {
-   "model": "anima-turbo-v1.1.safetensors",
-   "family": "anima",
-   "steps": 8,
-   "cfg": 1,
-   "sampler": "euler",
-   "scheduler": "simple",
-   "mode": "multiref",
-   "prompt": "x",
-   "negative": "",
-   "seed": 8,
-   "refs": [
-    {
-     "image": "init.png",
-     "role": "base"
-    },
-    {
-     "image": "odd.png",
-     "role": "outfit"
-    },
-    {
-     "image": "wide.png",
-     "role": "scene"
-    },
-    {
-     "image": "",
-     "role": "x"
-    }
-   ]
-  },
-  "offset": 0,
-  "error": "多圖參考支援 Qwen 2.1 與 MiniMax H3 Image 模型，請先切換模型"
- },
- {
   "name": "multiref empty error",
   "params": {
    "model": "NoctQ_v3_Turbo_int8.safetensors",

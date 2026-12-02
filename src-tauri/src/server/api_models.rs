@@ -6,14 +6,15 @@
 //!   POST /api/models/dirs/remove {kind, path}
 //!   POST /api/models/scan {roots?}（roots＝只掃這些資料夾，沒給＝每顆硬碟）、GET /api/models/scan、POST /api/models/scan/cancel、POST /api/models/scan/apply {dirs}
 //!   GET  /api/models/inventory             每一類有哪些模型檔＋安裝精靈清單還缺哪些
+//!   POST /api/models/delete {root, name}  永久刪除模型總覽中的檔案
 //!   POST /api/models/classify {path}       猜一個檔是哪一類
 //!   PUT  /api/models/upload?name=&kind=    檔案本體當請求內容（拖進設定頁的檔），先寫進 models\_incoming 再歸位
 //!   POST /api/models/import {path, kind}   從電腦裡的路徑複製進來
-//!   POST /api/models/place {name, kind}    _incoming 裡猜不出分類的檔，使用者選好分類後歸位
+//!   POST /api/models/place {name, kind, id?}  _incoming 裡猜不出分類的檔，使用者選好分類後歸位（id＝收件回應給的，同名檔另放時要帶）
 //!   POST /api/models/download {url, kind}、GET /api/models/downloads   貼網址下載（Hugging Face、Civitai、一般直接連結）
 //!   POST /api/models/fetch_listed {rel}   下載安裝清單裡的某個檔（生成頁缺 MOSS LoRA 時的一鍵下載）
 //!   POST /api/models/restart_comfy         重開 ComfyUI（外部資料夾改了要重開才生效；只有生圖站自己開的 ComfyUI 能重開）
-use super::{bad, blocking, internal, ok, ApiResult, Body, Shared};
+use super::{bad, blocking, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
 use crate::model_dirs::{self, Dir};
 use crate::{dl, families, settings};
 use axum::extract::{Query, State};
@@ -30,6 +31,46 @@ pub(super) fn models_root(app: &Shared) -> PathBuf {
 
 fn incoming(app: &Shared) -> PathBuf {
     models_root(app).join("_incoming")
+}
+
+/// 歸位（看同名、搬進去）一次只做一件：兩個同名檔同時歸位時，後到的看得到先到的、不會蓋掉它
+static PLACING: Mutex<()> = Mutex::new(());
+
+fn placing() -> std::sync::MutexGuard<'static, ()> {
+    PLACING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 這次收件自己的暫存資料夾 _incoming/.up_<編號>：同名的模型同時上傳、複製時各寫各的，不會互相截斷或搬走對方的檔
+fn staging(incoming: &Path) -> std::io::Result<(String, PathBuf)> {
+    std::fs::create_dir_all(incoming)?;
+    loop {
+        let id = format!("{:016x}", rand::random::<u64>());
+        let d = incoming.join(format!(".up_{id}"));
+        match std::fs::create_dir(&d) {
+            Ok(()) => return Ok((id, d)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn staging_id_ok(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 暫存資料夾裡收好的檔歸位。猜不出分類時：_incoming/<檔名> 還空著就搬過去（照舊用檔名指定分類），
+/// 被同名的佔了就留在自己的暫存資料夾、回 id，網頁指定分類時帶回來
+fn finish_staged(models: &Path, incoming: &Path, id: &str, stage: &Path, name: &str, kind: &str) -> Value {
+    let mut v = place_file(models, &stage.join(name), Some(kind), None);
+    if v["need_kind"] == true {
+        let _g = placing();
+        let flat = incoming.join(name);
+        if flat.exists() || std::fs::rename(stage.join(name), &flat).is_err() {
+            v["id"] = json!(id);
+        }
+    }
+    let _ = std::fs::remove_dir(stage); // 空了才刪得掉；還留著待選分類的檔就不動
+    v
 }
 
 fn dir_json(d: &Dir) -> Value {
@@ -151,17 +192,23 @@ pub fn other_families(comfyui: &Path) -> Map<String, Value> {
 
 /// GET /api/models/other_families：上面那個統計（20 秒內重複問不重算）
 pub async fn other_families_get(State(app): State<Shared>) -> ApiResult {
-    static CACHE: Mutex<Option<(std::time::Instant, Map<String, Value>)>> = Mutex::new(None);
-    if let Some((t, m)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if t.elapsed() < std::time::Duration::from_secs(20) {
-            return ok(json!({"other_families": m}));
-        }
-    }
     let comfyui = app.paths.comfy_root.clone();
-    let m = blocking(move || other_families(&comfyui)).await;
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), m.clone()));
+    let m = blocking(move || {
+        let mut cache = OTHER_FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((root, t, m)) = cache.as_ref() {
+            if *root == comfyui && t.elapsed() < std::time::Duration::from_secs(20) {
+                return m.clone();
+            }
+        }
+        let m = other_families(&comfyui);
+        *cache = Some((comfyui, std::time::Instant::now(), m.clone()));
+        m
+    }).await;
     ok(json!({"other_families": m}))
 }
+
+type OtherFamilies = (PathBuf, std::time::Instant, Map<String, Value>);
+static OTHER_FAMILIES: Mutex<Option<OtherFamilies>> = Mutex::new(None);
 
 pub async fn inventory(State(app): State<Shared>) -> ApiResult {
     let (comfyui, res) = (app.paths.comfy_root.clone(), app.paths.res.clone());
@@ -185,6 +232,65 @@ pub async fn inventory(State(app): State<Shared>) -> ApiResult {
     })
     .await;
     ok(v)
+}
+
+pub async fn delete(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let (Some(root), Some(name)) = (body["root"].as_str(), body["name"].as_str()) else {
+        return Err(bad("請提供模型總覽中的資料夾與檔名"));
+    };
+    let (root, name, comfyui) = (root.to_owned(), name.to_owned(), app.paths.comfy_root.clone());
+    let _g = DIRS_LOCK.lock().await;
+    blocking(move || delete_model(&comfyui, &root, &name)).await?;
+    ok(json!({"ok": true}))
+}
+
+fn delete_model(comfyui: &Path, root: &str, name: &str) -> Result<(), ApiError> {
+    let relative = Path::new(name);
+    // 總覽的檔名固定用 / 分隔；拒絕絕對路徑、跳層及 Windows 的磁碟機／替代資料流語法。
+    if root.split(['/', '\\']).any(|part| part == "..")
+        || name.contains(['\\', ':', '\0'])
+        || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || !model_dirs::is_model_file(relative)
+    {
+        return Err(bad("模型檔案路徑不合法"));
+    }
+
+    // 用總覽相同的掃描結果核對根目錄及檔名，也保留同分類同名檔的優先順序。
+    if !model_dirs::KINDS.iter().any(|(kind, _)| {
+        model_dirs::list_kind(comfyui, kind).iter().any(|f| f["root"] == root && f["name"] == name)
+    }) {
+        return Err(bad("模型總覽裡找不到這個檔案，請重新整理後再試"));
+    }
+
+    let root = Path::new(root).canonicalize().map_err(model_delete_error)?;
+    let path = root.join(relative);
+    // 允許設定好的根目錄本身是 junction，根底下則只刪一般模型檔。
+    let unsafe_path = || bad("模型檔案必須位於設定的模型資料夾底下，且路徑不能經過連結");
+    if !crate::cache::safe_path(&root, &path) {
+        return Err(unsafe_path());
+    }
+    let target = path.canonicalize().map_err(model_delete_error)?;
+    if !target.starts_with(&root) || !model_dirs::is_model_file(&target) {
+        return Err(unsafe_path());
+    }
+    if !target.metadata().map_err(model_delete_error)?.is_file() {
+        return Err(bad("只能刪除一般模型檔案"));
+    }
+    std::fs::remove_file(&target).map_err(model_delete_error)?;
+    *OTHER_FAMILIES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
+}
+
+fn model_delete_error(error: std::io::Error) -> ApiError {
+    use std::io::ErrorKind;
+    if error.kind() == ErrorKind::ResourceBusy || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))) {
+        return bad("檔案正在被使用，請先關掉 ComfyUI 或等它跑完再刪");
+    }
+    match error.kind() {
+        ErrorKind::NotFound => not_found("模型檔案已不存在，請重新整理模型總覽"),
+        ErrorKind::PermissionDenied => bad("沒有權限刪除模型檔案，請確認檔案權限以及是否正在使用"),
+        _ => internal(format!("無法刪除模型檔案：{error}")),
+    }
 }
 
 pub async fn classify(Body(body): Body) -> ApiResult {
@@ -221,6 +327,7 @@ fn place_file(models: &Path, src: &Path, kind: Option<&str>, sub: Option<&str>) 
         return json!({"name": name, "placed": false, "need_kind": true, "why": why, "family": fam});
     };
     let dst = models.join(k).join(sub.unwrap_or("")).join(&name);
+    let _g = placing();
     if dst.exists() {
         // src 一定是 _incoming 裡生圖站自己收下的那份（上傳、複製、下載來的），原檔還在使用者那邊：丟掉，免得越堆越多
         let _ = std::fs::remove_file(src);
@@ -240,9 +347,16 @@ pub async fn upload(State(app): State<Shared>, Query(q): Query<HashMap<String, S
     let name = model_name(q.get("name").map(String::as_str).unwrap_or(""))?;
     let kind = q.get("kind").cloned().unwrap_or_default();
     let dir = incoming(&app);
-    tokio::fs::create_dir_all(&dir).await.map_err(internal)?;
-    let part = dir.join(format!("{name}.part"));
-    let mut f = tokio::fs::File::create(&part).await.map_err(|e| internal(format!("建立 {} 失敗：{e}", part.display())))?;
+    let d2 = dir.clone();
+    let (id, stage) = blocking(move || staging(&d2)).await.map_err(|e| internal(format!("建立暫存資料夾失敗：{e}")))?;
+    let part = stage.join(format!("{name}.part"));
+    let mut f = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = tokio::fs::remove_dir(&stage).await;
+            return Err(internal(format!("建立 {} 失敗：{e}", part.display())));
+        }
+    };
     let mut stream = body.into_data_stream();
     let mut n: u64 = 0;
     while let Some(chunk) = stream.next().await {
@@ -250,24 +364,33 @@ pub async fn upload(State(app): State<Shared>, Query(q): Query<HashMap<String, S
             Ok(c) => c,
             Err(e) => {
                 drop(f);
-                let _ = tokio::fs::remove_file(&part).await;
+                let _ = tokio::fs::remove_dir_all(&stage).await;
                 return Err(bad(format!("上傳中斷：{e}")));
             }
         };
         n += chunk.len() as u64;
-        f.write_all(&chunk).await.map_err(|e| internal(format!("寫入失敗（硬碟滿了？）：{e}")))?;
+        if let Err(e) = f.write_all(&chunk).await {
+            drop(f);
+            let _ = tokio::fs::remove_dir_all(&stage).await;
+            return Err(internal(format!("寫入失敗（硬碟滿了？）：{e}")));
+        }
     }
-    f.flush().await.map_err(internal)?;
+    let flushed = f.flush().await;
     drop(f);
+    if let Err(e) = flushed {
+        let _ = tokio::fs::remove_dir_all(&stage).await;
+        return Err(internal(e));
+    }
     if n == 0 {
-        let _ = tokio::fs::remove_file(&part).await;
+        let _ = tokio::fs::remove_dir_all(&stage).await;
         return Err(bad("收到的檔案是空的"));
     }
-    let done = dir.join(&name);
-    let _ = tokio::fs::remove_file(&done).await;
-    tokio::fs::rename(&part, &done).await.map_err(internal)?;
+    if let Err(e) = tokio::fs::rename(&part, stage.join(&name)).await {
+        let _ = tokio::fs::remove_dir_all(&stage).await;
+        return Err(internal(e));
+    }
     let models = models_root(&app);
-    ok(blocking(move || place_file(&models, &done, Some(&kind), None)).await)
+    ok(blocking(move || finish_staged(&models, &dir, &id, &stage, &name, &kind)).await)
 }
 
 /// 從電腦裡的路徑複製進來（原本的檔不動）
@@ -280,10 +403,12 @@ pub async fn import_path(State(app): State<Shared>, Body(body): Body) -> ApiResu
     let kind = body["kind"].as_str().unwrap_or("").to_string();
     let (dir, models) = (incoming(&app), models_root(&app));
     let r = blocking(move || -> Result<Value, String> {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let tmp = dir.join(&name);
-        std::fs::copy(&src, &tmp).map_err(|e| format!("複製失敗（硬碟滿了？）：{e}"))?;
-        Ok(place_file(&models, &tmp, Some(&kind), None))
+        let (id, stage) = staging(&dir).map_err(|e| format!("建立暫存資料夾失敗：{e}"))?;
+        if let Err(e) = std::fs::copy(&src, stage.join(&name)) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(format!("複製失敗（硬碟滿了？）：{e}"));
+        }
+        Ok(finish_staged(&models, &dir, &id, &stage, &name, &kind))
     })
     .await
     .map_err(bad)?;
@@ -297,12 +422,25 @@ pub async fn place(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     if model_dirs::canonical(&kind).is_none() {
         return Err(bad("選一個分類"));
     }
-    let src = incoming(&app).join(&name);
+    // id＝收件時同名的已經在 _incoming 等分類，這份留在自己的暫存資料夾（上傳回應會帶 id）
+    let stage = match body["id"].as_str().filter(|s| !s.is_empty()) {
+        Some(id) if staging_id_ok(id) => Some(incoming(&app).join(format!(".up_{id}"))),
+        Some(_) => return Err(bad("id 不對")),
+        None => None,
+    };
+    let src = stage.as_deref().unwrap_or(&incoming(&app)).join(&name);
     if !src.is_file() {
         return Err(bad(format!("找不到 {}（可能已經歸位了）", src.display())));
     }
     let models = models_root(&app);
-    ok(blocking(move || place_file(&models, &src, Some(&kind), None)).await)
+    ok(blocking(move || {
+        let v = place_file(&models, &src, Some(&kind), None);
+        if let Some(d) = stage {
+            let _ = std::fs::remove_dir(d);
+        }
+        v
+    })
+    .await)
 }
 
 // ---------------------------------------------------------------- 貼網址下載
@@ -739,6 +877,37 @@ pub async fn fetch_listed(State(app): State<Shared>, Body(body): Body) -> ApiRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同名模型同時收件：各自的暫存資料夾、各自的檔；歸位不覆寫，第二份等分類時帶 id 找得到
+    #[test]
+    fn same_name_uploads_do_not_clobber() {
+        let base = std::env::temp_dir().join(format!("anima_models_stage_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (models, inc) = (base.join("models"), base.join("models").join("_incoming"));
+        let (id1, s1) = staging(&inc).unwrap();
+        let (id2, s2) = staging(&inc).unwrap();
+        assert_ne!(s1, s2);
+        assert!(staging_id_ok(&id1) && staging_id_ok(&id2) && !staging_id_ok("../x"));
+        // 猜不出分類的檔（不是模型格式的內容）：第一份搬到 _incoming/<名字>，第二份留在自己的暫存資料夾、回 id
+        std::fs::write(s1.join("same.safetensors"), b"first").unwrap();
+        std::fs::write(s2.join("same.safetensors"), b"second").unwrap();
+        let a = finish_staged(&models, &inc, &id1, &s1, "same.safetensors", "");
+        let b = finish_staged(&models, &inc, &id2, &s2, "same.safetensors", "");
+        assert_eq!(a["need_kind"], true, "{a}");
+        {
+            assert!(a.get("id").is_none());
+            assert_eq!(std::fs::read(inc.join("same.safetensors")).unwrap(), b"first");
+            assert_eq!(b["id"], json!(id2));
+            assert_eq!(std::fs::read(s2.join("same.safetensors")).unwrap(), b"second");
+            // 指定分類歸位：第一份放進去；第二份同名，不覆寫、回錯誤
+            let p1 = place_file(&models, &inc.join("same.safetensors"), Some("loras"), None);
+            assert_eq!(p1["placed"], true);
+            let p2 = place_file(&models, &s2.join("same.safetensors"), Some("loras"), None);
+            assert_eq!(p2["placed"], false);
+            assert_eq!(std::fs::read(models.join("loras").join("same.safetensors")).unwrap(), b"first");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// 升級換新 9B 時看下載進度：已下載、總大小、全部結束了沒、失敗原因
     #[test]

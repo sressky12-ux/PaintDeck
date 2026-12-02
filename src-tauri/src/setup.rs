@@ -3867,27 +3867,45 @@ fn un7z(
         }
         String::from_utf8_lossy(&b).into_owned()
     });
-    // 進度：-bsp1 會在標準輸出一直印「 37% 1234 - 檔名」，抓最後一個百分比
-    let pct = regex::Regex::new(r"(\d{1,3})%").expect("regex");
+    // 進度：-bsp1 會在標準輸出一直印「 37% 1234 - 檔名」，抓最後一個百分比。
+    // 標準輸出由另一條執行緒讀（7-Zip 卡住不印東西時，讀取會一直等），這裡只等「取消」和「子程序結束」
     let mut out = child.stdout.take().ok_or("讀不到 7-Zip 的輸出")?;
-    let mut buf = [0u8; 4096];
-    loop {
-        if stop() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("已取消".into());
-        }
-        match out.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let s = String::from_utf8_lossy(&buf[..n]);
-                if let Some(m) = pct.captures_iter(&s).last() {
-                    progress(m[1].parse().unwrap_or(0));
+    let (tx, rx) = std::sync::mpsc::channel::<u64>();
+    let reader = std::thread::spawn(move || {
+        let pct = regex::Regex::new(r"(\d{1,3})%").expect("regex");
+        let mut buf = [0u8; 4096];
+        loop {
+            match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let s = String::from_utf8_lossy(&buf[..n]);
+                    if let Some(m) = pct.captures_iter(&s).last() {
+                        let _ = tx.send(m[1].parse().unwrap_or(0));
+                    }
                 }
             }
         }
-    }
-    let st = child.wait().map_err(|e| e.to_string())?;
+    });
+    let st = loop {
+        if stop() {
+            // 終止並回收；兩條讀取執行緒在管線關掉後自己結束
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            let _ = err_text.join();
+            return Err("已取消".into());
+        }
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break st;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(p) => progress(p),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // 讀取執行緒結束了（輸出關掉）：子程序也快結束，別忙等
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    let _ = reader.join();
     if !st.success() {
         let e = err_text.join().unwrap_or_default();
         return Err(format!(

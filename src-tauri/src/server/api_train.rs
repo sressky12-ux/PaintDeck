@@ -533,23 +533,75 @@ pub async fn images_set(State(app): State<Shared>, UrlPath(id): UrlPath<String>,
     ok(view(&app, &p))
 }
 
+/// 移除訓練圖的一個檔：先搬進暫存區（可以搬回來）。本來就不在＝不用搬
+fn stage_out(src: &Path, stage: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(src) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    std::fs::create_dir_all(stage)?;
+    let dst = stage.join(format!("{}_{}", moved.len(), src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    std::fs::rename(src, &dst)?;
+    moved.push((src.to_path_buf(), dst));
+    Ok(())
+}
+
+/// 搬回原位（清單沒存成功時用）
+fn stage_back(moved: &[(PathBuf, PathBuf)]) {
+    for (src, dst) in moved.iter().rev() {
+        let _ = std::fs::rename(dst, src);
+    }
+}
+
+/// 從專案移除訓練圖（專案資料夾裡的是整理過的副本，原圖沒動）。
+/// 圖和描述先搬到可以復原的暫存區，清單存好才真的刪；有檔案被鎖住搬不動的，那張留在清單、回報檔名。
+/// 清單存檔失敗就全部搬回原位，磁碟和清單不會對不上
+pub(crate) fn remove_images(root: &Path, dir: &Path, p: &mut Value, files: &[String]) -> Result<Vec<String>, String> {
+    let stage = dir.join(format!(".removing_{:x}", rand::random::<u64>()));
+    let (mut gone, mut failed) = (vec![], vec![]);
+    let mut all_moved = vec![];
+    for f in p["images"].as_array().into_iter().flatten().filter_map(|i| i["file"].as_str()).filter(|f| files.iter().any(|x| x == f)) {
+        let mut moved = vec![];
+        let r = stage_out(&dir.join("images").join(f), &stage, &mut moved).and_then(|()| stage_out(&cap_path(dir, f), &stage, &mut moved));
+        match r {
+            Ok(()) => {
+                gone.push(f.to_string());
+                all_moved.extend(moved);
+            }
+            Err(e) => {
+                stage_back(&moved);
+                failed.push(format!("{f}（{e}）"));
+            }
+        }
+    }
+    if let Some(a) = p["images"].as_array_mut() {
+        a.retain(|i| !i["file"].as_str().is_some_and(|f| gone.iter().any(|g| g == f)));
+    }
+    p["updated"] = json!(chrono::Utc::now().timestamp());
+    if let Err(e) = train::save(root, p) {
+        stage_back(&all_moved);
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(format!("專案清單存不了，訓練圖都放回去了：{e}"));
+    }
+    let _ = std::fs::remove_dir_all(&stage);
+    Ok(failed)
+}
+
 pub async fn images_remove(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body(b): Body) -> ApiResult {
     busy(&id)?;
     let files = files_of(&b);
     let dir = pdir(&app, &id);
-    let p = update(&app, &id, |p| {
-        let Some(a) = p["images"].as_array_mut() else { return Ok(()) };
-        a.retain(|i| {
-            let Some(f) = i["file"].as_str().filter(|f| files.iter().any(|x| x == f)) else { return true };
-            // 專案資料夾裡的是整理過的副本（原圖沒動），直接刪
-            let _ = std::fs::remove_file(dir.join("images").join(f));
-            let _ = std::fs::remove_file(cap_path(&dir, f));
-            false
-        });
-        Ok(())
-    })
-    .await?;
-    ok(view(&app, &p))
+    let _g = LOCK.lock().await;
+    let mut p = load(&app, &id)?;
+    let r = root(&app);
+    let (p, failed) = blocking(move || remove_images(&r, &dir, &mut p, &files).map(|failed| (p, failed))).await.map_err(internal)?;
+    let mut v = view(&app, &p);
+    if !failed.is_empty() {
+        // 部分沒移掉：那幾張還在清單裡，告訴使用者是哪幾張
+        v["remove_failed"] = json!(failed);
+    }
+    ok(v)
 }
 
 pub async fn img(State(app): State<Shared>, UrlPath((id, file)): UrlPath<(String, String)>) -> ApiResult {
@@ -765,6 +817,63 @@ pub async fn stop(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_project(tag: &str) -> (PathBuf, PathBuf, Value) {
+        let root = std::env::temp_dir().join(format!("anima_train_rm_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let id = "t0000000000a1";
+        let dir = root.join(id);
+        for f in ["a.png", "b.png"] {
+            std::fs::create_dir_all(dir.join("images")).unwrap();
+            std::fs::create_dir_all(dir.join("captions")).unwrap();
+            std::fs::write(dir.join("images").join(f), b"img").unwrap();
+            std::fs::write(cap_path(&dir, f), b"cap").unwrap();
+        }
+        let p = json!({"id": id, "images": [{"file": "a.png"}, {"file": "b.png"}]});
+        train::save(&root, &p).unwrap();
+        (root, dir, p)
+    }
+
+    #[test]
+    fn remove_images_moves_then_saves() {
+        let (root, dir, mut p) = fake_project("ok");
+        let failed = remove_images(&root, &dir, &mut p, &["a.png".into()]).unwrap();
+        assert!(failed.is_empty());
+        assert!(!dir.join("images").join("a.png").exists() && !cap_path(&dir, "a.png").exists());
+        assert!(dir.join("images").join("b.png").exists());
+        let saved = train::load(&root, "t0000000000a1").unwrap();
+        assert_eq!(saved["images"], json!([{"file": "b.png"}]));
+        // 暫存區清掉了
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".removing_")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_images_puts_files_back_when_list_cannot_save() {
+        let (root, dir, mut p) = fake_project("back");
+        // 專案代號壞掉＝清單存不了：檔案要全部放回原位、回錯誤
+        p["id"] = json!("bad");
+        assert!(remove_images(&root, &dir, &mut p, &["a.png".into()]).is_err());
+        assert!(dir.join("images").join("a.png").exists() && cap_path(&dir, "a.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 被鎖住搬不動的那張留在清單、回報檔名；其他照移
+    #[cfg(windows)]
+    #[test]
+    fn locked_image_is_reported_and_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, dir, mut p) = fake_project("lock");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("images").join("b.png")).unwrap();
+        let failed = remove_images(&root, &dir, &mut p, &["a.png".into(), "b.png".into()]).unwrap();
+        drop(lock);
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].starts_with("b.png"));
+        assert_eq!(p["images"], json!([{"file": "b.png"}]));
+        assert!(dir.join("images").join("b.png").exists() && cap_path(&dir, "b.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn old_project_defaults_to_toolkit() {
         assert_eq!(engine_of(&json!({"family":"moss"})), "toolkit");

@@ -89,6 +89,27 @@ const previewUrl = (l) => l.preview ? `/lora_preview/${encodeURIComponent(l.prev
 // 模糊成人預覽圖：LoRA 標成人的，或封面那張圖 C 站的尺度等級大於 1（同下載中心的 cover_nsfw）
 const blurOf = (l) => !!app.state?.settings?.blur_nsfw && (!!l.nsfw || (l.preview_nsfw ?? l.cover_nsfw ?? 1) > 1);
 
+// 生成頁 LoRA 卡匣：滑過名稱，旁邊浮出預覽圖（2026-12-02 Discord 使用者要的，比較好認 LoRA）
+let tip = null;
+// 卡匣重畫時滑鼠還停在舊的那顆上，收不到 mouseleave：重畫前先收掉
+export function hideHoverPreview() { tip?.remove(); tip = null; }
+export function hoverPreview(target, l) {
+  const hide = hideHoverPreview;
+  target.addEventListener("mouseleave", hide);
+  target.addEventListener("mouseenter", () => {
+    const url = l && previewUrl(l);
+    hide();
+    if (!url) return;
+    const W = 200, H = 280, r = target.getBoundingClientRect();
+    const left = r.left - W - 12 >= 8 ? r.left - W - 12 : Math.min(r.right + 12, innerWidth - W - 8);
+    const top = Math.max(8, Math.min(r.top, innerHeight - H - 8));
+    const img = el("img", { src: url, alt: "" });
+    const box = el("div", { class: "lora-tip", style: `left:${left}px;top:${top}px;max-width:${W}px;max-height:${H}px` }, img);
+    img.onerror = () => box.remove();
+    document.body.append((tip = box));
+  });
+}
+
 // 卡片上方的圖：有圖用 <img>（載不出來換成寫著名字的替代卡）；還在抓封面的先寫名字＋「正在抓封面…」（2026-11-07：預載的 LoRA 整片黑不好找）
 function ph(l, attrs = {}) {
   const box = el("div", { class: "ph", "data-lora": l.name, ...attrs });

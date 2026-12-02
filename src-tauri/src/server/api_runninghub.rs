@@ -205,10 +205,12 @@ pub async fn run_files(
     token: &CancellationToken,
     on_status: &(dyn Fn(String) + Send + Sync),
 ) -> Result<(String, Vec<Fetched>), String> {
-    run_files_in(app, nodes, job, token, on_status, None).await
+    run_files_in(app, nodes, job, token, on_status, None, None).await
 }
 
-/// 同 run_files；wid＝建任務時帶的 workflowId（下載中心「在 RunningHub 跑」帶那個工作流自己的編號），None＝設定裡的
+/// 同 run_files；wid＝建任務時帶的 workflowId（下載中心「在 RunningHub 跑」帶那個工作流自己的編號），None＝設定裡的。
+/// only＝只上傳這幾個 input 檔（外來工作流：只傳使用者這次選的圖，工作流自己寫的素材名留給 RunningHub 那邊）；None＝節點圖用到的都傳
+#[allow(clippy::too_many_arguments)]
 pub async fn run_files_in(
     app: &Shared,
     mut nodes: Map<String, Value>,
@@ -216,19 +218,21 @@ pub async fn run_files_in(
     token: &CancellationToken,
     on_status: &(dyn Fn(String) + Send + Sync),
     wid: Option<&str>,
+    only: Option<&[String]>,
 ) -> Result<(String, Vec<Fetched>), String> {
     let c = cfg(app);
     if c.key.is_empty() {
         return Err("還沒填 RunningHub 的 API Key".into());
     }
-    let files = rh::input_files(&nodes);
+    let files: Vec<String> = rh::input_files(&nodes).into_iter().filter(|f| only.is_none_or(|o| o.contains(f))).collect();
     let mut map = HashMap::new();
     for (k, f) in files.iter().enumerate() {
         if token.is_cancelled() {
             return Err("已停止".into());
         }
         on_status(format!("上傳素材到 RunningHub {}／{}…", k + 1, files.len()));
-        let local = app.paths.input.join(f);
+        // 只讀 input 裡的檔：絕對路徑、..、指到外面的連結一律不傳
+        let local = crate::comfy::join_inside(&app.paths.input, f).ok_or_else(|| format!("素材 {f} 不在 ComfyUI 的 input 資料夾裡，沒有上傳"))?;
         if !local.is_file() {
             return Err(format!("素材 {f} 不見了：重新放一次"));
         }
@@ -240,7 +244,15 @@ pub async fn run_files_in(
     let task = rh::parse_create(&created)?;
     let jid = format!("rh-{task}");
     if let Some((params, info)) = job {
-        app.db.add_job(&jid, params, info).map_err(|e| e.to_string())?;
+        if let Err(e) = app.db.add_job(&jid, params, info) {
+            // RunningHub 已經收下（開始算錢）卻記不進本機工作清單：沒人會去輪詢、也沒辦法從畫面停。
+            // 先請它取消，錯誤裡帶任務編號，免得使用者以為沒送出又重送一次
+            let cancelled = post_json(&c, "/task/openapi/cancel", &json!({"apiKey": c.key, "taskId": task})).await.is_ok();
+            return Err(format!(
+                "RunningHub 已經收下任務（編號 {task}），但本機工作清單寫不進去：{e}。{}",
+                if cancelled { "已經請 RunningHub 取消這件任務；要重送前可以到 RunningHub 網站的任務頁確認" } else { "取消也沒成功：請到 RunningHub 網站的任務頁確認或取消，避免重送多花錢" }
+            ));
+        }
         // RunningHub 收下就算開始跑了（它自己的排隊也在算時間）：2026-11-10 以前全程顯示「排隊中」
         let _ = app.db.set_job(&jid, "running", None);
     }
@@ -308,10 +320,11 @@ pub async fn run_graph(
     token: &CancellationToken,
     on_status: &(dyn Fn(String) + Send + Sync),
 ) -> Result<(String, Vec<i64>), String> {
-    run_graph_in(app, nodes, params, info, token, on_status, None).await
+    run_graph_in(app, nodes, params, info, token, on_status, None, None).await
 }
 
-/// 同 run_graph；wid 見 run_files_in
+/// 同 run_graph；wid、only 見 run_files_in
+#[allow(clippy::too_many_arguments)]
 pub async fn run_graph_in(
     app: &Shared,
     nodes: Map<String, Value>,
@@ -320,8 +333,9 @@ pub async fn run_graph_in(
     token: &CancellationToken,
     on_status: &(dyn Fn(String) + Send + Sync),
     wid: Option<&str>,
+    only: Option<&[String]>,
 ) -> Result<(String, Vec<i64>), String> {
-    let (job, got) = run_files_in(app, nodes, Some((params, info)), token, on_status, wid).await?;
+    let (job, got) = run_files_in(app, nodes, Some((params, info)), token, on_status, wid, only).await?;
     let mut ids = vec![];
     for (sub, base, bytes) in &got {
         match super::api_cloud::keep_output(app, sub, base, bytes, params, info, &job) {

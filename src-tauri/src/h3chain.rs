@@ -175,6 +175,16 @@ pub fn reset_from(c: &mut Value, n: usize) {
     }
 }
 
+/// 段落數變了（追加、刪除）：目前的成片沒包含這些變動，不能再當成目前結果，清掉。
+/// 各段拍好的成果、圖庫裡的歷史成片都留著（只拿掉 final 這個「目前成片」的指向）。
+/// 順序調動會讓同一個位置的內容不同，由存檔處的變更偵測 reset_from 處理（也會清 final）
+pub fn drop_stale_final(old: &Value, new: &mut Value) {
+    let n = |c: &Value| c["segments"].as_array().map_or(0, Vec::len);
+    if n(old) != n(new) {
+        new["final"] = Value::Null;
+    }
+}
+
 /// 還沒拍的段大約要算幾秒
 pub fn est_secs(c: &Value) -> f64 {
     let rate = if on_local(c) { LOCAL_SECS_PER_SEC } else { SECS_PER_SEC };
@@ -903,5 +913,30 @@ mod tests {
         assert!(c["segments"][2]["files"].is_null() && c["segments"][2]["took"].is_null());
         assert!(c["final"].is_null());
         assert_eq!(est_secs(&c), 2.0 * 10.0 * SECS_PER_SEC);
+    }
+
+    #[test]
+    fn appending_a_segment_drops_the_current_final() {
+        let mut old = chain(json!([{"text": "a"}, {"text": "b"}]));
+        for s in old["segments"].as_array_mut().unwrap() {
+            s["status"] = json!("done");
+        }
+        old["final"] = json!({"id": 5});
+        // 只改字、沒有增減段：成片照留（改到的段由 reset_from 另外處理）
+        let mut same = old.clone();
+        drop_stale_final(&old, &mut same);
+        assert_eq!(same["final"], json!({"id": 5}));
+        // 追加一段：成片不含新段，清掉；拍好的段不動
+        let mut more = chain(json!([{"text": "a"}, {"text": "b"}, {"text": "c"}]));
+        more["final"] = old["final"].clone();
+        more["segments"][0]["status"] = json!("done");
+        drop_stale_final(&old, &mut more);
+        assert!(more["final"].is_null());
+        assert_eq!(more["segments"][0]["status"], "done");
+        // 刪掉一段也一樣
+        let mut fewer = chain(json!([{"text": "a"}]));
+        fewer["final"] = old["final"].clone();
+        drop_stale_final(&old, &mut fewer);
+        assert!(fewer["final"].is_null());
     }
 }

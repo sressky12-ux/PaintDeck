@@ -1,7 +1,7 @@
 // 設定頁「模型與工作流」（2026-10-21）：外部模型資料夾（電腦裡本來就有的模型原地使用）、掃描、加裝模型（拖檔案、貼網址、從路徑複製）、
 // 生圖工作流組（匯入 ComfyUI 的工作流：什麼格式都收；一組可以放好幾個模式；生成頁模型選單最後面「⚙ 生圖工作流」）、取代內建功能、模型總覽。
 // 後端在 server\api_models.rs、model_dirs.rs、api_wf.rs、image_wf.rs、wf_import.rs
-import { $, el, api, toast, fmtBytes } from "./util.js";
+import { $, el, api, toast, fmtBytes, fileB64 as toB64 } from "./util.js";
 import { app } from "./state.js";
 import { tr } from "./i18n.js";
 import { exportSet } from "./wfpanel.js";
@@ -210,7 +210,8 @@ function showPlaced(job, r) {
     const sel = el("select", {}, el("option", { value: "" }, "選分類…"), ...KINDS.map((k) => el("option", { value: k.id }, k.label)));
     const go = el("button", { class: "akey sm", type: "button", onclick: async () => {
       if (!sel.value) return toast("先選分類", "err");
-      try { showPlaced(job, await api("/api/models/place", { json: { name: r.name, kind: sel.value } })); } catch (e) { toast(e.message, "err"); }
+      // id：同名的檔同時在等分類時，這份留在自己的暫存資料夾，要帶 id 才找得到
+      try { showPlaced(job, await api("/api/models/place", { json: { name: r.name, kind: sel.value, id: r.id } })); } catch (e) { toast(e.message, "err"); }
     } }, "放進去");
     job.msg.replaceChildren(r.why + "：", sel, go);
     return;
@@ -379,13 +380,6 @@ function fillImportForm() {
 }
 
 /** 讀成 base64（不含 data: 前綴） */
-const toB64 = (file) => new Promise((ok, no) => {
-  const fr = new FileReader();
-  fr.onload = () => ok(String(fr.result).split(",")[1] || "");
-  fr.onerror = () => no(new Error("讀不到這個檔案"));
-  fr.readAsDataURL(file);
-});
-
 /** 結果區：成功的提醒（轉換時拿掉了什麼）、失敗的原因（缺哪些自訂節點、要怎麼標 {{mask}}…） */
 function flowOut(kind, head, lines = []) {
   const out = $("#mdFlowOut");
@@ -622,16 +616,23 @@ async function setFeat(key, id, f, m) {
 }
 
 // ---------------------------------------------------------------- 總覽
+let inventorySeq = 0;
 async function loadInventory() {
+  const seq = ++inventorySeq;
   const box = $("#mdInv");
   box.textContent = "讀取中…";
   let v;
-  try { v = await api("/api/models/inventory", { timeout: 0 }); } catch (e) { box.textContent = "讀不到：" + e.message; return; }
+  try { v = await api("/api/models/inventory", { timeout: 0 }); } catch (e) {
+    if (seq === inventorySeq) box.textContent = "讀不到：" + e.message;
+    return;
+  }
+  if (seq !== inventorySeq) return;
   const groups = v.groups.filter((g) => g.files.length).map((g) => el("details", { class: "fold" },
     el("summary", {}, `${g.label}（${g.files.length}）`),
     el("div", { class: "md-list" }, ...g.files.map((f) => el("div", { class: "md-row sm" },
       el("span", { class: "md-path", translate: "no", title: f.root }, f.name),
-      el("span", { class: "muted sm" }, [FAM[f.family] || "", fmtBytes(f.size), f.external ? "外部資料夾" : ""].filter(Boolean).join("・")))))));
+      el("span", { class: "muted sm" }, [FAM[f.family] || "", fmtBytes(f.size), f.external ? "外部資料夾" : ""].filter(Boolean).join("・")),
+      el("button", { class: "akey sm warn", type: "button", onclick: (e) => deleteModel(f, e.currentTarget) }, "刪除"))))));
   const miss = (w, title) => {
     const list = v.missing[w];
     if (!list.length) return el("div", { class: "muted sm" }, `${title}：${v.missing.total[w]} 個都有了。`);
@@ -641,4 +642,18 @@ async function loadInventory() {
   box.replaceChildren(...(groups.length ? groups : [el("div", { class: "muted sm" }, "一個模型檔都沒有。")]),
     el("div", { class: "md-sep" }), miss("basic", "安裝精靈「基本版」清單"), miss("full", "「完整版」清單"),
     el("div", { class: "muted sm" }, "缺的模型可以到「安裝精靈 → 安裝與修復」下載，或先按上面的「掃描這台電腦已有的模型」。"));
+}
+
+async function deleteModel(f, button) {
+  if (!confirm(`要刪除「${f.name}」（${fmtBytes(f.size)}）嗎？\n資料夾：${f.root}\n\n這會永久刪除檔案，救不回來。`)) return;
+  button.disabled = true;
+  try {
+    await api("/api/models/delete", { json: { root: f.root, name: f.name } });
+    toast(`已刪除「${f.name}」`, "ok");
+    await Promise.all([loadInventory(), app.refreshState()]);
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    button.disabled = false;
+  }
 }

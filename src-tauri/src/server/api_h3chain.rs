@@ -114,6 +114,8 @@ pub async fn save(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             for k in ["created", "size", "final"] {
                 c[k] = old[k].clone();
             }
+            // 追加或刪掉段落：舊成片不含這些變動，不再當目前結果（各段成果、歷史成片保留）
+            hc::drop_stale_final(&old, &mut c);
             let global_changed = ["first", "ref", "refs", "look", "scene", "style", "voice", "sound", "sheet", "aspect", "quality"].iter().any(|k| old[*k] != c[*k]);
             let changed = if global_changed { Some(0) } else {
                 c["segments"].as_array().into_iter().flatten().enumerate().find_map(|(i,seg)| {
@@ -169,17 +171,13 @@ fn begin(app: &Shared, id: &str) -> Result<CancellationToken, ApiError> {
 }
 
 fn spawn(app: &Shared, id: &str, token: CancellationToken, work: impl std::future::Future<Output = Result<(), String>> + Send + 'static) {
-    struct Unlist(Shared, String);
-    impl Drop for Unlist {
-        fn drop(&mut self) {
-            self.0.h3.take(&task_of(&self.1));
-        }
-    }
+    // 不管怎麼結束（含 panic）都從 app.h3 除名（run_registry 的共用寫法）
     let (a, id) = (app.clone(), id.to_string());
-    crate::diagnostics::spawn(async move {
-        let unlist = Unlist(a.clone(), id.clone());
-        let r = work.await;
-        drop(unlist);
+    let (a2, id2) = (a.clone(), id.clone());
+    let unlist = super::run_registry::OnDrop::new(move || {
+        a2.h3.take(&task_of(&id2));
+    });
+    super::run_registry::spawn_guarded(unlist, work, move |r| {
         match r {
             Ok(()) => {
                 let pending = store(&a).get(&id).is_some_and(|c| c["segments"].as_array().is_some_and(|ss| ss.iter().any(|s| s["pending_take"].is_string())));

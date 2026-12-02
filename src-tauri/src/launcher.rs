@@ -523,6 +523,85 @@ fn amd_device(layout: &ComfyLayout, prefs: &Prefs) -> Option<(usize, String)> {
     Some((i, format!("ROCm 看到好幾張 A 卡：{}", all.join("、"))))
 }
 
+/// 繪匣開 ComfyUI 時記一筆「pid＋建立時間」（每個 port 一個檔）：下次啟動在同一個 port 看到它、繪匣又已經不在了，
+/// 才能確定它是自己留下的孤兒。建立時間用來擋 pid 被別的程序重用
+fn owned_path(log_dir: &Path, port: u16) -> PathBuf {
+    log_dir.join(format!("comfy_owned_{port}.txt"))
+}
+
+fn write_owned(log_dir: &Path, port: u16, pid: u32) {
+    if let Some(t) = crate::job::creation_time(pid) {
+        let _ = std::fs::write(owned_path(log_dir, port), format!("{pid} {t}"));
+    }
+}
+
+fn read_owned(log_dir: &Path, port: u16) -> Option<(u32, u64)> {
+    let s = std::fs::read_to_string(owned_path(log_dir, port)).ok()?;
+    let mut it = s.split_whitespace();
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+/// 啟動參數有繪匣開 ComfyUI 一定會帶的那一組（launch_node：--preview-method auto、--port 這個 port）。
+/// 沒有 comfy_owned 紀錄（舊版繪匣留下的）時，靠它辨認；使用者自己用 run_nvidia_gpu.bat 開的沒有 --preview-method
+fn argv_looks_like_ours(argv: &[String], port: u16) -> bool {
+    let has = |k: &str, v: &str| argv.windows(2).any(|w| w[0] == k && w[1] == v);
+    has("--port", &port.to_string()) && has("--preview-method", "auto")
+}
+
+/// port 上的 ComfyUI 是不是「繪匣上次開的、現在沒人管」：
+/// 1. 同一份安裝（argv_is_ours：同一個 main.py，或 --base-directory 同一個資料夾）；
+/// 2. 啟動器那一串的最上層，父程序已經不在了（繪匣被強制結束；父程序還活著＝有人管，可能是另一個繪匣或使用者的啟動器）；
+/// 3. 確定是繪匣開的：comfy_owned 紀錄對得上（pid＋建立時間），或舊版沒有紀錄時啟動參數長得像
+fn is_our_orphan(argv: &[String], main: &str, root: &str, port: u16, parent_gone: bool, recorded: bool) -> bool {
+    argv_is_ours(argv, main, root) && parent_gone && (recorded || argv_looks_like_ours(argv, port))
+}
+
+/// 這個 port 上跑著的 ComfyUI 的啟動參數（/system_stats 的 argv，已經 norm_path）
+fn running_argv(port: u16) -> Option<Vec<String>> {
+    let v = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?
+        .get(format!("http://127.0.0.1:{port}/system_stats"))
+        .send()
+        .ok()?
+        .json::<serde_json::Value>()
+        .ok()?;
+    comfy_reply(&v).then(|| v["system"]["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(norm_path).collect())
+}
+
+/// 認領上次留下的孤兒：port 上的 ComfyUI 是繪匣上次開的、父程序已經不在了，就把它（和子孫）加進全域 Job。
+/// 選「認領」不選「直接關掉重開」：使用者開著的工作（正在跑的圖、已載入的模型）不會白白斷掉，
+/// 而且 Job 一綁，這次不管怎麼結束都會收掉它。回傳有沒有認領。
+/// 設成「我自己開 ComfyUI」、別份安裝、父程序還活著、認不出是繪匣開的，一律不碰
+fn adopt_orphan(comfy_dir: &Path, log_dir: &Path, port: u16) -> bool {
+    if !cfg!(windows) || crate::gpu::prefs().external {
+        return false;
+    }
+    let Some(layout) = crate::setup::comfy_layout(comfy_dir) else { return false };
+    let Some(argv) = running_argv(port) else { return false };
+    let (main, root) = (norm_path(&layout.main.to_string_lossy()), norm_path(&layout.root.to_string_lossy()));
+    // 先用啟動參數擋掉別人的（便宜），再去問 netstat、程序表
+    if !argv_is_ours(&argv, &main, &root) {
+        return false;
+    }
+    let Some(owner) = crate::job::listener_pid(port) else { return false };
+    let rows = crate::job::snapshot();
+    let Some((chain, gone)) = crate::job::chain_top(&rows, owner, &crate::job::creation_time) else { return false };
+    let recorded = read_owned(log_dir, port).is_some_and(|(pid, t)| chain.contains(&pid) && crate::job::creation_time(pid) == Some(t));
+    if !is_our_orphan(&argv, &main, &root, port, gone, recorded) {
+        return false;
+    }
+    let Some(&top) = chain.last() else { return false };
+    let n = crate::job::global().map_or(0, |j| j.add_tree(top));
+    eprintln!(
+        "port {port} 上有上次繪匣被強制結束留下的 ComfyUI（pid {top}）：已認領{}，結束時會一起關掉",
+        if n > 0 { "" } else { "（綁進 Job 失敗，這次結束時不會自動關）" }
+    );
+    n > 0
+}
+
 impl ComfyProc {
     /// comfy_dir＝設定檔記的 ComfyUI 位置（免安裝版或自己 clone 的，見 setup::comfy_layout）。ComfyUI 已經開著回傳 None
     pub fn start_if_needed(
@@ -542,6 +621,8 @@ impl ComfyProc {
     fn spawn(comfy_dir: &Path, log_dir: &Path, port: u16, node: Option<(u32, &str)>) -> Result<Option<ComfyProc>, String> {
         if port_open(port) {
             return if comfy_running(port) {
+                // 可能是繪匣上次被強制結束留下的孤兒：認領進 Job，這次結束時才會一起收掉（不是繪匣開的就不碰）
+                adopt_orphan(comfy_dir, log_dir, port);
                 Ok(None)
             } else {
                 Err(format!(
@@ -652,6 +733,12 @@ impl ComfyProc {
         win::no_window(&mut cmd);
         let child = cmd.spawn().map_err(|e| format!("啟動 ComfyUI 失敗：{e}"))?;
         eprintln!("ComfyUI 啟動中（pid {}）", child.id());
+        // 綁進整個程式共用的 Job：繪匣被強制結束、當掉、更新程式直接結束時，系統會把它（和它的子程序）一起收掉。
+        // 只有這裡（繪匣自己開的）才綁；使用者自己開的、設成「我自己開」的 ComfyUI 不會走到這裡
+        if !crate::job::bind_child(&child) && cfg!(windows) {
+            eprintln!("ComfyUI（pid {}）沒能綁進 Job：繪匣被強制結束時它不會自動關", child.id());
+        }
+        write_owned(log_dir, port, child.id());
         set_note(None);
         let child = Arc::new(Mutex::new(Some(child)));
         let diagnostics=Arc::new(Mutex::new(None));
@@ -672,6 +759,14 @@ impl ComfyProc {
     pub fn stop(&self) {
         if let Some(c) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
             win::kill(c.id() as i64);
+            // Linux：Child 被丟掉不會回收子程序，watch 執行緒看到 None 也不再 try_wait，不 wait 就留一個殭屍。
+            // win::kill 已經送過 SIGKILL；這裡再保險 kill 一次（已經結束就是錯誤，不管）再回收。Windows 行為不變
+            #[cfg(not(windows))]
+            {
+                let mut c = c;
+                let _ = c.kill();
+                let _ = c.wait();
+            }
         }
     }
 }
@@ -679,6 +774,62 @@ impl ComfyProc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orphan_adopted_only_when_ours_and_parent_gone() {
+        let argv = |a: &[&str]| a.iter().map(|s| norm_path(s)).collect::<Vec<_>>();
+        let m = r"D:\AI\ComfyUI_windows_portable\ComfyUI\main.py";
+        let main = norm_path(m);
+        let root = norm_path(r"D:\AI\ComfyUI_windows_portable\ComfyUI");
+        // 繪匣自己開的（照 launch_node 的參數：免安裝版多 --windows-standalone-build、--disable-auto-launch）
+        let ours = argv(&[m, "--windows-standalone-build", "--disable-auto-launch", "--preview-method", "auto", "--port", "8188"]);
+        assert!(is_our_orphan(&ours, &main, &root, 8188, true, false), "舊版沒有紀錄檔：靠啟動參數認");
+        assert!(is_our_orphan(&ours, &main, &root, 8188, true, true));
+        // 父程序還活著（另一個繪匣、使用者的啟動器）＝有人管，不碰
+        assert!(!is_our_orphan(&ours, &main, &root, 8188, false, true));
+        assert!(!is_our_orphan(&ours, &main, &root, 8188, false, false));
+        // port 對不上（同一份 ComfyUI 開在別的 port，參數不像這個 port 開的）
+        assert!(!is_our_orphan(&ours, &main, &root, 8288, true, false));
+        // 使用者自己用 run_nvidia_gpu.bat 開的：沒有 --preview-method，沒有紀錄檔就不碰；有紀錄才算
+        let theirs = argv(&[m, "--windows-standalone-build", "--port", "8188"]);
+        assert!(!is_our_orphan(&theirs, &main, &root, 8188, true, false));
+        assert!(is_our_orphan(&theirs, &main, &root, 8188, true, true));
+        // 別份安裝、同一個 main.py 但 --base-directory 指到別處：不管紀錄怎麼說都不碰
+        let other = argv(&[r"D:\Other\ComfyUI\main.py", "--preview-method", "auto", "--port", "8188"]);
+        assert!(!is_our_orphan(&other, &main, &root, 8188, true, true));
+        let iso = argv(&[m, "--preview-method", "auto", "--port", "8188", "--base-directory", r"D:\AI\anima_app\待刪除\av27\comfy"]);
+        assert!(!is_our_orphan(&iso, &main, &root, 8188, true, true));
+        // 官方桌面版（port 8000、--base-directory 指到資料）：沒有繪匣的參數，也沒有紀錄檔
+        let desk_main = norm_path(r"C:\Users\u\AppData\Local\Programs\ComfyUI\resources\ComfyUI\main.py");
+        let desk = argv(&[r"C:\Users\u\AppData\Local\Programs\ComfyUI\resources\ComfyUI\main.py", "--base-directory", r"D:\ComfyData", "--listen", "127.0.0.1", "--port", "8000"]);
+        assert!(!is_our_orphan(&desk, &desk_main, &norm_path(r"D:\ComfyData"), 8000, true, false));
+    }
+
+    #[test]
+    fn owned_record_roundtrip() {
+        let d = std::env::temp_dir().join(format!("anima_owned_test_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(read_owned(&d, 8188), None);
+        std::fs::write(owned_path(&d, 8188), "4242 133800000000000000").unwrap();
+        assert_eq!(read_owned(&d, 8188), Some((4242, 133_800_000_000_000_000)));
+        assert_eq!(read_owned(&d, 8288), None, "每個 port 各一個檔");
+        std::fs::write(owned_path(&d, 8188), "壞掉的內容").unwrap();
+        assert_eq!(read_owned(&d, 8188), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 這個測試程式自己的 pid 寫得進去、讀得回來，而且建立時間跟之後查到的一致（pid 重用的擋法）
+    #[cfg(windows)]
+    #[test]
+    fn owned_record_matches_creation_time_of_live_process() {
+        let d = std::env::temp_dir().join(format!("anima_owned_live_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let me = std::process::id();
+        write_owned(&d, 8190, me);
+        let (pid, t) = read_owned(&d, 8190).expect("紀錄寫不進去");
+        assert_eq!((pid, Some(t)), (me, crate::job::creation_time(me)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn recognize_comfy_status_only() {

@@ -2,7 +2,7 @@
 // 起手式 → 素材板（每個素材選用途）＋分鏡卡 → 網頁組成 H3 官方格式提示詞 → 雲端或這台電腦出片，成品進圖庫。
 // 後端：src-tauri\src\h3.rs（h3_mode "board" 組節點圖）、server\api_h3.rs（/api/h3/*）、server\api_cloud.rs（雲端功能包、上傳素材、送圖收成品）。
 // 設計在 design\H3素材板_設計.md；舊範本 resources\h3\templates.json 收在「舊範本」下拉（由 E:\AI\minimax_h3\templates_lib\make_templates.py 產生）。
-import { $$, el, api, toast, store } from "./util.js";
+import { $$, el, api, toast, store, fileB64 } from "./util.js";
 import { pickFromGallery, openLightboxRecord } from "./gallery.js";
 import { app } from "./state.js";
 import * as agent from "./agent.js";
@@ -94,12 +94,6 @@ const dur = () => frames(secs()) / 24;
 const durText = () => dur().toFixed(2);
 const secs = () => +F("h3Secs").value || 5;
 const btn = (label, onclick, cls = "akey sm", title = "") => el("button", { class: cls, type: "button", title: title || undefined, onclick }, label);
-const fileB64 = (file) => new Promise((ok, no) => {
-  const fr = new FileReader();
-  fr.onload = () => ok(String(fr.result).split(",")[1] || "");
-  fr.onerror = () => no(new Error("讀不到這個檔案"));
-  fr.readAsDataURL(file);
-});
 /** 一行一個 div：英文介面的字典是整句比對，用換行接成一段就查不到 */
 function lines(box, list, warn = false) {
   box.replaceChildren(...list.filter(Boolean).map((t) => el("div", {}, t)));
@@ -1329,18 +1323,6 @@ export function onImage(job, rec) {
 
 
 // ================================================================ 從別的地方帶進來
-/** 生成頁、圖庫的「動起來」（影片模型選 H3 時）：這張圖當首幀 */
-export async function startFrom(rec) {
-  app.showPage("director");
-  const studio = await import("./studio.js");
-  studio.openTab("h3");
-  await show();
-  if (!info) return;
-  start({ ...STARTS[0], name: "圖生影片", items: [{ kind: "image", use: "anchor", secs: 0 }], desc: "這張圖是第 0 秒的畫面（首幀）。要加角色圖、聲音、動作參考，按「＋ 圖／影片／聲音」。" });
-  await fill(board.items[0], { gallery_id: rec.id });
-  toast("已帶進 H3 影片台：這張圖是首幀", "ok");
-}
-
 /** 成品的「接著拍」：新的一支，素材板放這支影片、用途「從它結尾接著拍」 */
 async function continueFrom(rec) {
   start(STARTS.find((s) => s.id === "cont"));

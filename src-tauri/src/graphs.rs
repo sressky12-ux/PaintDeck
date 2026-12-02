@@ -672,6 +672,14 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
                 "SkipLayerGuidanceDiTSimple",
                 json!({"model": m, "double_layers": "", "single_layers": MOSS_SKIP_LAYERS, "start_percent": 0.0, "end_percent": 1.0}),
             );
+            // 2026-11-29 實測（RTX 3070 8GB、1024²、25 步、CFG 3）：LazyCache 預設值 31→25 秒，畫面幾乎不變。
+            // 加速 LoRA（CFG 1、步數少）沒測過就不接；params.moss_cache=false 可關；這台 ComfyUI 沒有這個節點時送出前會拆掉（comfy::drop_missing_optional）
+            if p.get("moss_cache").is_none_or(|v| truthy(Some(v))) {
+                m = g.add(
+                    "LazyCache",
+                    json!({"model": m, "reuse_threshold": 0.2, "start_percent": 0.15, "end_percent": 0.95, "verbose": false}),
+                );
+            }
         }
     }
     m
@@ -1271,6 +1279,55 @@ fn mmimage_graph(g: &mut Graph, p: &Value, input_dir: &Path, mode: &str, prompt:
     }
 }
 
+const SNAP_MODES: [(&str, &str); 3] = [("cs", "Character & Style"), ("char", "Character"), ("style", "Style")];
+
+pub fn snapref_options(node: &Value) -> Value {
+    let choices = |key: &str| {
+        let spec = &node["input"]["required"][key];
+        spec[0].as_array().or_else(|| spec[1]["options"].as_array()).into_iter()
+            .flatten().filter_map(Value::as_str).collect::<Vec<_>>()
+    };
+    let modes = choices("mode");
+    let mut adapters = choices("adapter");
+    adapters.retain(|n| n.to_lowercase().contains("snapref"));
+    adapters.sort_by_cached_key(|n| (n.to_lowercase().contains("fp8"),
+        std::cmp::Reverse(n.rsplit(['/', '\\']).next().unwrap_or(n).to_lowercase())));
+    // 新節點的 mode 是所有權重的聯集，舊版角色權重沒有 style branch。
+    let style_adapters: Vec<_> = adapters.iter().filter(|name| {
+        let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
+        !base.contains("v2a") && !base.contains("v1")
+    }).collect();
+    json!({"installed":node["input"].is_object(), "adapters":adapters, "style_adapters":style_adapters,
+        "modes":SNAP_MODES.iter().filter(|(id, label)| modes.contains(label) && (*id != "style" || !style_adapters.is_empty()))
+            .map(|(id, _)| id).collect::<Vec<_>>()})
+}
+
+pub fn resolve_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
+    if options["installed"] != true { return err("沒有安裝 SnapRef 節點，請到下載中心安裝"); }
+    let adapters = options["adapters"].as_array().filter(|a| !a.is_empty())
+        .ok_or_else(|| GraphError("沒有安裝 SnapRef 權重，請到下載中心安裝".into()))?;
+    let cfg = p.entry("snapref").or_insert_with(|| json!({})).as_object_mut()
+        .ok_or_else(|| GraphError("snapref 必須是物件".into()))?;
+    let mode = cfg.entry("mode").or_insert_with(|| json!("cs"));
+    if !options["modes"].as_array().is_some_and(|a| a.contains(mode)) {
+        return err(if mode == "style" { "這個權重沒有只要畫風模式，請改用 v2s" } else { "SnapRef 節點不支援指定的模式" });
+    }
+    let style = mode == "style";
+    let compatible = if style { options["style_adapters"].as_array().unwrap_or(adapters) } else { adapters };
+    let adapter = cfg.entry("adapter").or_insert_with(|| compatible[0].clone());
+    if !adapters.contains(adapter) { return err(format!("找不到指定的 SnapRef 權重：{adapter}")); }
+    if !compatible.contains(adapter) { return err("這個權重沒有只要畫風模式，請改用 v2s"); }
+    Ok(())
+}
+
+fn snap_number(value: Option<&Value>, max: f64, label: &str) -> R<f64> {
+    match value {
+        None => Ok(1.0),
+        Some(v) => v.as_f64().filter(|n| (0.0..=max).contains(n))
+            .ok_or_else(|| GraphError(format!("SnapRef {label} 必須介於 0 和 {max} 之間"))),
+    }
+}
+
 pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Value>, Value)> {
     // 內建影片 2026-10-30 起是 MiniMax H3（h3::build，經 server\api_h3.rs），LTX 的節點圖拿掉了
     if s(p.get("mode"), "") == "video" {
@@ -1550,11 +1607,39 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             img = g.add("ImageCompositeMasked", json!({"destination": orig, "source": out, "x": rx, "y": ry, "resize_source": false, "mask": cmask}));
             (w, h) = (ow, oh);
         }
+        "multiref" if fam == "anima" => {
+            let cfg = &p["snapref"];
+            let refs = p["refs"].as_array().filter(|a| (1..=8).contains(&a.len()))
+                .ok_or_else(|| GraphError("SnapRef 需要 1～8 張參考圖".into()))?;
+            let adapter = cfg["adapter"].as_str().ok_or_else(|| GraphError("沒有指定 SnapRef 權重".into()))?;
+            let mode = SNAP_MODES.iter().find(|(id, _)| Some(*id) == cfg["mode"].as_str())
+                .ok_or_else(|| GraphError("不支援的 SnapRef 模式".into()))?.1;
+            let model = model_chain(&mut g, p, vec![]);
+            let mut inputs = json!({"model":model, "clip":g.clip(), "vae":g.vae(), "adapter":adapter, "mode":mode,
+                "fidelity":snap_number(cfg.get("fidelity"), 1.0, "Fidelity")?});
+            for index in 0..8 {
+                let suffix = if index == 0 { String::new() } else { format!("_{}", index + 1) };
+                let (image, strength) = match refs.get(index) {
+                    Some(r) => (r["image"].as_str().filter(|s| !s.is_empty() && *s != "none"
+                        && !s.contains(['/', '\\', ':']) && *s != "." && *s != "..")
+                        .ok_or_else(|| GraphError(format!("第 {} 張參考圖需要 input 資料夾內的檔名", index + 1)))?,
+                        snap_number(r.get("strength"), 2.0, "Strength")?),
+                    None => ("none", 1.0),
+                };
+                inputs[format!("reference{suffix}")] = json!(image);
+                inputs[format!("strength{suffix}")] = json!(strength);
+            }
+            let model = g.add("SnapRefSimple", inputs);
+            (w, h) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
+            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w, h));
+            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
+            img = g.decode(&samples, w, h);
+        }
         "multiref" if g.mmimage() => (img, w, h) = mmimage_graph(&mut g, p, input_dir, "multiref", &prompt, seed)?,
         "multiref" => {
             // 多圖參考（Qwen 2.1 最多 10 張；MiniMax H3 Image 走上方分支最多 16 張）
             if !q {
-                return err("多圖參考支援 Qwen 2.1 與 MiniMax H3 Image 模型，請先切換模型");
+                return err("多圖參考支援 Qwen 2.1、MiniMax H3 Image 與 Anima（SnapRef）模型，請先切換模型");
             }
             let refs: Vec<&Value> = match p.get("refs") {
                 Some(Value::Array(a)) => a
@@ -2020,12 +2105,79 @@ mod tests {
         let (n1, _) = build(&p1, &dir, 0).unwrap();
         assert!(!n1.values().any(|v| v["class_type"] == "SkipLayerGuidanceDiTSimple"));
         assert!(n1.values().any(|v| v["class_type"] == "ModelSamplingAuraFlow"));
+        // LazyCache：CFG>1 預設接在跳層後面、KSampler 吃它；CFG 1 或 moss_cache=false 不接
+        let lc = n.iter().find(|(_, v)| v["class_type"] == "LazyCache").map(|(id, _)| id.clone()).unwrap();
+        assert_eq!(n[&lc]["inputs"]["reuse_threshold"], 0.2);
+        assert_eq!(ks["inputs"]["model"][0], json!(lc));
+        assert!(!n1.values().any(|v| v["class_type"] == "LazyCache"));
+        let mut p2 = p.clone();
+        p2["moss_cache"] = json!(false);
+        let (n2, _) = build(&p2, &dir, 0).unwrap();
+        assert!(!n2.values().any(|v| v["class_type"] == "LazyCache"));
+        assert!(n2.values().any(|v| v["class_type"] == "SkipLayerGuidanceDiTSimple"));
     }
 
     fn mm_case(count: usize) -> Value {
         let refs: Vec<_> = (1..=count).map(|i| json!({"image": format!("{i}.png")})).collect();
         json!({"family":"mmimage", "model":"main.safetensors", "prompt":"change the scene",
                "mode": if count == 0 { "txt2img" } else { "multiref" }, "refs":refs, "width":2048, "height":2304})
+    }
+
+    #[test]
+    fn snapref_graph_modes_and_slots() {
+        let node = json!({"input":{"required":{"mode":[["Character & Style","Character","Style"]],
+            "adapter":["COMBO",{"options":["snapref_v2s_fp8","snapref_v2a","snapref_v2s"]}]}}});
+        let options = snapref_options(&node);
+        for (id, label) in SNAP_MODES {
+            for count in [1, 8] {
+                let mut p = mm_case(count);
+                p["family"] = json!("anima");
+                p["snapref"] = json!({"mode":id, "fidelity":0.35});
+                p["refs"][0]["strength"] = json!(0.0);
+                resolve_snapref(p.as_object_mut().unwrap(), &options).unwrap();
+                let (n, info) = build(&p, Path::new("."), 0).unwrap();
+                let k = &by_class(&n, "KSampler")[0]["inputs"];
+                let sn = &n[k["model"][0].as_str().unwrap()];
+                assert_eq!(sn["class_type"], "SnapRefSimple");
+                let s = &sn["inputs"];
+                assert_eq!(s["mode"], label);
+                assert_eq!(s["adapter"], "snapref_v2s");
+                assert_eq!(s["fidelity"], 0.35);
+                assert_eq!(s["reference"], "1.png");
+                assert_eq!(s["strength"], 0.0);
+                for i in 2..=8 {
+                    assert_eq!(s[format!("reference_{i}")], if i <= count { format!("{i}.png") } else { "none".into() });
+                    assert_eq!(s[format!("strength_{i}")], 1.0);
+                }
+                assert_eq!((&info["width"], &info["height"]), (&p["width"], &p["height"]));
+            }
+        }
+    }
+
+    #[test]
+    fn snapref_missing_capabilities() {
+        let mut p = Map::new();
+        assert!(resolve_snapref(&mut p, &snapref_options(&Value::Null)).unwrap_err().0.contains("節點"));
+        let mut node = json!({"input":{"required":{"adapter":[[]], "mode":[["Character"]]}}});
+        assert!(resolve_snapref(&mut p, &snapref_options(&node)).unwrap_err().0.contains("權重"));
+        node["input"]["required"]["adapter"] = json!([["snapref_v2a"]]);
+        p.insert("snapref".into(), json!({"mode":"style"}));
+        assert!(resolve_snapref(&mut p, &snapref_options(&node)).unwrap_err().0.contains("v2s"));
+    }
+
+    #[test]
+    fn qwen_multiref_still_uses_image_encoder() {
+        let dir = std::env::temp_dir();
+        let file = format!("aw_qwen_snapref_regression_{}.png", std::process::id());
+        image::RgbImage::new(32, 64).save(dir.join(&file)).unwrap();
+        let mut p = mm_case(2);
+        p["family"] = json!("qwen21");
+        p["refs"] = json!([{"image":file},{"image":file}]);
+        let (n, _) = build(&p, &dir, 0).unwrap();
+        let encoder = &by_class(&n, "TextEncodeQwenImage21")[0]["inputs"];
+        assert!(encoder["images.image_1"].is_array() && encoder["images.image_2"].is_array());
+        assert!(by_class(&n, "SnapRefSimple").is_empty());
+        std::fs::remove_file(dir.join(file)).unwrap();
     }
 
     #[test]

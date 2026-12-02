@@ -1,6 +1,6 @@
 // 訓練頁（煉 LoRA）：六步精靈。每一步後端都先自動做好，這裡給人看一眼、想改就改。
 // 後端：/api/train/*（server\api_train.rs、train_run.rs）；設計：design\訓練台_設計.md
-import { el, api, toast, copyText } from "./util.js";
+import { el, api, toast, copyText, fileB64 } from "./util.js";
 import { app } from "./state.js";
 import { openCloudSettings } from "./agent.js";
 import * as gen from "./gen.js";
@@ -255,7 +255,8 @@ function step1() {
 }
 
 // ---------------------------------------------------------------- 2 訓練圖
-const toB64 = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
+// 讀失敗丟 FileReader 原本的錯誤（跟其他頁不同，保留原行為）
+const toB64 = (file) => fileB64(file, { rawError: true });
 
 async function addFiles(files) {
   const id = pid();
@@ -302,7 +303,7 @@ function step2() {
       tags.length ? el("span", { class: "tr-flag" }, tags.join("・")) : null,
       el("div", { class: "tr-img-bar" },
         el("button", { type: "button", disabled: lock, title: im.off ? "勾回來" : "先不用這張（不會刪）", onclick: async () => setView(await call(`/api/train/${p.id}/images/set`, { files: [im.file], off: !im.off })) }, im.off ? "不用" : "用"),
-        el("button", { type: "button", disabled: lock, title: "從專案移除（原圖不會動）", onclick: async () => { const v = await call(`/api/train/${p.id}/images/remove`, { files: [im.file] }); if (v) { setView(v); loadList().then(renderList); } } }, "✕")));
+        el("button", { type: "button", disabled: lock, title: "從專案移除（原圖不會動）", onclick: async () => { const v = await call(`/api/train/${p.id}/images/remove`, { files: [im.file] }); if (v) { if (v.remove_failed?.length) toast(`這幾張沒移掉（檔案可能被別的程式開著），還留在專案裡：${v.remove_failed.join("、")}`, "err"); setView(v); loadList().then(renderList); } } }, "✕")));
   }));
   const sug = rep.suggest || [0, 0];
   return [
@@ -369,7 +370,7 @@ function step3() {
 
 // ---------------------------------------------------------------- 4 參數
 async function loadAuto(level) {
-  const id = pid();
+  const id = pid(), req = openRequest;
   const r = await call(`/api/train/${id}/params?level=${level}`);
   if (!r || id !== pid() || (r.engine === "kohakumoss") !== (cur().engine === "kohakumoss")) return;
   S.auto = r;
@@ -382,8 +383,12 @@ async function loadAuto(level) {
     return;
   }
   // 還沒存過就先存自動算的，之後使用者改什麼存什麼
-  if (!cur().params) setView(await call(`/api/train/${pid()}`, { level, params: {}, samples: r.samples }));
-  else render();
+  if (!cur().params) {
+    const v = await call(`/api/train/${id}`, { level, params: {}, samples: r.samples });
+    // 寫回期間切到別的專案（或重新開了專案）：舊回應不能合進現在的畫面（比照上面 Kohaku 分支）
+    if (id !== pid() || req !== openRequest) return;
+    setView(v);
+  } else render();
 }
 
 function step4() {

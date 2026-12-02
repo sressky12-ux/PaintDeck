@@ -451,11 +451,12 @@ function changed() {
 }
 
 const saveSoon = debounce(() => save(), 600);
+// 回傳 true＝存好了（或沒東西要存）；false＝存檔失敗（已跳通知）。呼叫端要先確認再往下，失敗就留著目前草稿
 async function save() {
-  if (!P) return;
+  if (!P) return true;
   const body = { id: P.id };
   for (const k of ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras"]) body[k] = P[k];
-  try { await api("/api/comic/project", { json: body }); } catch (e) { toast("作品存檔失敗：" + e.message, "err"); }
+  try { await api("/api/comic/project", { json: body }); return true; } catch (e) { toast("作品存檔失敗：" + e.message, "err"); return false; }
 }
 
 const previewSoon = debounce(() => preview(), 400);
@@ -500,7 +501,7 @@ function renderRuns() {
 
 async function fixRun(page) {
   if (!P || running) return;
-  await save();
+  if (!(await save())) return;  // 存檔失敗：後端會讀到上次存的角色／分格，不能照這份送出
   status("修角色…", "amb");
   try {
     const engine = F("cmFixEngine")?.value || store.get("editEngine", "qwen21");
@@ -536,7 +537,7 @@ function status(msg, cls = "g") {
 
 async function run() {
   if (!P) return;
-  await save();
+  if (!(await save())) return;  // 存檔失敗就不送，草稿留在畫面上
   // 狀態先寫：後端的進度事件可能比這個請求的回應先到，寫在後面會把它蓋掉
   status("開始畫…", "amb");
   try {
@@ -565,11 +566,15 @@ export function init() {
   // 漫畫：角色 → 角色卡（claim）；場景、道具、片段…的文字照舊接在外貌補充後面
   drawer.mount(F("cmAssets"), { family: () => "comic", insert: drawer.appendTo(F("cmCast")), claim: (it, p) => it.kind === "char" && addChar(it, p) });
   F("cmLoraAdd").onclick = () => loras.openPicker((l, trig) => addLora(l, trig), "moss", { multi: true, have: new Set((P?.loras || []).map((x) => x.name)) });
-  F("cmProj").onchange = async () => { await save(); openProject(F("cmProj").value); };
+  F("cmProj").onchange = async () => {
+    const to = F("cmProj").value;
+    if (!(await save())) { if (P) F("cmProj").value = P.id; return; }  // 存檔失敗：留在原作品，草稿才不會丟
+    openProject(to);
+  };
   F("cmNew").onclick = async () => {
     const title = prompt("新作品的名字", "");
     if (title === null) return;
-    await save();
+    if (!(await save())) return;
     const p = await api("/api/comic/project/new", { json: { title, copy_from: P?.id } });
     await loadProjects(p.id);
   };
@@ -577,7 +582,7 @@ export function init() {
     const t = prompt("作品名字", P?.title || "");
     if (!t?.trim()) return;
     P.title = t.trim();
-    await save();
+    if (!(await save())) return;
     await loadProjects(P.id);
   };
   F("cmDel").onclick = async () => {
@@ -618,7 +623,7 @@ export function init() {
     if (fillOnly && !vis.some((c) => !c.what?.trim())) return toast("這一頁的格子都寫好了，沒有空白格可以填", "err");
     if (!fillOnly && vis.some((c) => c.what?.trim()) && !confirm("會蓋掉這一頁已經寫好的格子。繼續？")) return;
     P.script = F("cmScript").value;
-    await save();
+    if (!(await save())) return;
     status("排分鏡中…", "amb");
     try {
       await api("/api/comic/script", { json: { id: P.id, story, mode: fillOnly ? "fill" : "all", brain: F("cmScriptBrain").value } });

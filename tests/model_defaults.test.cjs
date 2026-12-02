@@ -74,6 +74,8 @@ function load(initial = {}) {
     line('const OFFICIAL_TURBO ='),
     grab('function isOfficialTurbo('),
     grab('function pick('),
+    'let samplerSpecified = {};',
+    grab('function snapSamplerDefaults('),
     grab('function modelDefaults('),
   ].join('\n');
   const context = vm.createContext({
@@ -81,6 +83,7 @@ function load(initial = {}) {
     S,
     app,
     speedup,
+    snapActive: () => !!initial.snap && app.state.models.unet_family[fields.model.value] === 'anima',
     renderLoras() {},
     modelHint() {},
   });
@@ -100,6 +103,12 @@ function load(initial = {}) {
   };
   return { fields, S, switchTo };
 }
+
+test('SnapRef 的模型預設區分 turbo 與一般 Anima', () => {
+  const { switchTo } = load({ snap: true });
+  const turbo = switchTo('anima-turbo.safetensors'), base = switchTo('anima-base.safetensors');
+  assert.deepEqual([turbo.steps, turbo.cfg, base.steps, base.cfg], [10, 1, 20, 4.5]);
+});
 
 test('從 MOSS 切回 Anima Turbo／Anima 加速 LoRA／Anima 非加速版時，排程必須從 sgm_uniform 切回 simple', () => {
   const { switchTo } = load();

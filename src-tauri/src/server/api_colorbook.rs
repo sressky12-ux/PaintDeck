@@ -19,7 +19,6 @@ use crate::director::tx;
 use axum::extract::{Multipart, Path as UrlPath, State};
 use axum::response::IntoResponse;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -30,13 +29,14 @@ const MAX_PAGES: usize = 400;
 /// 寫配色表最多看幾張彩頁（多張圖會被縮小，看太多反而看不清楚）
 const SHEET_PAGES: usize = 4;
 
-fn runs() -> &'static Mutex<HashMap<String, CancellationToken>> {
-    static R: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
+/// 正在上色的書：檢查與登記在同一次加鎖（兩個視窗同時按只會開一個），結束只除自己那一筆（停止按鈕不會失效）
+fn runs() -> &'static super::run_registry::RunRegistry {
+    static R: OnceLock<super::run_registry::RunRegistry> = OnceLock::new();
     R.get_or_init(Default::default)
 }
 
 fn running(id: &str) -> bool {
-    runs().lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
+    runs().contains(id)
 }
 
 /// book.json「讀 → 改 → 寫」排隊（背景工作和網頁改指令可能同時來）
@@ -62,7 +62,7 @@ fn emit(app: &Shared, id: &str, phase: &str, msg: impl Into<String>, page: Optio
 pub async fn list(State(app): State<Shared>) -> ApiResult {
     let data = app.paths.data.clone();
     let books = blocking(move || cb::list(&data)).await;
-    let busy: Vec<String> = runs().lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    let busy: Vec<String> = runs().ids();
     ok(json!({"books": books, "running": busy}))
 }
 
@@ -269,22 +269,19 @@ pub async fn run(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body(b
     if todo.is_empty() {
         return Err(bad("沒有要上色的黑白頁：都上好了（要重上就勾「全部重上」或按那一頁的「重上」）"));
     }
-    let token = CancellationToken::new();
-    runs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), token.clone());
+    let run = runs().begin(&id).ok_or_else(|| bad("這本正在上色"))?;
+    let token = run.token();
     let (a, id2, n, brain) = (app.clone(), id.clone(), todo.len(), brain_of(&b));
-    crate::diagnostics::spawn(async move {
-        let r = run_book(&a, &id2, &todo, ai, keep, brain, engine, &token).await;
-        runs().lock().unwrap_or_else(|e| e.into_inner()).remove(&id2);
-        match r {
-            Ok(msg) => emit(&a, &id2, "end", msg, None),
-            Err(e) => emit(&a, &id2, if token.is_cancelled() { "end" } else { "error" }, e, None),
-        }
+    let (a3, id3, t3) = (a.clone(), id2.clone(), token.clone());
+    super::run_registry::spawn_guarded(run, async move { run_book(&a, &id2, &todo, ai, keep, brain, engine, &token).await }, move |r| match r {
+        Ok(msg) => emit(&a3, &id3, "end", msg, None),
+        Err(e) => emit(&a3, &id3, if t3.is_cancelled() { "end" } else { "error" }, e, None),
     });
     ok(json!({"ok": true, "pages": n}))
 }
 
 pub async fn stop(UrlPath(id): UrlPath<String>) -> ApiResult {
-    match runs().lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+    match runs().token(&id) {
         Some(t) => {
             t.cancel();
             ok(json!({"ok": true}))

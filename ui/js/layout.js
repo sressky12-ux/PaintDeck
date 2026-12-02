@@ -22,13 +22,6 @@ function clean(list) {
   });
 }
 
-/** 一個框在畫面的哪裡：給導演台的 AI 看（中文，跟後端 director.rs 的 layout_rule 一樣分九宮格） */
-export function whereText(box) {
-  const [x0, y0, x1, y1] = box, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  const h = cx < 1 / 3 ? "左" : cx > 2 / 3 ? "右" : "中", v = cy < 1 / 3 ? "上" : cy > 2 / 3 ? "下" : "中";
-  return `畫面${v}${h}，約佔寬 ${Math.round((x1 - x0) * 100)}%、高 ${Math.round((y1 - y0) * 100)}%`;
-}
-
 /**
  * 版面框編輯器。左欄只放小預覽和框的清單（點了打開畫框視窗）；真正拉框、寫描述在跳出來的大視窗裡（畫布照螢幕放到最大）。opts：
  *   onChange(list)  框有變動（拖完、改類型、打字停一下）

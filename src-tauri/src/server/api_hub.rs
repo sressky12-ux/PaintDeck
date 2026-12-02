@@ -567,7 +567,7 @@ pub async fn rh_run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         _ => {}
     }
     if let Some(img) = &image {
-        if !app.paths.input.join(img).is_file() {
+        if !crate::comfy::join_inside(&app.paths.input, img).is_some_and(|p| p.is_file()) {
             return Err(bad(format!("輸入圖 {img} 不見了：重新放一次")));
         }
     }
@@ -583,11 +583,13 @@ pub async fn rh_run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let token = tokio_util::sync::CancellationToken::new();
     app.h3.put(&task, token.clone());
     hub_emit(&app, &task, "queued", "準備送到 RunningHub…", json!({"id": id}));
+    // 外來工作流：本機只上傳使用者這次選的那張圖；工作流自己寫的其他素材名不從本機 input 找（可能指到使用者沒選的檔）
+    let only: Vec<String> = image.iter().cloned().collect();
     let (a2, t) = (app.clone(), task.clone());
     crate::diagnostics::spawn(async move {
         let (a3, t3) = (a2.clone(), t.clone());
         let status = move |m: String| hub_emit(&a3, &t3, "running", m, json!({}));
-        let r = super::api_runninghub::run_graph_in(&a2, nodes, &params, &info, &token, &status, Some(&id)).await;
+        let r = super::api_runninghub::run_graph_in(&a2, nodes, &params, &info, &token, &status, Some(&id), Some(&only)).await;
         a2.h3.take(&t);
         match r {
             Ok((_, ids)) => hub_emit(&a2, &t, "done", "完成：成品在圖庫", json!({"ids": ids})),

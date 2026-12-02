@@ -1,7 +1,7 @@
 // H3 長片（2026-10-23）：導演頁的「長片」分頁。好幾段排成一條，雲端一段一段拍（第 2 段起直接吃上一段的 AV latent 接著拍），
 // 每段自動切掉定住的尾巴、用拆幀台檢查跳點，全部拍好在這台電腦接成一支進圖庫。
 // 後端：src-tauri\src\h3chain.rs（存檔格式、提示詞、節點圖）、server\api_h3chain.rs（/api/h3/chain*）。設計在 design\H3長片接續_設計.md。
-import { el, api, toast, store } from "./util.js";
+import { el, api, toast, store, fileB64 } from "./util.js";
 import { pickFromGallery, openLightboxRecord } from "./gallery.js";
 import { openTakeCompare } from "./take-compare.js";
 
@@ -25,12 +25,6 @@ const btn = (label, onclick, cls = "akey sm", title = "") => el("button", { clas
 const running = () => !!chain?.running || (!!chain && selecting === chain);
 const current = (owner, revision) => chain === owner && openRevision === revision;
 const sizeLocked = () => Array.isArray(chain?.size) || (chain?.segments || []).some(s => s.status === "done" || s.selected_take || s.pending_take || (s.takes || []).length);
-const fileB64 = (file) => new Promise((ok, no) => {
-  const fr = new FileReader();
-  fr.onload = () => ok(String(fr.result).split(",")[1] || "");
-  fr.onerror = () => no(new Error("讀不到這個檔案"));
-  fr.readAsDataURL(file);
-});
 const mins = (s) => (s >= 3600 ? `${(s / 3600).toFixed(1)} 小時` : `${Math.max(1, Math.round(s / 60))} 分鐘`);
 
 function setStatus(msg, cls = "g") {
@@ -57,7 +51,14 @@ async function loadList(want) {
 
 async function open(id) {
   // 還有沒存的字：先存再換（換片、別條長片拍好一段觸發的重讀，都會走到這裡）
-  if (dirty && chain?.id && !running()) await save();
+  if (dirty && chain?.id && !running()) {
+    // 存失敗（或存的途中又改了）就不切走：留在原本這條，選單切回去，表單上的字才不會消失
+    if (!(await save())) {
+      if (chain?.id) F("hcList").value = chain.id;
+      toast("還有修改沒存好，先留在這條長片", "err");
+      return;
+    }
+  }
   const ticket = ++openRevision;
   clearTimeout(saveTimer);
   dirty = false;

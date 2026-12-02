@@ -418,8 +418,9 @@ fn pack_dataset(dir: &Path, p: &Value, dest: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
-async fn set_run(app: &Shared, id: &str, f: impl FnOnce(&mut Map<String, Value>)) {
-    let _ = update(app, id, |p| {
+/// 改專案檔裡的 run。寫不進去（磁碟滿、權限）要讓呼叫端知道：計費機器的編號、收尾狀態沒存下來不能當沒事
+async fn set_run(app: &Shared, id: &str, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+    update(app, id, |p| {
         if !p["run"].is_object() {
             p["run"] = json!({});
         }
@@ -428,7 +429,24 @@ async fn set_run(app: &Shared, id: &str, f: impl FnOnce(&mut Map<String, Value>)
         }
         Ok(())
     })
-    .await;
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("專案檔存不了：{}", e.1))
+}
+
+/// 遠端樣張的檔名：只取最後一段、套檔名白名單（遠端回報的路徑不可信，不能寫到 out\samples 外面）
+fn sample_base(src: &str) -> Option<&str> {
+    let base = src.rsplit(['/', '\\']).next()?;
+    crate::h3_takes::safe_file(base).then_some(base)
+}
+
+/// 把新抓到的版本／樣張併進舊清單，已經有的不重複（接回去時會再看到同一批檔）
+fn merge_unique(all: &mut Vec<Value>, new: Vec<Value>, key: &str) {
+    for v in new {
+        if !all.iter().any(|o| o[key] == v[key]) {
+            all.push(v);
+        }
+    }
 }
 
 fn lora_rel(fam: &Fam, name: &str, n: u32) -> String {
@@ -562,7 +580,11 @@ async fn collect(app: &Shared, id: &str, conn: &Conn, st: &Value, fam: &Fam, p: 
         if got.contains(src) || *size == 0 || !stable(src, *size, seen) {
             continue;
         }
-        let base = src.rsplit('/').next().unwrap_or(src).to_string();
+        let Some(base) = sample_base(src).map(str::to_string) else {
+            // 檔名不對（含路徑、怪字元）就不抓，也不再看它
+            got.insert(src.clone());
+            continue;
+        };
         conn.download(src, &pdir(app, id).join("out").join("samples").join(&base)).await?;
         got.insert(src.clone());
         let (step, idx) = train::sample_step(src).unwrap_or((0, 0));
@@ -574,49 +596,93 @@ async fn collect(app: &Shared, id: &str, conn: &Conn, st: &Value, fam: &Fam, p: 
     }
     if changed {
         set_run(app, id, |r| {
-            for (key, new) in [("epochs", new_epochs), ("samples", new_samples)] {
+            for (key, new, unique) in [("epochs", new_epochs, "src"), ("samples", new_samples, "file")] {
                 let mut all = r.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-                all.extend(new);
+                merge_unique(&mut all, new, unique);
                 r.insert(key.into(), json!(all));
             }
         })
-        .await;
+        .await?;
     }
     Ok(changed)
 }
 
+/// 這台機器上還有沒有「已經開跑、成品還沒收齊」的訓練。drive 開跑（或接回）時設成 true，
+/// 小幫手回報結束、最後一批也抓完（或使用者按停止）才設回 false。RunPod 收尾靠它決定能不能刪機，不看錯誤字串
+#[derive(Default)]
+struct Pending(std::sync::atomic::AtomicBool);
+
+impl Pending {
+    fn set(&self, v: bool) {
+        self.0.store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn get(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// RunPod 收尾要不要保留機器：出錯而且機器上還有開跑後沒收齊的成品才留（下載中斷、本機寫不了檔、連不上…都一樣），
+/// 其他情況關機停止計費
+fn keep_pod(r: &Result<&'static str, String>, pending: bool) -> bool {
+    r.is_err() && pending
+}
+
+/// drive 一開始決定要不要接回原本的訓練（不重傳、不重開、不清已抓的版本）。
+/// sent＝上一次開跑後成品還沒收齊（專案檔裡的 run.sent）；own＝小幫手上有這個專案名稱的檔
+fn should_reattach(target: Option<&str>, state: &str, sent: bool, own: bool) -> bool {
+    let finished = matches!(state, "done" | "error" | "stopped");
+    match target {
+        // SSH 每次都由同一專案的鎖接上同一個小幫手
+        Some("ssh") => state == "running" || finished,
+        // RunPod：保留下來的機器只會是這個專案租的（新租的小幫手是 idle）
+        Some("runpod") => state == "running" || finished,
+        // 自己的訓練機沒有專案鎖：檔名要是這個專案的；已結束的要是上次開跑還沒收齊的那一輪，不然是要煉新的一輪
+        Some("remote") => own && (state == "running" || (finished && sent)),
+        _ => state == "running",
+    }
+}
+
 /// 小幫手已經連得上之後的整段：傳資料集 → 開始 → 追進度、把每一版抓回來。回最後的狀態（done／error／stopped）
-async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, model: &str, vram: f64) -> Result<&'static str, String> {
+#[allow(clippy::too_many_arguments)]
+async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, model: &str, vram: f64, pending: &Pending) -> Result<&'static str, String> {
     let p = load(app, id).map_err(|e| e.1)?;
     let fam = fam_of(&p).map_err(|e| e.1)?;
     let name = train::lora_name(&p).to_string();
     let first = conn.status().await?;
-    // SSH 斷線、Colab 換通道網址期間可能已經煉完；從仍在的同一個小幫手取回結果。
+    // SSH 斷線、Colab 換通道網址、RunPod 下載中斷期間可能已經煉完；從仍在的同一個小幫手取回結果。
     // remote 沒有專案鎖：小幫手上的檔要是這個專案的 LoRA 名稱才接回，免得抓到同一台機器上別的專案
-    let own_files = || first["files"].as_array().into_iter().flatten().any(|f| f["name"].as_str().is_some_and(|n| n.starts_with(&format!("{name}/"))));
-    let reattach = match p["run"]["target"].as_str() {
-        Some("ssh") => true,
-        Some("remote") => own_files(),
-        _ => false,
-    };
-    let resumed = first["state"] == "running" || (reattach && matches!(first["state"].as_str(), Some("done" | "error" | "stopped")));
+    let own_files = first["files"].as_array().into_iter().flatten().any(|f| f["name"].as_str().is_some_and(|n| n.starts_with(&format!("{name}/"))));
+    let resumed = should_reattach(p["run"]["target"].as_str(), first["state"].as_str().unwrap_or(""), p["run"]["sent"] == true, own_files);
     let kohaku = p["run"]["engine"] == "kohakumoss";
     let resume_checkpoint = kohaku && p["run"]["resume"] == true;
-    if !resumed {
+    if resumed {
+        pending.set(true);
+    } else {
         emit(app, id, "train", "running", json!({"msg": "打包訓練圖…", "step": 0, "total": 0}));
         let zip_path = pdir(app, id).join("dataset.zip");
         let (dir, p2, zp) = (pdir(app, id), p.clone(), zip_path.clone());
-        let n = blocking(move || pack_dataset(&dir, &p2, &zp)).await?;
-        emit(app, id, "train", "running", json!({"msg": format!("上傳 {n} 筆訓練資料…"), "step": 0, "total": 0}));
-        let bytes = tokio::fs::read(&zip_path).await.map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&zip_path);
-        conn.send(conn.http.post(format!("{}/dataset", conn.base)).body(bytes), 3600).await?;
-        let data_dir = first["data_dir"].as_str().ok_or("訓練機沒有回報資料夾位置（小幫手版本太舊？）")?;
-        let out_dir = first["out_dir"].as_str().unwrap_or("");
-        if kohaku {
-            if cancel.is_cancelled() {
+        // 打包和上傳（最長一小時，雲端機器照樣計費）都要能按停止
+        let upload = async {
+            let n = blocking(move || pack_dataset(&dir, &p2, &zp)).await?;
+            emit(app, id, "train", "running", json!({"msg": format!("上傳 {n} 筆訓練資料…"), "step": 0, "total": 0}));
+            let bytes = tokio::fs::read(&zip_path).await.map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&zip_path);
+            conn.send(conn.http.post(format!("{}/dataset", conn.base)).body(bytes), 3600).await.map(|_| ())
+        };
+        tokio::select! {
+            r = upload => r?,
+            () = cancel.cancelled() => {
+                let _ = std::fs::remove_file(pdir(app, id).join("dataset.zip"));
                 return Ok("stopped");
             }
+        }
+        let data_dir = first["data_dir"].as_str().ok_or("訓練機沒有回報資料夾位置（小幫手版本太舊？）")?;
+        let out_dir = first["out_dir"].as_str().unwrap_or("");
+        // 兩條路線送 /start 之前都再看一次停止：送出去就開始燒顯卡
+        if cancel.is_cancelled() {
+            return Ok("stopped");
+        }
+        if kohaku {
             if out_dir.is_empty() {
                 return Err("小幫手沒有回報輸出資料夾".into());
             }
@@ -652,19 +718,22 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
             let _ = std::fs::write(pdir(app, id).join("out").join("config.yaml"), &cfg);
             conn.post("/start", &json!({"config": cfg, "name": name})).await?;
         }
-        if !resume_checkpoint {
-            set_run(app, id, |r| {
+        // 送出去了：從這裡起機器上有這一輪的成品要收
+        pending.set(true);
+        set_run(app, id, |r| {
+            if !resume_checkpoint {
                 r.insert("epochs".into(), json!([]));
                 r.insert("samples".into(), json!([]));
-            })
-            .await;
-        }
+            }
+            r.insert("sent".into(), json!(true));
+        })
+        .await?;
     }
     set_run(app, id, |r| {
         r.insert("state".into(), json!("running"));
         r.insert("error".into(), json!(""));
     })
-    .await;
+    .await?;
     let (mut seen, mut got) = (HashMap::new(), HashSet::new());
     if resumed || resume_checkpoint {
         // 接回去：已經抓過的版本不要再抓一次
@@ -681,6 +750,12 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
                     let st = conn.status().await?;
                     collect(app,id,conn,&st,fam,&p,&mut seen,&mut got,true).await?;
                 }
+                // 使用者按停止＝不要了（RunPod 照舊關機停止計費）；下次按開始是煉新的一輪，不是接回
+                pending.set(false);
+                set_run(app, id, |r| {
+                    r.remove("sent");
+                })
+                .await?;
                 return Ok("stopped");
             }
         }
@@ -720,9 +795,17 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
                     }
                 }
             })
-            .await;
+            .await?;
         }
         emit(app, id, "train", "running", progress);
+        if finished || state == "idle" {
+            // 小幫手結束了、最後一批也抓完並記下：機器上沒有要收的東西了
+            set_run(app, id, |r| {
+                r.remove("sent");
+            })
+            .await?;
+            pending.set(false);
+        }
         match state {
             "done" => return Ok("done"),
             "stopped" => return Ok("stopped"),
@@ -759,7 +842,7 @@ async fn finish(app: &Shared, id: &str, target: &str, r: Result<&'static str, St
         ("ssh", false) => format!("{error}。{SSH_REMINDER}"),
         _ => error.clone(),
     };
-    set_run(app, id, |run| {
+    let saved = set_run(app, id, |run| {
         if target == "ssh" { run.insert("msg".into(), json!(msg)); }
         if state == "error" && run.get("engine").is_some_and(|v| v == "kohakumoss") {
             run.insert("error_kind".into(), json!(classify_error(&error)));
@@ -770,6 +853,12 @@ async fn finish(app: &Shared, id: &str, target: &str, r: Result<&'static str, St
     })
     .await;
     job_end(id);
+    // 收尾狀態寫不進專案檔：至少讓畫面上看得到（重開程式後顯示的狀態可能不對）
+    let msg = match saved {
+        Ok(()) => msg,
+        Err(e) if msg.is_empty() => format!("{e}（重開程式後顯示的狀態可能不對）"),
+        Err(e) => format!("{msg}。{e}（重開程式後顯示的狀態可能不對）"),
+    };
     emit(app, id, "train", state, json!({"msg": msg}));
 }
 
@@ -795,11 +884,15 @@ async fn wait_queue(app: &Shared, id: &str, cancel: &CancellationToken) -> bool 
             return true;
         }
         let msg = format!("等 ComfyUI 畫完（還有 {n} 張）…");
-        set_run(app, id, |r| {
+        // 只是顯示用的排隊數：寫不進去下一輪再寫
+        if let Err(e) = set_run(app, id, |r| {
             r.insert("state".into(), json!("waiting"));
             r.insert("queue".into(), json!(n));
         })
-        .await;
+        .await
+        {
+            eprintln!("訓練排隊狀態沒存到：{e}");
+        }
         emit(app, id, "train", "waiting", json!({"queue":n,"msg":msg,"target":"local"}));
         tokio::select! {
             () = cancel.cancelled() => return false,
@@ -839,6 +932,10 @@ async fn local_run(app: &Shared, id: &str, model: String, kohaku: bool, wait: bo
         .kill_on_drop(true);
     quiet(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("訓練小幫手開不起來：{e}"))?;
+    // 綁進整個程式共用的 Job：繪匣被強制結束時，小幫手和它開的訓練行程（占顯存）立刻跟著收，不用等 --watchdog 的 180 秒
+    if let Some(pid) = child.id() {
+        crate::job::bind_to_app(pid);
+    }
     let mut lines = BufReader::new(child.stdout.take().ok_or("拿不到小幫手的輸出")?).lines();
     let first = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
         .await
@@ -848,7 +945,7 @@ async fn local_run(app: &Shared, id: &str, model: String, kohaku: bool, wait: bo
         .unwrap_or_default();
     let port = first.split("port=").nth(1).and_then(|p| p.trim().parse::<u16>().ok()).ok_or_else(|| format!("訓練小幫手沒有報 port：{first}"))?;
     let conn = Conn::new(&format!("http://127.0.0.1:{port}"), &token, true)?;
-    let r = drive(app, id, &conn, cancel, &model, vram_gb()).await;
+    let r = drive(app, id, &conn, cancel, &model, vram_gb(), &Pending::default()).await;
     // 不管怎麼結束都叫它停（已經結束就沒事），再關掉小幫手；不然訓練行程會變孤兒繼續占顯卡
     let _ = conn.post("/stop", &json!({})).await;
     let _ = child.kill().await;
@@ -883,8 +980,13 @@ fn runpod_body(gpu_ids: &[String], token: &str, agent_py: &[u8]) -> Value {
     })
 }
 
+/// 刪機。使用者先在 RunPod 網站刪掉了（回 404）也算關好，不然專案會一直卡在「關不掉」
 async fn runpod_delete(app: &Shared, pod: &str) -> Result<(), String> {
-    app.agent.cloud.rp(reqwest::Method::DELETE, &format!("/pods/{pod}"), None).await.map(|_| ())
+    match app.agent.cloud.rp(reqwest::Method::DELETE, &format!("/pods/{pod}"), None).await {
+        Ok(_) => Ok(()),
+        Err(e) if super::api_cloud::runpod_gone(&e) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 const SSH_PORT: u16 = 38200;
@@ -1028,7 +1130,7 @@ cat token
                 }
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
-            drive(app, id, &conn, cancel, model, vram.unwrap_or(24.0)).await
+            drive(app, id, &conn, cancel, model, vram.unwrap_or(24.0), &Pending::default()).await
         };
         tokio::pin!(training);
         // 包含下載成品的時間，保持同一個本機埠，斷線時原地重開通道。
@@ -1064,9 +1166,15 @@ async fn runpod_run(app: &Shared, id: &str, gpu: &str, cancel: &CancellationToke
     let p = load(app, id).map_err(|e| e.1)?;
     let remote = &p["run"]["remote"];
     // 上次開的訓練機還在就接回去，不重開
-    let (pod, token) = match (remote["pod"].as_str(), remote["token"].as_str().and_then(unseal)) {
-        (Some(pod), Some(token)) if !pod.is_empty() => (pod.to_string(), token),
-        _ => {
+    let (pod, token) = match remote["pod"].as_str().filter(|x| !x.is_empty()) {
+        Some(pod) => {
+            // 解不開口令（換了 Windows 帳號、DPAPI 出錯）也不能另租一台把舊機的編號蓋掉：舊機會沒人管、一直計費
+            let token = remote["token"].as_str().and_then(unseal).ok_or_else(|| {
+                format!("上次的訓練機（RunPod 編號 {pod}）還開著，但解不開它的口令，沒辦法接回去。沒有另外開新機：按「停止」把它關掉（或到 RunPod 網站刪除），再重新開始")
+            })?;
+            (pod.to_string(), token)
+        }
+        None => {
             let cloud = &app.agent.cloud;
             cloud.refresh_gpus(false).await?;
             let opt = cloud.choices().into_iter().find(|c| c.key == gpu).ok_or("顯卡清單裡找不到選的那張卡，重新整理再選一次")?;
@@ -1078,12 +1186,21 @@ async fn runpod_run(app: &Shared, id: &str, gpu: &str, cancel: &CancellationToke
             if pod.is_empty() {
                 return Err("RunPod 沒有回機器編號".into());
             }
-            let sealed = seal(&token).ok_or("口令加密失敗")?;
-            let pod2 = pod.clone();
-            set_run(app, id, |r| {
-                r.insert("remote".into(), json!({"pod": pod2, "token": sealed, "gpu": opt.name, "usd_per_hour": opt.price_hi}));
-            })
-            .await;
+            // 從這裡起機器在計費：口令加密不了、編號寫不進專案檔，就先把它刪掉再回報（不然重開程式後沒人知道它）
+            let remember = async {
+                let sealed = seal(&token).ok_or("口令加密失敗")?;
+                let pod2 = pod.clone();
+                set_run(app, id, |r| {
+                    r.insert("remote".into(), json!({"pod": pod2, "token": sealed, "gpu": opt.name, "usd_per_hour": opt.price_hi}));
+                })
+                .await
+            };
+            if let Err(e) = remember.await {
+                return Err(match runpod_delete(app, &pod).await {
+                    Ok(()) => format!("{e}：剛租的訓練機（RunPod 編號 {pod}）記不下來，已經把它關掉（不再計費）"),
+                    Err(d) => format!("{e}：剛租的訓練機（RunPod 編號 {pod}）記不下來，而且關不掉（還在計費！到 RunPod 網站手動刪除 {pod}）：{d}"),
+                });
+            }
             (pod, token)
         }
     };
@@ -1097,27 +1214,27 @@ async fn runpod_run(app: &Shared, id: &str, gpu: &str, cancel: &CancellationToke
         waited += 10;
         if waited > 45 * 60 {
             runpod_delete(app, &pod).await.map_err(|e| format!("訓練機關不掉（還在計費！到 RunPod 網站手動刪除 {RUNPOD_POD}）：{e}"))?;
-            set_run(app, id, |r| { r.remove("remote"); }).await;
+            set_run(app, id, |r| { r.remove("remote"); }).await?;
             return Err("訓練機 45 分鐘還沒準備好，已經把它關掉（不再計費）".into());
         }
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(10)) => {}
             () = cancel.cancelled() => {
                 runpod_delete(app, &pod).await.map_err(|e| format!("停止了，但訓練機關不掉（還在計費！到 RunPod 網站手動刪除 {RUNPOD_POD}）：{e}"))?;
-                set_run(app, id, |r| { r.remove("remote"); }).await;
+                set_run(app, id, |r| { r.remove("remote"); }).await?;
                 return Ok("stopped");
             }
         }
     }
-    let r = drive(app, id, &conn, cancel, fam_of(&p).map_err(|e| e.1)?.base_hint, 48.0).await;
-    // 抓不回來的時候不關機（關了就沒了）；其他情況一律關機停止計費
-    if matches!(&r, Err(e) if e.contains("下載中斷") || e.contains("沒有回應")) {
-        return r.map_err(|e| format!("{e}。訓練機還開著（還在計費）：按「開始」可以接回去繼續抓，或按「停止」把它關掉"));
+    let pending = Pending::default();
+    let r = drive(app, id, &conn, cancel, fam_of(&p).map_err(|e| e.1)?.base_hint, 48.0, &pending).await;
+    // 已經開跑、成品還沒收齊就出錯（下載中斷、連不上、本機寫不了檔…）：不關機（關了就沒了）。
+    // 不看錯誤字串，看 drive 記的狀態；其他情況（煉完收齊、小幫手自己報錯、按停止、還沒開跑）一律關機停止計費
+    if keep_pod(&r, pending.get()) {
+        return r.map_err(|e| format!("{e}。訓練機（RunPod 編號 {pod}）還開著、還在計費，成品還沒收齊：按「開始」會接回去繼續抓，或按「停止」把它關掉（沒抓回來的版本會一起刪掉）"));
     }
-    match runpod_delete(app, &pod).await {
-        Ok(()) => set_run(app, id, |r| { r.remove("remote"); }).await,
-        Err(e) => return Err(format!("訓練機關不掉（還在計費！到 RunPod 網站手動刪除 {RUNPOD_POD}）：{e}")),
-    }
+    runpod_delete(app, &pod).await.map_err(|e| format!("訓練機關不掉（還在計費！到 RunPod 網站手動刪除 {RUNPOD_POD}）：{e}"))?;
+    set_run(app, id, |r| { r.remove("remote"); }).await?;
     r
 }
 
@@ -1130,13 +1247,45 @@ pub(super) async fn stop_remote(app: &Shared, id: &str) -> ApiResult {
             r.remove("remote");
             r.insert("state".into(), json!("stopped"));
         })
-        .await;
+        .await
+        .map_err(|e| internal(format!("訓練機已經關掉，但{e}")))?;
         return ok(json!({"ok": true, "msg": "訓練機已經關掉"}));
     }
     if p["run"]["remote"]["workflow"].is_string() {
         return ok(json!({"ok": true, "msg": "繪匣不再追蹤了；C 站那邊的訓練要到 C 站網站取消"}));
     }
+    // SSH：小幫手是 setsid nohup 起的，繪匣關掉、斷線它都還在跑（占顯卡、主機照樣計費）。
+    // 重開程式後按停止，照訓練收尾那段同樣的鎖與程序核對把它停掉；只停這個專案起的那一個
+    if p["run"]["target"] == "ssh" && matches!(p["run"]["state"].as_str(), Some("starting" | "running" | "waiting" | "error")) {
+        let cloud = &app.agent.cloud;
+        let mut pod = cloud.ssh_pod();
+        if pod.ip.is_empty() {
+            return Err(bad("雲端主機設定已經清掉，沒辦法連過去停：請到那台主機自己停掉訓練"));
+        }
+        pod.dir.push_str("/train");
+        let script = ssh_stop_script(&pod.dir, id);
+        let out = cloud.train_script(&pod, &script).await.map_err(|e| bad(format!("連不上雲端主機，沒辦法確認訓練停了：{e}")))?;
+        set_run(app, id, |r| {
+            r.insert("state".into(), json!("stopped"));
+        })
+        .await
+        .map_err(internal)?;
+        let msg = if out.contains("PAINTDECK_STOPPED") { "已經停掉主機上的訓練小幫手。" } else { "主機上沒有這個專案還在跑的訓練。" };
+        return ok(json!({"ok": true, "msg": format!("{msg}{SSH_REMINDER}")}));
+    }
     ok(json!({"ok": true}))
+}
+
+/// 重開程式後停 SSH 主機上的訓練：沒有當初的 lease，改核對 project 檔是這個專案、pid 還是當初那個程序
+fn ssh_stop_script(dir: &str, id: &str) -> String {
+    format!(r#"cd '{dir}' || exit 0
+exec 9>setup.lock
+flock -w 10 9 || exit 1
+{SSH_PID_CHECK}
+if [[ $(cat project 2>/dev/null) == '{id}' ]] && owned_pid; then
+    kill -TERM -- "-$pid" || exit 1
+    echo PAINTDECK_STOPPED
+fi"#)
 }
 
 // ================================================================ C 站
@@ -1252,7 +1401,8 @@ async fn civ_run(app: &Shared, id: &str, max_cost: f64, cancel: &CancellationTok
                 r.insert("state".into(), json!("running"));
                 r.insert("epochs".into(), json!([]));
             })
-            .await;
+            .await
+            .map_err(|e| format!("{e}：C 站已經收下訓練（任務編號 {w}），繪匣記不住它，請到 C 站網站查看或取消"))?;
             w
         }
     };
@@ -1288,7 +1438,7 @@ async fn civ_run(app: &Shared, id: &str, max_cost: f64, cancel: &CancellationTok
                 r.insert("total".into(), json!(100));
             }
         })
-        .await;
+        .await?;
         emit(app, id, "train", "running", json!({"msg": format!("C 站：{status}"), "step": rate.map(|x| (x * 100.0).round()), "total": 100, "new": fresh}));
         if CIVITAI_DONE.contains(&status.as_str()) {
             return if status == "succeeded" { Ok("done") } else { Err(format!("C 站的訓練結束了：{status}")) };
@@ -1478,6 +1628,8 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
         }
         let r = p["run"].as_object_mut().unwrap();
         let remote = r.get("remote").cloned().filter(|_| keep_remote);
+        // 上一輪送出去、成品還沒收齊的記號：同一個地方再按開始才算接回（drive 的 should_reattach）
+        let sent = r.get("sent").cloned().filter(|_| keep_remote);
         let (epochs, samples) =
             (r.get("epochs").cloned().filter(|_| resume || (!kohaku && keep_remote)), r.get("samples").cloned().filter(|_| resume || (!kohaku && keep_remote)));
         r.clear();
@@ -1489,7 +1641,7 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
         r.insert("target".into(), json!(target));
         r.insert("state".into(), json!("starting"));
         r.insert("started".into(), json!(chrono::Utc::now().timestamp()));
-        for (k, v) in [("remote", remote), ("epochs", epochs), ("samples", samples)] {
+        for (k, v) in [("remote", remote), ("sent", sent), ("epochs", epochs), ("samples", samples)] {
             if let Some(v) = v {
                 r.insert(k.into(), v);
             }
@@ -1508,7 +1660,7 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
         let r = match target.as_str() {
             "local" => local_run(&app, &id, model, kohaku, b["wait_queue"].as_bool().unwrap_or(true), &cancel).await,
             "remote" => match Conn::new(&tx(&b["url"]), &tx(&b["token"]), false) {
-                Ok(conn) => drive(&app, &id, &conn, &cancel, &model, b["vram_gb"].as_f64().unwrap_or(24.0)).await,
+                Ok(conn) => drive(&app, &id, &conn, &cancel, &model, b["vram_gb"].as_f64().unwrap_or(24.0), &Pending::default()).await,
                 Err(e) => Err(e),
             },
             "ssh" => ssh_run(&app, &id, &model, fam, b["toolkit"].as_str().unwrap_or(""), b["mirror"].as_str().unwrap_or("auto"), &cancel).await,
@@ -1703,5 +1855,71 @@ mod tests {
         assert_eq!(b["name"], "anima-train");
         let agent = base64::engine::general_purpose::STANDARD.decode(b["env"]["TRAIN_AGENT_B64"].as_str().unwrap()).unwrap();
         assert_eq!(agent, b"print('agent')");
+    }
+
+    #[test]
+    fn reattach_rules() {
+        // RunPod 保留下來的機器：小幫手已經煉完（下載中斷後按開始）要接回、只補抓，不重傳重煉
+        for st in ["done", "error", "stopped", "running"] {
+            assert!(should_reattach(Some("runpod"), st, false, false), "{st}");
+        }
+        // 新租的機器小幫手是 idle：照常上傳開跑
+        assert!(!should_reattach(Some("runpod"), "idle", false, false));
+        // SSH 維持原本行為
+        assert!(should_reattach(Some("ssh"), "done", false, false));
+        assert!(!should_reattach(Some("ssh"), "idle", false, false));
+        // 自己的訓練機：上一輪沒收齊（sent）才接回；上一輪已經收齊（同一個小幫手煉第二輪）要重新開跑
+        assert!(should_reattach(Some("remote"), "done", true, true));
+        assert!(!should_reattach(Some("remote"), "done", false, true));
+        // 別的專案在同一台機器上跑：不是自己的檔就不接
+        assert!(!should_reattach(Some("remote"), "running", true, false));
+        assert!(should_reattach(Some("remote"), "running", false, true));
+        assert!(!should_reattach(Some("local"), "done", true, true));
+    }
+
+    #[test]
+    fn collect_errors_keep_the_pod() {
+        // 開跑後出任何錯（不論錯誤字串）都保留機器
+        for e in ["連不到訓練機：timeout", "寫不了 x：拒絕存取", "存不了 x：磁碟已滿", "專案檔存不了：x", "下載中斷：x"] {
+            assert!(keep_pod(&Err(e.to_string()), true), "{e}");
+        }
+        // 還沒開跑、或已經收齊／按了停止：關機
+        assert!(!keep_pod(&Err("訓練機回應 500".into()), false));
+        assert!(!keep_pod(&Ok("done"), false));
+        assert!(!keep_pod(&Ok("stopped"), true));
+    }
+
+    #[test]
+    fn runpod_404_counts_as_deleted() {
+        assert!(super::super::api_cloud::runpod_gone("RunPod 回應 404：{\"error\":\"pod not found\"}"));
+        assert!(!super::super::api_cloud::runpod_gone("RunPod 回應 500：internal"));
+        assert!(!super::super::api_cloud::runpod_gone("連不到 RunPod：timeout"));
+    }
+
+    #[test]
+    fn sample_names_are_whitelisted() {
+        assert_eq!(sample_base("lora/samples/1700000000__000000250_0.jpg"), Some("1700000000__000000250_0.jpg"));
+        assert_eq!(sample_base("p1_r2/samples/s_00100_0.png"), Some("s_00100_0.png"));
+        // 反斜線也當分隔：只留最後一段檔名，寫不到 samples 外面
+        assert_eq!(sample_base(r"lora/samples/..\..\evil.jpg"), Some("evil.jpg"));
+        assert_eq!(sample_base(r"C:\Windows\x.png"), Some("x.png"));
+        for bad in ["lora/samples/..", r"lora/samples/..\..", "lora/samples/C:", "lora/samples/.hidden.jpg", "lora/samples/a b.jpg", ""] {
+            assert_eq!(sample_base(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn merged_versions_do_not_repeat() {
+        let mut all = vec![json!({"file": "a.jpg"}), json!({"file": "b.jpg"})];
+        merge_unique(&mut all, vec![json!({"file": "b.jpg"}), json!({"file": "c.jpg"})], "file");
+        assert_eq!(all, vec![json!({"file": "a.jpg"}), json!({"file": "b.jpg"}), json!({"file": "c.jpg"})]);
+    }
+
+    #[test]
+    fn ssh_stop_checks_project_and_pid() {
+        let s = ssh_stop_script("/home/u/train", "p123");
+        assert!(s.contains("cd '/home/u/train'"));
+        assert!(s.contains("$(cat project 2>/dev/null) == 'p123'") && s.contains("owned_pid") && s.contains("flock"));
+        assert!(s.contains("kill -TERM -- \"-$pid\""));
     }
 }

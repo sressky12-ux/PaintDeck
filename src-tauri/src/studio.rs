@@ -149,71 +149,8 @@ fn os(s: impl AsRef<OsStr>) -> OsString {
 }
 
 // ---------------------------------------------------------------- Job Object
-#[cfg(windows)]
-pub(crate) mod job {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-
-    /// 這個 Job 的最後一個 handle 關掉時（生圖站結束、當掉），裡面的程序全部被系統結束
-    pub struct Job(HANDLE);
-    // HANDLE 是指標；Job 只在建立、加程序、關閉時用，跨執行緒沒有問題
-    unsafe impl Send for Job {}
-    unsafe impl Sync for Job {}
-
-    impl Job {
-        pub fn kill_on_close() -> Option<Job> {
-            unsafe {
-                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if h.is_null() {
-                    return None;
-                }
-                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                let ok = SetInformationJobObject(
-                    h,
-                    JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-                if ok == 0 {
-                    CloseHandle(h);
-                    return None;
-                }
-                Some(Job(h))
-            }
-        }
-
-        pub fn add(&self, child: &std::process::Child) -> bool {
-            unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
-        }
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) mod job {
-    pub struct Job;
-    impl Job {
-        pub fn kill_on_close() -> Option<Job> {
-            None
-        }
-        pub fn add(&self, _child: &std::process::Child) -> bool {
-            false
-        }
-    }
-}
+/// 共用版本在 job.rs（ComfyUI、llama-server、SSH 通道也用）；這裡留舊路徑 studio::job，embed.rs、train_kohaku.rs 照用
+pub(crate) use crate::job;
 
 // ---------------------------------------------------------------- 剪輯台（FableCut）
 struct Proc {

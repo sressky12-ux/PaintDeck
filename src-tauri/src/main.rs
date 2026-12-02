@@ -110,6 +110,8 @@ fn main() {
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(1000.0, 640.0)
                 .decorations(false)
+                .disable_drag_drop_handler()
+                .initialization_script("window.animaDesktop = true;")
                 .center()
                 // 內建伺服器以外的網址（Civitai、ComfyUI 節點介面…）交給預設瀏覽器，不在這個視窗裡換頁
                 .on_navigation(move |u| {

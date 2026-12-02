@@ -1,6 +1,7 @@
 // 圖庫：翻頁檢視（每頁 10／30／50／100 張）、篩選搜尋、多選批次（收藏、回收區、匯出 zip、比較）、回收區、燈箱（含參數、動作、快捷鍵）、從圖庫挑圖
 import { $, $$, el, api, toast, debounce, openModal, closeModal, modeName, store, copyText, typing, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
 import { app } from "./state.js";
+import { initGalleryImport } from "./gallery-import.js";
 
 let items = [], total = 0, loaded = false, reqSeq = 0;
 let page = 1;                     // 目前第幾頁（從 1 開始）；每頁幾張看 #galPer
@@ -8,6 +9,8 @@ let view = "all";                 // all／fav／trash
 let lb = { list: [], i: 0, gal: false };  // gal：從圖庫開的，翻到頭會接著翻上／下一頁
 const sel = new Set();            // 選取的圖庫編號（換頁也留著）
 let selMode = false, lastClicked = null;
+let viewSeq = 0;                   // 選取範圍的版號：換篩選／清掉選取就加 1，進行中的「全選全部」看到版號變了就放棄
+let selBusy = false;               // 「全選全部」抓編號中：先停用批次操作，免得送出半套的選取
 
 const F = (id) => $("#" + id);
 const FILTER_IDS = ["galMode", "galFamily", "galModel", "galLora", "galDate", "galFrom", "galTo", "galSort", "galSize", "galPer"];
@@ -55,6 +58,7 @@ export function init() {
     if (!confirm("把「檔案已經不在硬碟上」的圖從圖庫拿掉？\n（只清圖庫紀錄，不會動任何檔案）")) return;
     const r = await api("/api/gallery/prune_missing", { json: {} });
     toast(r.count ? `已清掉 ${r.count} 筆遺失的紀錄` : "沒有遺失的紀錄", "ok");
+    if (r.errors) toast(`另有 ${r.errors} 張讀不到（權限或磁碟錯誤），先留著沒清：${r.error || ""}`, "err");
     reload();
   };
   F("galEmpty").onclick = emptyTrash;
@@ -76,6 +80,7 @@ export function init() {
 
   restoreFilters();
   initCompare();
+  initGalleryImport(reload);
 }
 
 // ---------------------------------------------------------------- 篩選
@@ -313,29 +318,44 @@ function renderSel() {
   F("selCount").textContent = sel.size ? `已選 ${sel.size} 張` : "點圖片選取（Shift＋點選一段）";
   F("selAllPages").hidden = pages() <= 1;
   F("selAllPages").textContent = `全選全部 ${total} 張`;
-  $$("#selBar [data-sel]").forEach((b) => (b.disabled = !sel.size || (b.dataset.sel === "compare" && sel.size !== 2)));
+  $$("#selBar [data-sel]").forEach((b) => (b.disabled = selBusy || !sel.size || (b.dataset.sel === "compare" && sel.size !== 2)));
 }
 
-function clearSel() { sel.clear(); lastClicked = null; selMode = false; renderSel(); }
+function clearSel() { viewSeq++; selBusy = false; sel.clear(); lastClicked = null; selMode = false; renderSel(); }
 
 // 全選這一頁；allPages：篩選後的全部頁（一次抓 500 筆的編號）
 async function selectAll(allPages = false) {
+  if (selBusy) return;
   items.forEach((x) => sel.add(x.id));
   if (allPages && total > items.length) {
+    // 開始當下就固定查詢條件、總數和選取版號；抓的過程中換了篩選，舊結果不能混進新的選取
+    const seq = viewSeq, base = query(0, 500), want = total, got = new Set();
+    selBusy = true;
+    renderSel();
     F("selCount").textContent = "選取全部中…";
     try {
-      for (let off = 0; off < total; off += 500) {
-        const r = await api("/api/gallery?" + query(off, 500));
-        r.items.forEach((x) => sel.add(x.id));
+      for (let off = 0; off < want; off += 500) {
+        const qs = new URLSearchParams(base);
+        qs.set("offset", off);
+        const r = await api("/api/gallery?" + qs);
+        if (seq !== viewSeq) return;  // 已經換檢視（clearSel 已重設狀態）：這批編號不要
+        r.items.forEach((x) => got.add(x.id));
         if (r.items.length < 500) break;
       }
-    } catch (e) { toast("沒辦法選取全部：" + e.message, "err"); }
+      got.forEach((id) => sel.add(id));
+    } catch (e) {
+      if (seq !== viewSeq) return;
+      toast("沒辦法選取全部：" + e.message, "err");
+    } finally {
+      if (seq === viewSeq) selBusy = false;
+    }
   }
   selMode = true;
   renderSel();
 }
 
 async function batch(act) {
+  if (selBusy) return toast("還在選取全部，請稍候", "err");
   const ids = [...sel];
   if (!ids.length) return;
   if (act === "compare") return openCompare(ids);
@@ -414,7 +434,7 @@ function onKey(e) {
     e.preventDefault();
     return;
   }
-  if (app.page !== "gallery" || typing(e) || $(".modal:not([hidden])")) return;
+  if (app.page !== "gallery" || typing(e) || $(".modal:not([hidden]), #galImportDialog[open]")) return;
   if (e.key === "/") { e.preventDefault(); F("galQ").focus(); }
   else if ((e.key === "ArrowLeft" || e.key === "PageUp") && !e.ctrlKey && !e.altKey && page > 1) { e.preventDefault(); goPage(page - 1); }
   else if ((e.key === "ArrowRight" || e.key === "PageDown") && !e.ctrlKey && !e.altKey && page < pages()) { e.preventDefault(); goPage(page + 1); }

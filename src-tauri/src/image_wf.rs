@@ -12,7 +12,9 @@
 //! - 負面提示詞：{{negative}}；沒寫就從 negative 往回找唯一的文字框（找不到或有好幾個就不動）
 //! - 輸入圖：標題含 {{image}} 的 Load Image；沒標且只有一個 Load Image 就是它
 //! - 遮罩：標題含 {{mask}} 的 Load Image／Load Image (as Mask)；沒標時，輸入圖那個 Load Image 的 MASK 輸出有被接去用也行
-//! - 參考圖：標題 {{ref1}}、{{ref2}}…
+//! - 參考圖：Load Image／Load Image (as Mask) 標題 {{ref1}}、{{ref2}}…，或 SnapRefSimple 標題 {{snapref}}（兩種標記不能混用）。
+//!   SnapRef 容量由連續存在的 reference、reference_2…reference_8 決定；每次回填檔名與強度，尾格清成 none／1。
+//!   舊匯出圖同時有 {{mode:multiref}}、{{family:anima}}，且只有一顆 SnapRefSimple、沒有 {{refN}} 時也會自動管理。
 //! - 種子：所有 seed／noise_seed 數字欄位（每張 +1）
 //! - 寬高：同時有數字 width、height、batch_size 的節點（文生圖照生成頁；batch_size 一律改 1，張數由生成頁決定）
 //! - 主模型：標題含 {{model}} 的載入節點；沒標就從取樣器的 model 輸入一路往上游找到第一個載入節點
@@ -37,6 +39,9 @@ const MASK: &str = "{{mask}}";
 const MODEL: &str = "{{model}}";
 const SAMPLER: &str = "{{sampler}}";
 const PROMPT: &str = "{{prompt}}";
+const SNAPREF: &str = "{{snapref}}";
+const SNAPREF_CLASS: &str = "SnapRefSimple";
+const SNAPREF_MAX_SLOTS: usize = 8;
 /// 匯出內建流程時還沒放圖用的佔位圖（ComfyUI 的 input 裡）
 const EXPORT_PLACEHOLDER: &str = "anima_export_placeholder.png";
 /// 生成頁模型選單的值：wf:<代號>
@@ -133,6 +138,19 @@ impl SamplerSlot {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapRefSlot {
+    pub n: usize,
+    pub reference: String,
+    pub strength: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapRefSlots {
+    pub node: String,
+    pub slots: Vec<SnapRefSlot>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Analysis {
     pub prompt: Vec<(String, String)>,
@@ -154,6 +172,8 @@ pub struct Analysis {
     pub image_mask_used: bool,
     /// (編號, 節點)：{{ref1}}、{{ref2}}…
     pub refs: Vec<(usize, String)>,
+    /// 標了 {{snapref}} 或符合舊 Anima 匯出規則的節點
+    pub snapref: Option<SnapRefSlots>,
     pub model: Option<ModelSlot>,
     pub samplers: Vec<SamplerSlot>,
     /// 所有有數字 denoise 的節點（取樣節點都沒有 denoise 時，圖生圖的重繪幅度改這些：Flux 的 BasicScheduler 這類）
@@ -495,12 +515,70 @@ fn denoise_path(m: &Nodes, ids: &[String], image: &str) -> Vec<String> {
     out
 }
 
+/// 找到受管的 SnapRef 節點，並確認有從第一格開始連續的檔名欄位。
+fn analyze_snapref(graph: &Value, m: &Nodes, ids: &[String]) -> R<Option<SnapRefSlots>> {
+    let marked: Vec<_> = ids.iter().filter(|id| title(m.get(*id)).contains(SNAPREF)).collect();
+    let has_ref_marks = ids.iter().any(|id| !ref_marks(title(m.get(id))).is_empty());
+    for id in &marked {
+        if class(m.get(*id)) != SNAPREF_CLASS {
+            return Err(format!("節點 #{}「{}」標了 {SNAPREF}，這個標記只能用在 SnapRefSimple", id, label(m.get(*id))));
+        }
+    }
+    let id = match marked.as_slice() {
+        [id] if has_ref_marks => return Err(format!("節點 #{id} 的 {SNAPREF} 與 {{{{refN}}}} 標記爭用參考圖編號，請只保留一種標記")),
+        [id] => *id,
+        [] if !has_ref_marks && mode_mark(graph) == Some("multiref") && family_mark(graph).as_deref() == Some("anima") => {
+            let mut snaprefs = ids.iter().filter(|id| class(m.get(*id)) == SNAPREF_CLASS);
+            match (snaprefs.next(), snaprefs.next()) {
+                (Some(id), None) => id,
+                _ => return Ok(None),
+            }
+        }
+        [] => return Ok(None),
+        _ => return Err(format!("有多個節點標了 {SNAPREF}（#{}），只能標一顆 SnapRefSimple", marked.iter().map(|id| id.as_str()).collect::<Vec<_>>().join("、#"))),
+    };
+
+    let mut slots = vec![];
+    for n in 1..=SNAPREF_MAX_SLOTS {
+        let suffix = if n == 1 { String::new() } else { format!("_{n}") };
+        let reference = format!("reference{suffix}");
+        let strength = format!("strength{suffix}");
+        let check = |key: &str, valid: fn(&Value) -> bool, kind: &str| -> R<()> {
+            if let Some(v) = input(m, id, key) {
+                if is_link(v) {
+                    return Err(format!("SnapRefSimple 節點 #{id} 的欄位 {key} 接了連線，請改成直接填值"));
+                }
+                if !valid(v) {
+                    return Err(format!("SnapRefSimple 節點 #{id} 的欄位 {key} 必須是{kind}"));
+                }
+            }
+            Ok(())
+        };
+        check(&reference, Value::is_string, "檔名字串")?;
+        check(&strength, Value::is_number, "數字")?;
+        if input(m, id, &reference).is_none() {
+            if n == 1 {
+                return Err(format!("SnapRefSimple 節點 #{id} 缺少欄位 {reference}"));
+            }
+            continue;
+        }
+        if n != slots.len() + 1 {
+            return Err(format!(
+                "SnapRefSimple 節點 #{id} 有 {reference}，但缺少 reference_{}，參考圖欄位必須連續",
+                slots.len() + 1
+            ));
+        }
+        slots.push(SnapRefSlot { n, reference, strength });
+    }
+    Ok(Some(SnapRefSlots { node: id.clone(), slots }))
+}
+
 /// 看懂工作流的結構（不管模式需要什麼）。prompt_optional＝找不到提示詞的文字框也不算錯（放大模式）；
 /// mode 只用來決定要不要提醒「寬高改不到」（只有文生圖用得到寬高）
 fn analyze_raw(graph: &Value, mode: &str, prompt_optional: bool) -> R<Analysis> {
     let m = nodes(graph)?;
     let ids = sorted_ids(m);
-    let mut a = Analysis::default();
+    let mut a = Analysis { snapref: analyze_snapref(graph, m, &ids)?, ..Analysis::default() };
     // 輸出：沒接圖的閒置輸出忽略，至少要有一個接了圖的
     let mut tiers: [Vec<String>; 3] = Default::default();
     let mut idle: Vec<&String> = vec![];
@@ -689,8 +767,8 @@ fn validate(a: &Analysis, mode: &str) -> R<()> {
                 ));
             }
         }
-        "multiref" if !a.refs.iter().any(|(n, _)| *n == 1) => {
-            return Err("多圖參考需要參考圖：把放第一張參考圖的 Load Image 節點標題改成 {{ref1}}（第二張 {{ref2}}，以此類推），再匯出（API）一次".into());
+        "multiref" if a.snapref.is_none() && !a.refs.iter().any(|(n, _)| *n == 1) => {
+            return Err("多圖參考需要參考圖：在第一張參考圖的 Load Image 節點標題加上 {{ref1}}（第二張 {{ref2}}，以此類推），或在 SnapRefSimple 的標題加上 {{snapref}}，再匯出一次".into());
         }
         _ => {}
     }
@@ -735,6 +813,21 @@ impl Analysis {
             json!({"node": s.node, "class": class(n), "title": label(n), "key": s.key, "clip": s.clip, "marked": s.marked,
                    "value": n.map(|n| n["inputs"][&s.key].clone())})
         });
+        let refs: Vec<Value> = if let Some(s) = &self.snapref {
+            s.slots.iter().map(|slot| {
+                let mut v = node(&s.node);
+                v["n"] = json!(slot.n);
+                v["reference"] = json!(slot.reference);
+                v["strength"] = json!(slot.strength);
+                v
+            }).collect()
+        } else {
+            self.refs.iter().map(|(n, id)| {
+                let mut v = node(id);
+                v["n"] = json!(n);
+                v
+            }).collect()
+        };
         json!({
             "prompt": self.prompt.iter().map(|(id, _)| node(id)).collect::<Vec<_>>(),
             "placeholder": self.placeholder,
@@ -747,11 +840,7 @@ impl Analysis {
             "image": self.image.as_deref().map(node),
             "mask": self.mask.as_deref().map(node),
             "mask_from_image": self.mask.is_none() && self.image_mask_used,
-            "refs": self.refs.iter().map(|(n, id)| {
-                let mut v = node(id);
-                v["n"] = json!(n);
-                v
-            }).collect::<Vec<_>>(),
+            "refs": refs,
             "model": model,
             "samplers": self.samplers.iter().map(|s| {
                 let mut v = node(&s.node);
@@ -893,6 +982,41 @@ fn input_file(input_dir: &Path, name: &str) -> Result<PathBuf, GraphError> {
         return Err(GraphError(format!("找不到輸入圖片：{name}")));
     }
     Ok(path)
+}
+
+/// SnapRef 的檔名限制跟內建多圖參考相同，沒用到的格子要清掉匯入時留下的值。
+fn fill_snapref(g: &mut Nodes, snap: &SnapRefSlots, refs: &Value, input_dir: &Path) -> Result<Option<(u32, u32)>, GraphError> {
+    let refs = refs.as_array().map(Vec::as_slice).unwrap_or_default();
+    let capacity = snap.slots.len();
+    if refs.is_empty() {
+        return Err(GraphError("請先加入至少一張參考圖".into()));
+    }
+    if refs.len() > capacity {
+        return Err(GraphError(format!("SnapRefSimple 節點 #{} 最多可放 {capacity} 張參考圖，收到 {} 張", snap.node, refs.len())));
+    }
+    let mut input_size = None;
+    for slot in &snap.slots {
+        let (name, strength) = if let Some(r) = refs.get(slot.n - 1) {
+            let name = str_of(r.get("image"))
+                .filter(|s| !matches!(*s, "none" | "." | "..") && !s.contains(['/', '\\', ':']))
+                .ok_or_else(|| GraphError(format!("第 {} 張參考圖需要 input 資料夾內的檔名", slot.n)))?;
+            let path = input_file(input_dir, name)?;
+            if slot.n == 1 {
+                input_size = image::image_dimensions(&path).ok();
+            }
+            let strength = match r.get("strength") {
+                None => 1.0,
+                Some(v) => v.as_f64().filter(|n| (0.0..=2.0).contains(n))
+                    .ok_or_else(|| GraphError(format!("SnapRef 第 {} 張參考圖的強度必須介於 0 和 2 之間", slot.n)))?,
+            };
+            (name, strength)
+        } else {
+            ("none", 1.0)
+        };
+        set(g, &snap.node, &slot.reference, json!(name));
+        set(g, &snap.node, &slot.strength, json!(strength));
+    }
+    Ok(input_size)
 }
 
 fn fnv(parts: &[&[u8]]) -> u32 {
@@ -1127,8 +1251,8 @@ pub fn build(p: &Value, set_: &Value, mode: &str, input_dir: &Path, seed_offset:
     let init = str_of(p.get("init_image"));
     let missing_init = || GraphError(format!("{}要一張輸入圖：先放一張圖片", mode_name(mode)));
     let mut input_size = None;
-    match mode {
-        "img2img" | "upscale" | "inpaint" => {
+    match (mode, &a.snapref) {
+        ("img2img" | "upscale" | "inpaint", _) => {
             let (init, image_id) = (init.ok_or_else(missing_init)?, a.image.as_deref().unwrap_or_default());
             let path = input_file(input_dir, init)?;
             input_size = image::image_dimensions(&path).ok();
@@ -1143,7 +1267,10 @@ pub fn build(p: &Value, set_: &Value, mode: &str, input_dir: &Path, seed_offset:
                 set(&mut g, image_id, "image", json!(init));
             }
         }
-        "multiref" => {
+        ("multiref", Some(snap)) => {
+            input_size = fill_snapref(&mut g, snap, &p["refs"], input_dir)?;
+        }
+        ("multiref", None) => {
             let refs: Vec<&str> = p
                 .get("refs")
                 .and_then(Value::as_array)
@@ -1315,7 +1442,15 @@ pub fn fields(graph: &Value, mode: &str, object_info: &Value) -> Vec<Value> {
     let slots: Vec<&String> = match mode {
         "img2img" | "upscale" => a.image.iter().collect(),
         "inpaint" => a.image.iter().chain(&a.mask).collect(),
-        "multiref" => a.refs.iter().map(|(_, id)| id).collect(),
+        "multiref" => {
+            if let Some(snap) = &a.snapref {
+                for slot in &snap.slots {
+                    auto.insert((snap.node.clone(), slot.reference.clone()));
+                    auto.insert((snap.node.clone(), slot.strength.clone()));
+                }
+            }
+            a.refs.iter().map(|(_, id)| id).collect()
+        }
         _ => vec![],
     };
     for id in slots {
@@ -1417,7 +1552,7 @@ fn set_title(n: &mut Value, mark: &str) {
 
 /// graphs::build 組出來的內建流程 → 加上槽位標記的 API 格式工作流（匯出給使用者在 ComfyUI 改，改好再匯入取代）。
 /// 比對用 p.prompt_resolved／p.negative_resolved（{a|b} 已展開的），沒有就用 p.prompt／p.negative：
-/// 文字欄位換成 {{prompt}}／{{negative}}；Load Image 標 {{image}}、{{mask}}、{{refN}}；載入主模型的標 {{model}}；
+/// 文字欄位換成 {{prompt}}／{{negative}}；Load Image 標 {{image}}、{{mask}}、{{refN}}；Anima 多圖參考的 SnapRefSimple 標 {{snapref}}；載入主模型的標 {{model}}；
 /// 步數跟生成頁一樣的取樣節點標 {{sampler}}（原本的 _meta 保留）
 pub fn mark_for_export(graph: &Nodes, p: &Value) -> Value {
     let mut g = graph.clone();
@@ -1429,6 +1564,9 @@ pub fn mark_for_export(graph: &Nodes, p: &Value) -> Value {
     let mask = str_of(p.get("mask"));
     let model = str_of(p.get("model"));
     let steps = int_of(p.get("steps"));
+    let mode = str_of(p.get("mode")).unwrap_or("txt2img");
+    let family = str_of(p.get("family"));
+    let snapref = mode == "multiref" && family == Some("anima");
     let refs: Vec<&str> = p
         .get("refs")
         .and_then(Value::as_array)
@@ -1443,6 +1581,9 @@ pub fn mark_for_export(graph: &Nodes, p: &Value) -> Value {
         let cls = class(g.get(&id)).to_string();
         let keys: Vec<String> = g[&id]["inputs"].as_object().map(|i| i.keys().cloned().collect()).unwrap_or_default();
         let mut marks: Vec<String> = vec![];
+        if snapref && cls == SNAPREF_CLASS {
+            marks.push(SNAPREF.into());
+        }
         for k in keys {
             let Some(s) = g[&id]["inputs"][&k].as_str().map(str::to_string) else { continue };
             let mark = if matches!(k.as_str(), "text" | "prompt" | "negative_prompt") && !s.is_empty() {
@@ -1488,18 +1629,350 @@ pub fn mark_for_export(graph: &Nodes, p: &Value) -> Value {
         }
     }
     // 記下是哪個模式、哪個家族匯出的（匯入時自動判斷模式；放大這類沒有主模型的流程靠家族標記才知道要取代誰）
-    let mode = str_of(p.get("mode")).unwrap_or("txt2img");
     if MODES.contains(&mode) {
         if let Some(id) = sorted_ids(&g).into_iter().find(|id| class(g.get(id)) == "SaveImage") {
             if let Some(n) = g.get_mut(&id) {
                 set_title(n, &format!("{{{{mode:{mode}}}}}"));
-                if let Some(f) = str_of(p.get("family")).filter(|f| family_ok(f)) {
+                if let Some(f) = family.filter(|f| family_ok(f)) {
                     set_title(n, &format!("{{{{family:{f}}}}}"));
                 }
             }
         }
     }
     Value::Object(g)
+}
+
+// ---------------------------------------------------------------- API 格式 → ComfyUI 畫布（UI）格式
+// 欄位判讀（哪些是畫在節點上的欄位、哪些要多一格「生成後控制」、上傳按鈕…）跟匯入共用 wf_import 的那一份，
+// 來回轉換的順序和判斷才不會兩邊各寫一套、改一邊忘了另一邊
+use crate::wf_import::{specs as ui_specs, Spec as UiInputSpec};
+
+/// 依動態輸入名稱排序（例如 images.image_1、images.image_2、…、images.image_10 照尾端數字排）
+fn autogrow_sort_key(k: &str) -> (String, u64, String) {
+    let digits = k.rsplit_once('_').and_then(|(head, tail)| tail.parse::<u64>().ok().map(|n| (head.to_string(), n)));
+    match digits {
+        Some((head, n)) => (head, n, k.to_string()),
+        None => (k.to_string(), u64::MAX, k.to_string()),
+    }
+}
+
+/// 計算每個節點的拓撲深度（沒上游＝第 0 欄；有上游＝上游最大深度 + 1），防環
+fn node_depths(g: &Nodes, api_ids: &[String]) -> HashMap<String, usize> {
+    let mut deps: HashMap<&str, Vec<&str>> = HashMap::new();
+    for id in api_ids {
+        let mut up = vec![];
+        for v in g[id]["inputs"].as_object().into_iter().flatten().map(|(_, v)| v) {
+            if is_link(v) {
+                if let Some(from) = v[0].as_str().filter(|f| *f != id.as_str() && g.contains_key(*f)) {
+                    if !up.contains(&from) {
+                        up.push(from);
+                    }
+                }
+            }
+        }
+        deps.insert(id.as_str(), up);
+    }
+    fn dfs<'a>(id: &'a str, deps: &HashMap<&'a str, Vec<&'a str>>, memo: &mut HashMap<&'a str, usize>, visiting: &mut HashSet<&'a str>) -> usize {
+        if let Some(&d) = memo.get(id) {
+            return d;
+        }
+        if !visiting.insert(id) {
+            return 0;
+        }
+        let d = deps
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|u| dfs(u, deps, memo, visiting) + 1)
+            .max()
+            .unwrap_or(0);
+        visiting.remove(id);
+        memo.insert(id, d);
+        d
+    }
+    let (mut memo, mut visiting) = (HashMap::new(), HashSet::new());
+    for id in api_ids {
+        dfs(id.as_str(), &deps, &mut memo, &mut visiting);
+    }
+    memo.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+
+/// ComfyUI API 格式節點圖 → 畫布（UI）格式工作流 JSON（可直接放進 ComfyUI 的 workflows 資料夾開啟，也能被 wf_import 轉回 API）。
+/// `object_info` 是 ComfyUI `GET /object_info` 的完整回應（用來決定 widgets_values 順序、seed 控制格與輸出型別）。
+pub fn api_to_ui(graph: &Value, object_info: &Value) -> R<Value> {
+    let Some(g) = graph.as_object().filter(|m| !m.is_empty()) else {
+        return Err("節點圖是空的或格式不對".into());
+    };
+    let Some(oi) = object_info.as_object().filter(|m| !m.is_empty()) else {
+        return Err("缺少 ComfyUI 的節點清單（object_info）".into());
+    };
+    let api_ids = sorted_ids(g);
+
+    // 1. 節點編號對應：原本是正整數就沿用，非數字（或重複數字如 "01"）就依序重新編號
+    let mut id_map: HashMap<String, u64> = HashMap::new();
+    let mut used_ids: HashSet<u64> = HashSet::new();
+    let mut max_id: u64 = 0;
+    for k in &api_ids {
+        if let Ok(n) = k.parse::<u64>() {
+            if n > 0 && used_ids.insert(n) {
+                id_map.insert(k.clone(), n);
+                max_id = max_id.max(n);
+            }
+        }
+    }
+    for k in &api_ids {
+        if !id_map.contains_key(k) {
+            max_id += 1;
+            while !used_ids.insert(max_id) {
+                max_id += 1;
+            }
+            id_map.insert(k.clone(), max_id);
+        }
+    }
+    let last_node_id = max_id;
+
+    // 查來源節點第 slot 個輸出的型別
+    let source_out_type = |from_api_id: &str, slot: usize| -> Option<String> {
+        let cls = g.get(from_api_id)?.get("class_type")?.as_str()?;
+        oi.get(cls)?
+            .get("output")?
+            .as_array()?
+            .get(slot)?
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
+
+    // 2. 第一趟：建所有連線、各節點的 inputs 與 widgets_values，順便估計尺寸
+    let mut next_link_id: u64 = 1;
+    let mut links: Vec<Value> = vec![];
+    let mut out_links: HashMap<(u64, usize), Vec<u64>> = HashMap::new();
+    let mut per_node_inputs: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut per_node_widgets: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut per_node_size_hint: HashMap<String, (bool, usize)> = HashMap::new(); // (has_multiline, widget_height)
+
+    for api_id in &api_ids {
+        let to_ui_id = id_map[api_id];
+        let cls = g[api_id]["class_type"].as_str().unwrap_or("");
+        let api_inputs = g[api_id]["inputs"].as_object();
+        let info = oi.get(cls);
+        let specs = info.map(ui_specs).unwrap_or_default();
+
+        let mut node_inputs: Vec<Value> = vec![];
+        let mut handled_links: HashSet<String> = HashSet::new();
+
+        let mut push_link = |name: &str, v: &Value, spec_type: Option<&str>, widget_name: Option<&str>| {
+            if !handled_links.insert(name.to_string()) {
+                return;
+            }
+            let (Some(from_key), Some(from_slot)) = (v.get(0).and_then(Value::as_str), v.get(1).and_then(Value::as_u64)) else {
+                return;
+            };
+            let Some(&from_ui_id) = id_map.get(from_key) else {
+                return;
+            };
+            let out_ty = source_out_type(from_key, from_slot as usize);
+            let link_ty = out_ty
+                .as_deref()
+                .filter(|t| *t != "*")
+                .or_else(|| spec_type.filter(|t| !t.is_empty() && *t != "*"))
+                .unwrap_or("*")
+                .to_string();
+            let input_ty = spec_type.filter(|t| !t.is_empty() && *t != "*").unwrap_or(&link_ty).to_string();
+            let to_slot = node_inputs.len();
+            let lid = next_link_id;
+            next_link_id += 1;
+            links.push(json!([lid, from_ui_id, from_slot, to_ui_id, to_slot, link_ty]));
+            out_links.entry((from_ui_id, from_slot as usize)).or_default().push(lid);
+            let mut inp = Map::new();
+            inp.insert("name".into(), json!(name));
+            inp.insert("type".into(), json!(input_ty));
+            if let Some(wn) = widget_name {
+                inp.insert("widget".into(), json!({"name": wn}));
+            }
+            inp.insert("link".into(), json!(lid));
+            node_inputs.push(Value::Object(inp));
+        };
+
+        // 照 object_info 順序建立有連線的輸入（含 COMFY_AUTOGROW_V3 的動態欄位，例如 images.image_1）
+        for s in &specs {
+            if let Some(v) = api_inputs.and_then(|m| m.get(s.name)).filter(|v| is_link(v)) {
+                let widget_name = s.is_widget().then_some(s.name);
+                push_link(s.name, v, Some(s.slot_type()), widget_name);
+            } else if s.type_name().starts_with("COMFY_AUTOGROW") {
+                let prefix = format!("{}.", s.name);
+                let mut dyn_keys: Vec<&String> = api_inputs
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, v)| k.starts_with(&prefix) && is_link(v))
+                    .map(|(k, _)| k)
+                    .collect();
+                dyn_keys.sort_by_key(|k| autogrow_sort_key(k));
+                for k in dyn_keys {
+                    if let Some(v) = api_inputs.and_then(|m| m.get(k)) {
+                        push_link(k, v, None, None);
+                    }
+                }
+            }
+        }
+        // 其餘不在 specs 裡的連線輸入（未知節點或動態輸入）
+        for (k, v) in api_inputs.into_iter().flatten() {
+            if is_link(v) {
+                push_link(k, v, None, None);
+            }
+        }
+
+        // 照 object_info 的 required → 上傳鈕 → optional 順序排 widgets_values
+        let mut widgets: Vec<Value> = vec![];
+        let mut widget_h: usize = 0;
+        let has_multiline = specs.iter().any(|s| s.is_widget() && s.is_multiline());
+        if info.is_some() {
+            let push_widget = |s: &UiInputSpec<'_>, val: Value, widgets: &mut Vec<Value>, widget_h: &mut usize| {
+                widgets.push(val);
+                *widget_h += if s.is_multiline() { 100 } else { 26 };
+                if s.has_control() {
+                    widgets.push(json!("fixed"));
+                    *widget_h += 26;
+                }
+            };
+            for s in specs.iter().filter(|s| s.required && s.is_widget()) {
+                let val = match api_inputs.and_then(|m| m.get(s.name)) {
+                    Some(v) if !is_link(v) => v.clone(),
+                    _ => s.opt("default").cloned().unwrap_or(Value::Null),
+                };
+                push_widget(s, val, &mut widgets, &mut widget_h);
+            }
+            if let Some(kind) = specs.iter().filter(|s| s.required).find_map(UiInputSpec::upload_kind) {
+                widgets.push(json!(kind));
+                widget_h += 26;
+            }
+            let opt_widgets: Vec<&UiInputSpec<'_>> = specs.iter().filter(|s| !s.required && s.is_widget()).collect();
+            if let Some(last) = opt_widgets.iter().rposition(|s| api_inputs.is_some_and(|m| m.contains_key(s.name))) {
+                for s in &opt_widgets[..=last] {
+                    // 沒提供的選填欄位放 null（前端保留預設、wf_import 匯回時也不會多塞原本沒有的欄位）
+                    let val = match api_inputs.and_then(|m| m.get(s.name)) {
+                        Some(v) if !is_link(v) => v.clone(),
+                        _ => Value::Null,
+                    };
+                    push_widget(s, val, &mut widgets, &mut widget_h);
+                }
+            }
+        } else {
+            // object_info 裡沒有這個節點時的退路：非連線輸入照原順序放進去
+            for (k, v) in api_inputs.into_iter().flatten() {
+                if !is_link(v) {
+                    widgets.push(v.clone());
+                    widget_h += 26;
+                    if (v.is_i64() || v.is_u64()) && matches!(k.as_str(), "seed" | "noise_seed") {
+                        widgets.push(json!("fixed"));
+                        widget_h += 26;
+                    }
+                }
+            }
+        }
+
+        per_node_inputs.insert(api_id.clone(), node_inputs);
+        per_node_widgets.insert(api_id.clone(), widgets);
+        per_node_size_hint.insert(api_id.clone(), (has_multiline, widget_h));
+    }
+
+    // 3. 依拓撲深度分欄、算執行順序與不重疊的座標
+    let depths = node_depths(g, &api_ids);
+    let mut columns: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for id in &api_ids {
+        columns.entry(depths.get(id).copied().unwrap_or(0)).or_default().push(id.clone());
+    }
+
+    // 先組好每個節點的 outputs 並算出最終寬高
+    let mut per_node_outputs: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut per_node_size: HashMap<String, [usize; 2]> = HashMap::new();
+    for api_id in &api_ids {
+        let ui_id = id_map[api_id];
+        let cls = g[api_id]["class_type"].as_str().unwrap_or("");
+        let info = oi.get(cls);
+        let out_types: Vec<String> = info
+            .and_then(|i| i["output"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|v| v.as_str().filter(|t| !t.is_empty()).unwrap_or("*").to_string())
+            .collect();
+        let out_names: Vec<String> = info
+            .and_then(|i| i["output_name"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|v| v.as_str().unwrap_or("").to_string())
+            .collect();
+        let max_used = out_links.keys().filter(|(nid, _)| *nid == ui_id).map(|(_, slot)| slot + 1).max().unwrap_or(0);
+        let out_count = out_types.len().max(max_used);
+        let mut node_outputs = Vec::with_capacity(out_count);
+        for slot in 0..out_count {
+            let ty = out_types.get(slot).map(String::as_str).unwrap_or("*");
+            let name = out_names.get(slot).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or(ty);
+            let slot_links = out_links.remove(&(ui_id, slot)).unwrap_or_default();
+            node_outputs.push(json!({"name": name, "type": ty, "links": slot_links, "slot_index": slot}));
+        }
+        let (has_multiline, widget_h) = per_node_size_hint[api_id];
+        let w = if has_multiline {
+            360
+        } else if per_node_widgets[api_id].is_empty() {
+            220
+        } else {
+            300
+        };
+        let sockets = per_node_inputs[api_id].len().max(node_outputs.len());
+        let h = (54 + sockets * 20 + widget_h).max(60);
+        per_node_outputs.insert(api_id.clone(), node_outputs);
+        per_node_size.insert(api_id.clone(), [w, h]);
+    }
+
+    let mut pos_map: HashMap<String, [usize; 2]> = HashMap::new();
+    let mut order_map: HashMap<String, usize> = HashMap::new();
+    let mut next_order: usize = 0;
+    for (col, ids) in &columns {
+        let x = 40 + col * 400;
+        let mut y = 40usize;
+        for id in ids {
+            let [_, h] = per_node_size[id];
+            pos_map.insert(id.clone(), [x, y]);
+            order_map.insert(id.clone(), next_order);
+            next_order += 1;
+            y += h + 60;
+        }
+    }
+
+    // 4. 組裝節點清單（照節點編號排，order 記錄拓撲順序）
+    let mut ui_nodes: Vec<Value> = Vec::with_capacity(api_ids.len());
+    for api_id in &api_ids {
+        let ui_id = id_map[api_id];
+        let cls = g[api_id]["class_type"].as_str().unwrap_or("");
+        let mut node = Map::new();
+        node.insert("id".into(), json!(ui_id));
+        node.insert("type".into(), json!(cls));
+        if let Some(t) = g[api_id]["_meta"]["title"].as_str().filter(|t| !t.is_empty()) {
+            node.insert("title".into(), json!(t));
+        }
+        node.insert("pos".into(), json!(pos_map[api_id]));
+        node.insert("size".into(), json!(per_node_size[api_id]));
+        node.insert("flags".into(), json!({}));
+        node.insert("order".into(), json!(order_map[api_id]));
+        node.insert("mode".into(), json!(0));
+        node.insert("inputs".into(), Value::Array(per_node_inputs.remove(api_id).unwrap_or_default()));
+        node.insert("outputs".into(), Value::Array(per_node_outputs.remove(api_id).unwrap_or_default()));
+        node.insert("properties".into(), json!({"Node name for S&R": cls}));
+        node.insert("widgets_values".into(), Value::Array(per_node_widgets.remove(api_id).unwrap_or_default()));
+        ui_nodes.push(Value::Object(node));
+    }
+
+    Ok(json!({
+        "last_node_id": last_node_id,
+        "last_link_id": next_link_id - 1,
+        "nodes": ui_nodes,
+        "links": links,
+        "groups": [],
+        "config": {},
+        "extra": {},
+        "version": 0.4,
+    }))
 }
 
 /// 家族代號：英數和底線（跟 feature_flows 的鍵一樣），other／custom 不算
@@ -1654,6 +2127,11 @@ pub fn modes_of(wf: &Value) -> Vec<&'static str> {
 
 pub fn has_mode(wf: &Value, mode: &str) -> bool {
     wf["graphs"].get(mode).is_some_and(Value::is_object)
+}
+
+/// 工作流組的多圖參考模式能否用受管的 SnapRef 槽位接收生成頁的參考圖。
+pub fn has_multiref_snapref(wf: &Value) -> bool {
+    analyze(&wf["graphs"]["multiref"], "multiref").is_ok_and(|a| a.snapref.is_some())
 }
 
 /// 某個模式的圖用的主模型檔名（看不懂這張圖、找不到主模型載入節點就是 None）
@@ -2742,5 +3220,580 @@ mod tests {
         assert!(a.warnings.iter().any(|w| w.contains("LoRA")), "{:?}", a.warnings);
         let (n, _) = build(&json!({"prompt": "a dog", "negative": "ugly", "seed": 1}), &wf(g), "txt2img", Path::new("."), 0).unwrap();
         assert_eq!((n["1"]["inputs"]["positive"].as_str(), n["1"]["inputs"]["negative"].as_str()), (Some("a dog"), Some("ugly")));
+    }
+
+    // ---------------------------------------------------------------- API → 畫布（UI）格式與匯回往返測試
+    /// 測試用的假 /object_info：以真實 ComfyUI 節點結構為底（tests/fixtures/object_info_trimmed.json），
+    /// 補上 img2img、inpaint、upscale、multiref（Anima SnapRef／Qwen 2.1）會用到的節點定義
+    fn export_object_info() -> Value {
+        let mut oi: Value = serde_json::from_str(include_str!("../tests/fixtures/object_info_trimmed.json")).unwrap();
+        let m = oi.as_object_mut().unwrap();
+        // 真實 ComfyUI 的 SaveImage 是 output_node=true、沒有輸出孔
+        m.insert(
+            "SaveImage".into(),
+            json!({
+                "input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {"default": "ComfyUI"}]}},
+                "input_order": {"required": ["images", "filename_prefix"]},
+                "output": [],
+                "output_name": [],
+                "output_node": true,
+                "name": "SaveImage",
+                "display_name": "Save Image"
+            }),
+        );
+        m.insert(
+            "ImageScale".into(),
+            json!({
+                "input": {"required": {
+                    "image": ["IMAGE", {}],
+                    "upscale_method": [["nearest-exact", "bilinear", "area", "bicubic", "lanczos"], {}],
+                    "width": ["INT", {"default": 512, "min": 0, "max": 16384, "step": 1}],
+                    "height": ["INT", {"default": 512, "min": 0, "max": 16384, "step": 1}],
+                    "crop": [["disabled", "center"], {}]
+                }},
+                "input_order": {"required": ["image", "upscale_method", "width", "height", "crop"]},
+                "output": ["IMAGE"],
+                "output_name": ["IMAGE"],
+                "name": "ImageScale",
+                "display_name": "Upscale Image"
+            }),
+        );
+        m.insert(
+            "MaskToImage".into(),
+            json!({
+                "input": {"required": {"mask": ["MASK", {}]}},
+                "input_order": {"required": ["mask"]},
+                "output": ["IMAGE"],
+                "output_name": ["IMAGE"],
+                "name": "MaskToImage",
+                "display_name": "Convert Mask to Image"
+            }),
+        );
+        m.insert(
+            "ImageToMask".into(),
+            json!({
+                "input": {"required": {"image": ["IMAGE", {}], "channel": [["red", "green", "blue", "alpha"], {}]}},
+                "input_order": {"required": ["image", "channel"]},
+                "output": ["MASK"],
+                "output_name": ["MASK"],
+                "name": "ImageToMask",
+                "display_name": "Convert Image to Mask"
+            }),
+        );
+        m.insert(
+            "GrowMask".into(),
+            json!({
+                "input": {"required": {
+                    "mask": ["MASK", {}],
+                    "expand": ["INT", {"default": 0, "min": -16384, "max": 16384, "step": 1}],
+                    "tapered_corners": ["BOOLEAN", {"default": true}]
+                }},
+                "input_order": {"required": ["mask", "expand", "tapered_corners"]},
+                "output": ["MASK"],
+                "output_name": ["MASK"],
+                "name": "GrowMask",
+                "display_name": "GrowMask"
+            }),
+        );
+        m.insert(
+            "ImageBlur".into(),
+            json!({
+                "input": {"required": {
+                    "image": ["IMAGE", {}],
+                    "blur_radius": ["INT", {"default": 1, "min": 1, "max": 31, "step": 1}],
+                    "sigma": ["FLOAT", {"default": 1.0, "min": 0.1, "max": 10.0, "step": 0.1}]
+                }},
+                "input_order": {"required": ["image", "blur_radius", "sigma"]},
+                "output": ["IMAGE"],
+                "output_name": ["IMAGE"],
+                "name": "ImageBlur",
+                "display_name": "ImageBlur"
+            }),
+        );
+        m.insert(
+            "ImageCompositeMasked".into(),
+            json!({
+                "input": {
+                    "required": {
+                        "destination": ["IMAGE", {}],
+                        "source": ["IMAGE", {}],
+                        "x": ["INT", {"default": 0, "min": 0, "max": 16384, "step": 1}],
+                        "y": ["INT", {"default": 0, "min": 0, "max": 16384, "step": 1}],
+                        "resize_source": ["BOOLEAN", {"default": false}]
+                    },
+                    "optional": {"mask": ["MASK", {}]}
+                },
+                "input_order": {"required": ["destination", "source", "x", "y", "resize_source"], "optional": ["mask"]},
+                "output": ["IMAGE"],
+                "output_name": ["IMAGE"],
+                "name": "ImageCompositeMasked",
+                "display_name": "ImageCompositeMasked"
+            }),
+        );
+        m.insert(
+            "UpscaleModelLoader".into(),
+            json!({
+                "input": {"required": {"model_name": [["4x-AnimeSharp.safetensors"], {}]}},
+                "input_order": {"required": ["model_name"]},
+                "output": ["UPSCALE_MODEL"],
+                "output_name": ["UPSCALE_MODEL"],
+                "name": "UpscaleModelLoader",
+                "display_name": "Load Upscale Model"
+            }),
+        );
+        m.insert(
+            "ImageUpscaleWithModel".into(),
+            json!({
+                "input": {"required": {"upscale_model": ["UPSCALE_MODEL", {}], "image": ["IMAGE", {}]}},
+                "input_order": {"required": ["upscale_model", "image"]},
+                "output": ["IMAGE"],
+                "output_name": ["IMAGE"],
+                "name": "ImageUpscaleWithModel",
+                "display_name": "Upscale Image (using Model)"
+            }),
+        );
+        // SnapRefSimple（Anima 多圖參考節點）：adapter／mode／fidelity／reference／strength 與選填的 reference_2..8／strength_2..8
+        let mut snap_opt = Map::new();
+        let mut snap_opt_order = vec![];
+        for idx in 2..=8 {
+            let rk = format!("reference_{idx}");
+            let sk = format!("strength_{idx}");
+            snap_opt.insert(rk.clone(), json!([["none", "base.png"], {"default": "none"}]));
+            snap_opt.insert(sk.clone(), json!(["FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05}]));
+            snap_opt_order.push(json!(rk));
+            snap_opt_order.push(json!(sk));
+        }
+        m.insert(
+            "SnapRefSimple".into(),
+            json!({
+                "input": {
+                    "required": {
+                        "model": ["MODEL", {}],
+                        "clip": ["CLIP", {}],
+                        "vae": ["VAE", {}],
+                        "adapter": ["COMBO", {"options": ["snapref_v2s_pre1.safetensors", "snapref_v2a.safetensors"]}],
+                        "mode": [["Character & Style", "Character", "Style"], {}],
+                        "fidelity": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05}],
+                        "reference": [["base.png"], {"image_upload": true}],
+                        "strength": ["FLOAT", {"default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05}]
+                    },
+                    "optional": snap_opt
+                },
+                "input_order": {
+                    "required": ["model", "clip", "vae", "adapter", "reference", "mode", "strength", "fidelity"],
+                    "optional": snap_opt_order
+                },
+                "output": ["MODEL"],
+                "output_name": ["MODEL"],
+                "name": "SnapRefSimple",
+                "display_name": "SnapRef (Simple)"
+            }),
+        );
+        oi
+    }
+
+    /// 比對原始 API graph 與「API → UI → wf_import」轉回來的 API graph：class_type、inputs、連線、標題標記完全一致
+    fn assert_api_roundtrip(orig: &Value, back: &Value, case: &str) {
+        let a = orig.as_object().expect("orig object");
+        let b = back.as_object().expect("back object");
+        assert_eq!(a.len(), b.len(), "{case}: 節點數量不同");
+        for (id, na) in a {
+            let nb = b.get(id).unwrap_or_else(|| panic!("{case}: 少了節點 #{id}"));
+            assert_eq!(na["class_type"], nb["class_type"], "{case} #{id}: class_type 不同");
+            let ia = na["inputs"].as_object().unwrap();
+            let ib = nb["inputs"].as_object().unwrap();
+            assert_eq!(ia.len(), ib.len(), "{case} #{id}: inputs 數量不同\norig={ia:?}\nback={ib:?}");
+            for (k, va) in ia {
+                let vb = ib.get(k).unwrap_or_else(|| panic!("{case} #{id}: 少了輸入 {k}"));
+                if let (Some(fa), Some(fb)) = (va.as_f64(), vb.as_f64()) {
+                    assert!((fa - fb).abs() < 1e-9, "{case} #{id}.{k}: 數值不同 {va} vs {vb}");
+                } else {
+                    assert_eq!(va, vb, "{case} #{id}.{k}: 值或連線不同");
+                }
+            }
+            if let Some(t) = na["_meta"]["title"].as_str().filter(|t| !t.is_empty()) {
+                assert_eq!(nb["_meta"]["title"].as_str(), Some(t), "{case} #{id}: 標題標記跑掉");
+            }
+        }
+    }
+
+    /// 走完整匯出＋匯回管線：graphs::build → mark_for_export → api_to_ui → wf_import::to_api → 比對一致
+    fn run_export_roundtrip(p: &Value, input: &Path, oi: &Value, case: &str) -> (Value, Value, Value) {
+        let (built, info) = graphs::build(p, input, 0).unwrap_or_else(|e| panic!("{case}: build 失敗：{e}"));
+        let mut marked_p = p.clone();
+        marked_p["prompt_resolved"] = info["prompt"].clone();
+        marked_p["negative_resolved"] = info["negative"].clone();
+        let orig = mark_for_export(&built, &marked_p);
+
+        let ui = api_to_ui(&orig, oi).unwrap_or_else(|e| panic!("{case}: api_to_ui 失敗：{e}"));
+        assert_eq!(ui["version"], json!(0.4), "{case}");
+        assert_eq!(ui["groups"], json!([]), "{case}");
+        assert_eq!(ui["config"], json!({}), "{case}");
+        assert_eq!(ui["extra"], json!({}), "{case}");
+        assert!(ui["last_node_id"].as_u64().unwrap_or(0) >= built.len() as u64, "{case}");
+        assert_eq!(ui["last_link_id"].as_u64(), ui["links"].as_array().map(|a| a.len() as u64), "{case}");
+
+        let bytes = serde_json::to_vec(&ui).unwrap();
+        let imp = crate::wf_import::to_api(&bytes, &format!("{case}.json"), oi)
+            .unwrap_or_else(|e| panic!("{case}: wf_import::to_api 失敗：{e}"));
+        assert_eq!(imp.source, "ui", "{case}");
+        assert!(imp.warnings.is_empty(), "{case}: 匯回不該有警告：{:?}", imp.warnings);
+        assert_api_roundtrip(&orig, &imp.graph, case);
+        (orig, ui, imp.graph)
+    }
+
+    fn snapref_params(refs: Value) -> Value {
+        json!({
+            "mode": "multiref", "family": "anima", "model": "anima-test.safetensors",
+            "prompt": "1girl smiling", "negative": "blurry",
+            "seed": 123, "width": 1024, "height": 1024, "steps": 20, "cfg": 4.0,
+            "sampler": "euler", "scheduler": "simple", "refs": refs,
+            "snapref": {"mode": "char", "adapter": "snapref_v2s_pre1.safetensors", "fidelity": 0.55}
+        })
+    }
+
+    fn multiref_set(graph: &Value) -> Value {
+        json!({"name": "參考圖測試", "graphs": {"multiref": graph}})
+    }
+
+    #[test]
+    fn multiref_replacement_requires_managed_snapref() {
+        let p = snapref_params(json!([{"image": "base.png"}]));
+        let (mut graph, _) = graphs::build(&p, Path::new(""), 0).unwrap();
+        let id = graph.iter().find(|(_, node)| class(Some(node)) == SNAPREF_CLASS).unwrap().0.clone();
+        graph[&id]["_meta"]["title"] = json!("角色設定");
+        assert!(!has_multiref_snapref(&multiref_set(&json!(graph))), "無匯出標記的過渡組");
+
+        let mut old = mark_for_export(&graph, &p);
+        old[&id]["_meta"]["title"] = json!("角色設定");
+        assert!(has_multiref_snapref(&multiref_set(&old)), "符合窄條件的舊匯出檔");
+
+        graph[&id]["_meta"]["title"] = json!("角色設定 {{snapref}}");
+        assert!(has_multiref_snapref(&multiref_set(&json!(graph))), "明確標記的 SnapRef");
+
+        old["999"] = json!({"class_type": "LoadImage", "inputs": {"image": "base.png"}, "_meta": {"title": "{{ref1}}"}});
+        assert!(analyze(&old, "multiref").is_ok());
+        assert!(!has_multiref_snapref(&multiref_set(&old)), "使用 LoadImage 參考圖的工作流組");
+    }
+
+    #[test]
+    fn snapref_import_markers_and_fields() {
+        let p = snapref_params(json!([{"image": "base.png"}]));
+        let (mut built, _) = graphs::build(&p, Path::new(""), 0).unwrap();
+        let id = built.iter().find(|(_, node)| class(Some(node)) == SNAPREF_CLASS).unwrap().0.clone();
+        built[&id]["_meta"]["title"] = json!("角色設定");
+        let marked = mark_for_export(&built, &p);
+        assert_eq!(marked[&id]["_meta"]["title"], "角色設定 {{snapref}}");
+        assert_eq!(marked[&id]["inputs"], built[&id]["inputs"]);
+        let a = analyze(&marked, "multiref").unwrap();
+        let summary = a.summary(&marked);
+        assert_eq!(summary["refs"].as_array().unwrap().len(), 8);
+        assert_eq!(summary["refs"][7]["node"], id);
+        assert_eq!(summary["refs"][7]["n"], 8);
+        assert_eq!(summary["refs"][7]["reference"], "reference_8");
+        assert_eq!(summary["refs"][7]["strength"], "strength_8");
+
+        let mut old = marked.clone();
+        old[&id]["_meta"]["title"] = json!("角色設定");
+        assert_eq!(analyze(&old, "multiref").unwrap().snapref, a.snapref);
+        for (export_mark, replacement) in [("{{mode:multiref}}", ""), ("{{family:anima}}", "{{family:qwen21}}")] {
+            let output = &a.outputs[0];
+            let mut g = old.clone();
+            let title = g[output]["_meta"]["title"].as_str().unwrap().replace(export_mark, replacement);
+            g[output]["_meta"]["title"] = json!(title);
+            assert!(analyze(&g, "multiref").unwrap_err().contains("多圖參考需要參考圖"));
+        }
+        let mut g = old.clone();
+        g["999"] = old[&id].clone();
+        assert!(analyze(&g, "multiref").unwrap_err().contains("多圖參考需要參考圖"));
+        g["999"] = marked[&id].clone();
+        g[&id] = marked[&id].clone();
+        let e = analyze(&g, "multiref").unwrap_err();
+        assert!(e.contains("只能標一顆 SnapRefSimple") && e.contains("#999"), "{e}");
+        g["999"] = json!({"class_type": "LoadImage", "inputs": {"image": "base.png"}, "_meta": {"title": "{{snapref}}"}});
+        let e = analyze(&g, "multiref").unwrap_err();
+        assert!(e.contains("只能用在 SnapRefSimple") && e.contains("#999"), "{e}");
+        g["999"]["_meta"]["title"] = json!("{{ref1}}");
+        assert!(analyze(&g, "multiref").unwrap_err().contains("爭用參考圖編號"));
+        g[&id] = old[&id].clone();
+        let load_image = analyze(&g, "multiref").unwrap();
+        assert!(load_image.snapref.is_none());
+        assert_eq!(load_image.refs, vec![(1, "999".into())]);
+
+        for (key, next) in [
+            ("reference", None),
+            ("reference_2", None),
+            ("reference_3", Some(json!(["999", 0]))),
+            ("strength_3", Some(json!(["999", 0]))),
+        ] {
+            let mut g = marked.clone();
+            let inputs = g[&id]["inputs"].as_object_mut().unwrap();
+            let expected = if let Some(v) = next {
+                inputs.insert(key.into(), v);
+                "接了連線"
+            } else {
+                inputs.shift_remove(key);
+                "缺少"
+            };
+            let err = analyze(&g, "multiref").unwrap_err();
+            assert!(err.contains(&format!("#{id}")) && err.contains(key) && err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn snapref_import_capacity_and_request_validation() {
+        let d = input_dir("snapref_capacity");
+        let oi = export_object_info();
+        let p = snapref_params(json!([{"image": "base.png"}]));
+        let (_, mut ui, _) = run_export_roundtrip(&p, &d, &oi, "snapref_capacity");
+        let snap = ui["nodes"].as_array_mut().unwrap().iter_mut().find(|n| n["type"] == SNAPREF_CLASS).unwrap();
+        let widgets = snap["widgets_values"].as_array_mut().unwrap();
+        // 模擬只保留四組參考圖欄位的畫布存檔。
+        widgets.truncate(widgets.len() - 8);
+        let import = crate::wf_import::to_api(&serde_json::to_vec(&ui).unwrap(), "snapref_four.json", &oi).unwrap();
+        let a = analyze(&import.graph, "multiref").unwrap();
+        let snap = a.snapref.unwrap();
+        assert_eq!(snap.slots.len(), 4);
+        let set_ = multiref_set(&import.graph);
+        let request = |refs| build(&json!({"prompt": "x", "refs": refs}), &set_, "multiref", &d, 0);
+        let (g, _) = request(json!(vec![json!({"image": "base.png"}); 4])).unwrap();
+        assert_eq!(g[&snap.node]["inputs"]["reference_4"], "base.png");
+        assert!(g[&snap.node]["inputs"].get("reference_5").is_none());
+        for (refs, expected) in [
+            (json!(vec![json!({"image": "base.png"}); 5]), "最多可放 4 張參考圖，收到 5 張"),
+            (json!([]), "請先加入至少一張參考圖"),
+            (json!([{"image": "missing.png"}]), "找不到輸入圖片：missing.png"),
+            (json!([{"image": "base.png", "strength": 2.05}]), "強度必須介於 0 和 2 之間"),
+            (json!([{"image": "base.png", "strength": -0.05}]), "強度必須介於 0 和 2 之間"),
+        ] {
+            let err = request(refs).unwrap_err().0;
+            assert!(err.contains(expected), "{err}");
+        }
+        for name in ["..", ".", "../base.png", "sub/base.png", "sub\\base.png", "C:base.png", "none", ""] {
+            let err = request(json!([{"image": name}])).unwrap_err().0;
+            assert!(err.contains("第 1 張參考圖需要 input 資料夾內的檔名"), "{name}: {err}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 涵蓋所有可匯出模式（txt2img、img2img、inpaint、upscale、multiref）：
+    /// Anima 全 5 模式＋Qwen 2.1 multiref＋SDXL txt2img 全部轉畫布再匯回，並通過 image_wf::analyze
+    #[test]
+    fn api_to_ui_roundtrip_all_export_modes() {
+        let oi = export_object_info();
+        let d = input_dir("ui_rt");
+        image::RgbImage::from_pixel(8, 6, image::Rgb([40, 80, 120])).save(d.join("ref2.png")).unwrap();
+
+        // 1. Anima 文生圖（含 LoRA 與隨機詞）
+        let p = json!({
+            "mode": "txt2img", "family": "anima", "model": "anima-test.safetensors",
+            "prompt": "1girl, {red|blue} hair", "negative": "bad hands",
+            "seed": 42, "width": 1024, "height": 1024, "steps": 25, "cfg": 4.5,
+            "sampler": "euler", "scheduler": "simple",
+            "loras": [{"name": "style.safetensors", "strength": 0.7, "enabled": true}]
+        });
+        let (_, ui, back) = run_export_roundtrip(&p, &d, &oi, "anima_txt2img");
+        if let Ok(dump) = std::env::var("ANIMA_DUMP_UI_SAMPLE") {
+            std::fs::write(dump, serde_json::to_string_pretty(&ui).unwrap()).unwrap();
+        }
+        // KSampler 的 seed 後面必須有 "fixed"
+        let ks = ui["nodes"].as_array().unwrap().iter().find(|n| n["type"] == "KSampler").unwrap();
+        assert_eq!(ks["widgets_values"][0], json!(42));
+        assert_eq!(ks["widgets_values"][1], json!("fixed"));
+        assert_eq!(ks["title"], json!("{{sampler}}"));
+        // 文字標記原樣保留在 widgets_values
+        let clip_texts: Vec<&str> = ui["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["type"] == "CLIPTextEncode")
+            .filter_map(|n| n["widgets_values"][0].as_str())
+            .collect();
+        assert!(clip_texts.contains(&"{{prompt}}") && clip_texts.contains(&"{{negative}}"), "{clip_texts:?}");
+        let a = analyze(&back, "txt2img").unwrap();
+        assert!(a.placeholder && a.negative_placeholder);
+        assert_eq!(a.model.as_ref().map(|s| s.marked), Some(true));
+        assert!(a.samplers.iter().any(|s| s.marked));
+        assert!(!a.seeds.is_empty() && !a.sizes.is_empty() && !a.outputs.is_empty());
+        assert_eq!(mode_mark(&back), Some("txt2img"));
+        assert_eq!(family_mark(&back).as_deref(), Some("anima"));
+
+        // 2. Anima 圖生圖
+        let p = json!({
+            "mode": "img2img", "family": "anima", "model": "anima-test.safetensors",
+            "prompt": "1girl, sunset", "negative": "blurry",
+            "init_image": "base.png", "denoise": 0.65,
+            "seed": 7, "steps": 20, "cfg": 4.0, "sampler": "euler", "scheduler": "simple"
+        });
+        let (_, ui, back) = run_export_roundtrip(&p, &d, &oi, "anima_img2img");
+        let li = ui["nodes"].as_array().unwrap().iter().find(|n| n["type"] == "LoadImage").unwrap();
+        assert_eq!(li["widgets_values"], json!(["base.png", "image"]));
+        assert_eq!(li["title"], json!("{{image}}"));
+        let a = analyze(&back, "img2img").unwrap();
+        assert!(a.placeholder && a.image.is_some() && a.model.is_some());
+        assert_eq!(mode_mark(&back), Some("img2img"));
+        assert_eq!(family_mark(&back).as_deref(), Some("anima"));
+
+        // 3. Anima 局部重繪
+        let p = json!({
+            "mode": "inpaint", "family": "anima", "model": "anima-test.safetensors",
+            "prompt": "fix eyes", "negative": "bad anatomy",
+            "init_image": "base.png", "mask": "mask.png", "denoise": 1.0,
+            "seed": 99, "steps": 20, "cfg": 4.0, "sampler": "euler", "scheduler": "simple"
+        });
+        let (_, ui, back) = run_export_roundtrip(&p, &d, &oi, "anima_inpaint");
+        let lm = ui["nodes"].as_array().unwrap().iter().find(|n| n["type"] == "LoadImageMask").unwrap();
+        assert_eq!(lm["widgets_values"], json!(["mask.png", "red", "image"]));
+        assert_eq!(lm["title"], json!("{{mask}}"));
+        let a = analyze(&back, "inpaint").unwrap();
+        assert!(a.placeholder && a.image.is_some() && a.mask.is_some() && a.model.is_some());
+        assert_eq!(mode_mark(&back), Some("inpaint"));
+        assert_eq!(family_mark(&back).as_deref(), Some("anima"));
+
+        // 4. Anima 放大
+        let p = json!({
+            "mode": "upscale", "family": "anima", "model": "anima-test.safetensors",
+            "init_image": "base.png", "seed": 1,
+            "upscale": {"scale": 2.0, "upscaler": "4x-AnimeSharp.safetensors", "refine": false}
+        });
+        let (_, _, back) = run_export_roundtrip(&p, &d, &oi, "anima_upscale");
+        let a = analyze(&back, "upscale").unwrap();
+        assert!(a.image.is_some() && !a.outputs.is_empty());
+        assert_eq!(mode_mark(&back), Some("upscale"));
+        assert_eq!(family_mark(&back).as_deref(), Some("anima"));
+
+        // 5. Anima 多圖參考：一張匯出、八張回填，再反過來測清空舊圖。
+        let one = json!([{"image": "base.png", "strength": 0.75}]);
+        let mut eight = json!((0..8).map(|i| {
+            let name = format!("snap{i}.png");
+            std::fs::copy(d.join("ref2.png"), d.join(&name)).unwrap();
+            json!({"image": name, "strength": f64::from(i) / 4.0})
+        }).collect::<Vec<_>>());
+        eight[7]["strength"] = json!(2.0);
+        for (case, exported, requested) in [
+            ("anima_snapref_one_to_eight", &one, &eight),
+            ("anima_snapref_eight_to_one", &eight, &json!([{"image": "mask.png"}])),
+        ] {
+            let (_, _, back) = run_export_roundtrip(&snapref_params(exported.clone()), &d, &oi, case);
+            assert_eq!(mode_mark(&back), Some("multiref"));
+            assert_eq!(family_mark(&back).as_deref(), Some("anima"));
+            let a = analyze(&back, "multiref").unwrap();
+            assert!(a.placeholder && a.negative_placeholder && a.model.is_some() && a.refs.is_empty());
+            let snap = a.snapref.unwrap();
+            assert_eq!(snap.slots.len(), 8);
+            let set_ = multiref_set(&back);
+            let mut p = json!({"prompt": "new prompt", "seed": 456, "refs": requested});
+            let (g, _) = build(&p, &set_, "multiref", &d, 0).unwrap();
+            let fields = fields(&back, "multiref", &oi);
+            for slot in &snap.slots {
+                let r = &requested[slot.n - 1];
+                assert_eq!(g[&snap.node]["inputs"][&slot.reference], r["image"].as_str().unwrap_or("none"));
+                assert_eq!(g[&snap.node]["inputs"][&slot.strength].as_f64().unwrap(), r["strength"].as_f64().unwrap_or(1.0));
+                for key in [&slot.reference, &slot.strength] {
+                    assert_eq!(fields.iter().find(|f| f["key"] == format!("{}.{key}", snap.node)).unwrap()["auto"], true);
+                }
+            }
+            for key in ["model", "clip", "vae", "adapter", "mode", "fidelity"] {
+                assert_eq!(g[&snap.node]["inputs"][key], back[&snap.node]["inputs"][key], "{key}");
+            }
+            for sampler in &a.samplers {
+                assert_eq!(g[&sampler.node]["inputs"]["model"], back[&sampler.node]["inputs"]["model"]);
+            }
+            let key = format!("{}.strength", snap.node);
+            p["wf_overrides"] = json!({(key): 1.25});
+            let (g, _) = build(&p, &set_, "multiref", &d, 0).unwrap();
+            assert_eq!(g[&snap.node]["inputs"]["strength"], 1.25);
+        }
+
+        // 6. Qwen 2.1 多圖參考（含 2 張參考圖、COMFY_AUTOGROW_V3 動態輸入 images.image_1 / images.image_2）：
+        //    完整通過 wf_import 轉回＋image_wf::analyze("multiref")
+        let p = json!({
+            "mode": "multiref", "family": "qwen21", "model": "qwen_image_2.1.safetensors",
+            "prompt": "<image1> wearing <image2> dress", "negative": "lowres",
+            "seed": 55, "width": 1024, "height": 1024, "steps": 20, "cfg": 4.0,
+            "sampler": "euler", "scheduler": "simple",
+            "refs": [{"image": "base.png"}, {"image": "ref2.png"}]
+        });
+        let (_, _, back) = run_export_roundtrip(&p, &d, &oi, "qwen21_multiref");
+        let a = analyze(&back, "multiref").unwrap();
+        assert!(a.placeholder && a.negative_placeholder);
+        assert_eq!(a.refs.len(), 2, "{:?}", a.refs);
+        assert_eq!(a.refs[0].0, 1);
+        assert_eq!(a.refs[1].0, 2);
+        assert!(a.snapref.is_none());
+        let qwen_request = json!({"prompt": "new prompt", "refs": [
+            {"image": "ref2.png", "strength": 0}, {"image": "mask.png"}
+        ]});
+        let (g, _) = build(&qwen_request, &multiref_set(&back), "multiref", &d, 0).unwrap();
+        assert_eq!(g[&a.refs[0].1]["inputs"]["image"], "ref2.png");
+        assert_eq!(g[&a.refs[1].1]["inputs"]["image"], "mask.png");
+        assert_eq!(a.model.as_ref().map(|s| s.marked), Some(true));
+        assert!(a.samplers.iter().any(|s| s.marked));
+        assert_eq!(mode_mark(&back), Some("multiref"));
+        assert_eq!(family_mark(&back).as_deref(), Some("qwen21"));
+
+        // 7. SDXL 文生圖（CheckpointLoaderSimple 多輸出 slot 0/1/2）
+        let p = json!({
+            "mode": "txt2img", "family": "sdxl", "model": "sdxl-test.safetensors",
+            "prompt": "1girl, masterpiece", "negative": "worst quality",
+            "seed": 88, "width": 1024, "height": 1024, "steps": 24, "cfg": 6.0,
+            "sampler": "euler", "scheduler": "normal"
+        });
+        let (_, _, back) = run_export_roundtrip(&p, &d, &oi, "sdxl_txt2img");
+        let a = analyze(&back, "txt2img").unwrap();
+        assert!(a.placeholder && a.negative_placeholder);
+        assert_eq!(a.model.as_ref().map(|s| (s.marked, s.clip)), Some((true, true)));
+        assert_eq!(mode_mark(&back), Some("txt2img"));
+        assert_eq!(family_mark(&back).as_deref(), Some("sdxl"));
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn api_to_ui_non_numeric_ids_layout_and_linked_widgets() {
+        let oi = export_object_info();
+        // 非數字節點 key＋widget 轉連線孔（EmptyLatentImage.width 接到 PrimitiveInt）＋noise_seed
+        let api = json!({
+            "prim_w": {"class_type": "PrimitiveInt", "inputs": {"value": 768}},
+            "noise": {"class_type": "RandomNoise", "inputs": {"noise_seed": 98765}},
+            "lat": {"class_type": "EmptyLatentImage", "inputs": {"width": ["prim_w", 0], "height": 512, "batch_size": 2}, "_meta": {"title": "自訂尺寸"}}
+        });
+        let ui = api_to_ui(&api, &oi).unwrap();
+        let nodes = ui["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        // 所有節點 id 都是正整數且不重複
+        let ids: HashSet<u64> = nodes.iter().map(|n| n["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.iter().all(|&id| id >= 1));
+        // RandomNoise 的 noise_seed 後面塞 "fixed"
+        let noise = nodes.iter().find(|n| n["type"] == "RandomNoise").unwrap();
+        assert_eq!(noise["widgets_values"], json!([98765, "fixed"]));
+        // PrimitiveInt 的 value 有 control_after_generate: "fixed"
+        let prim = nodes.iter().find(|n| n["type"] == "PrimitiveInt").unwrap();
+        assert_eq!(prim["widgets_values"], json!([768, "fixed"]));
+        // EmptyLatentImage：深度 1（x 比深度 0 的 prim_w 多 400）、order 比 prim_w 大、標題保留、width 帶 widget 連線
+        let lat = nodes.iter().find(|n| n["type"] == "EmptyLatentImage").unwrap();
+        assert_eq!(lat["title"], json!("自訂尺寸"));
+        assert_eq!(lat["pos"][0].as_u64().unwrap(), prim["pos"][0].as_u64().unwrap() + 400);
+        assert!(lat["order"].as_u64().unwrap() > prim["order"].as_u64().unwrap());
+        assert_eq!(lat["inputs"][0]["name"], json!("width"));
+        assert_eq!(lat["inputs"][0]["widget"]["name"], json!("width"));
+        // 同欄節點（prim_w 與 noise 都在第 0 欄）y 座標不重疊
+        let (p_y, p_h) = (prim["pos"][1].as_u64().unwrap(), prim["size"][1].as_u64().unwrap());
+        let (n_y, n_h) = (noise["pos"][1].as_u64().unwrap(), noise["size"][1].as_u64().unwrap());
+        assert!(n_y >= p_y + p_h || p_y >= n_y + n_h, "同欄節點重疊：prim=({p_y},{p_h}) noise=({n_y},{n_h})");
+        // 丟回 wf_import 轉回 API：連線與欄位值皆對得上
+        let back = crate::wf_import::to_api(&serde_json::to_vec(&ui).unwrap(), "nonnum.json", &oi).unwrap();
+        assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+        let lat_id = lat["id"].as_u64().unwrap().to_string();
+        let prim_id = prim["id"].as_u64().unwrap().to_string();
+        assert_eq!(back.graph[&lat_id]["inputs"], json!({"width": [prim_id, 0], "height": 512, "batch_size": 2}));
+        assert_eq!(back.graph[&lat_id]["_meta"]["title"], json!("自訂尺寸"));
+        let noise_id = noise["id"].as_u64().unwrap().to_string();
+        assert_eq!(back.graph[&noise_id]["inputs"], json!({"noise_seed": 98765}));
+        // 空輸入或缺少 object_info 報錯
+        assert!(api_to_ui(&json!({}), &oi).is_err());
+        assert!(api_to_ui(&api, &json!({})).is_err());
+        assert!(api_to_ui(&api, &Value::Null).is_err());
     }
 }

@@ -23,9 +23,10 @@ const TEMPLATES = [
 
 let refs = [], ctx = null, dragFrom = -1;
 export function isMultiFamily(family = ctx?.family?.()) {
-  return family === "qwen21" || family === "mmimage" || family === "custom" || !family;
+  return family === "anima" || family === "qwen21" || family === "mmimage" || family === "custom" || !family;
 }
 export function maxRefs(family = ctx?.family?.()) {
+  if (family === "anima") return 8;
   if (family === "mmimage") return 16;
   if (family === "qwen21" || family === "custom" || !family) return MAX;
   return 1;
@@ -41,6 +42,21 @@ export function init(c) {
   for (const [name, roles, hint] of TEMPLATES) {
     tpl.append(el("button", { class: "chip", title: hint, onclick: () => applyTemplate(roles, name) }, name));
   }
+  const tray = $("#refTray");
+  tray.addEventListener("dragover", e => {
+    if (ctx.family() === "anima" && e.dataTransfer.types.includes("text/uri-list")) e.preventDefault();
+  });
+  tray.addEventListener("drop", async e => {
+    if (ctx.family() !== "anima" || e.dataTransfer.files.length) return;
+    const raw = e.dataTransfer.getData("text/uri-list").split(/\r?\n/).find(line => line && !line.startsWith("#"));
+    if (!raw || !URL.canParse(raw)) return;
+    const url = new URL(raw);
+    const match = url.origin === location.origin && url.pathname.match(/^\/thumb\/(\d+)$/);
+    if (!match) return;
+    e.preventDefault();
+    try { add(await api("/api/to_input", { json: { id: +match[1] } })); }
+    catch (err) { toast(err.message, "err"); }
+  });
   render();
 }
 
@@ -50,7 +66,7 @@ export function set(list) { refs = [...(list || [])]; render(); }
 /** 替換第 1 張主圖（若原本有其他參考圖，keepRest=false 會整匣設為這張單圖） */
 export function setPrimary(r, keepRest = false) {
   if (!r) { refs = []; render(); ctx?.save?.(); return; }
-  const item = { name: r.name, width: r.width, height: r.height, role: "base", ...(r.params ? { params: r.params } : {}) };
+  const item = { name: r.name, width: r.width, height: r.height, role: "base", strength: r.strength, ...(r.params ? { params: r.params } : {}) };
   refs = keepRest && refs.length > 1 ? [item, ...refs.slice(1)] : [item];
   render(); ctx?.save?.();
 }
@@ -82,9 +98,16 @@ export function add(r, rerender = true, role = null) {
   return refs.length;
 }
 
-function pickMany() {
-  const inp = el("input", { type: "file", accept: "image/*", multiple: true });
-  inp.onchange = () => addFiles(inp.files);
+function pickMany(replace = false) {
+  const inp = el("input", { type: "file", accept: "image/*", multiple: replace !== true });
+  inp.onchange = async () => {
+    if (replace !== true) return addFiles(inp.files);
+    if (!inp.files.length) return;
+    try {
+      const r = await uploadFile(inp.files[0]);
+      setPrimary({ ...r, strength: refs[0]?.strength }, true);
+    } catch (e) { toast(e.message, "err"); }
+  };
   inp.click();
 }
 
@@ -115,7 +138,7 @@ function move(from, to) {
 function remove(i) {
   refs.splice(i, 1);
   const map = []; for (let k = 0; k <= refs.length; k++) map[k] = k < i ? k : k === i ? null : k - 1;
-  remapPrompt(map);
+  if (!ctx?.snapMode?.()) remapPrompt(map);
   render(); ctx.save();
 }
 
@@ -142,8 +165,20 @@ function insertTag(i) {
 export function render() {
   const tray = $("#refTray");
   tray.innerHTML = "";
-  const cap = maxRefs(), multi = isMultiFamily();
+  const snapMode = ctx?.snapMode?.();
+  const cap = maxRefs(), multi = isMultiFamily() && ctx?.family?.() !== "anima";
   refs.forEach((r, i) => {
+    if (snapMode) {
+      const label = (snapMode === "style" ? "畫風" : "角色") + (i ? " " + (i + 1) : "");
+      const value = el("output", {}, String(r.strength ?? 1));
+      tray.append(el("div", { class: "ref-card" },
+        el("img", { src: "/input/" + encodeURIComponent(r.name), alt: label }),
+        el("span", { class: "ref-num" }, label),
+        el("button", { class: "icon ref-del", title: i ? "移除" : "換圖", onclick: () => i ? remove(i) : pickMany(true) }, i ? "×" : "↻"),
+        el("label", {}, "Strength", el("input", { type: "range", min: 0, max: 2, step: 0.05, value: r.strength ?? 1,
+          oninput: e => { r.strength = +e.target.value; value.textContent = e.target.value; ctx.save(); } }), value)));
+      return;
+    }
     const over = i >= cap;
     const card = el("div", { class: "ref-card" + (i === 0 && r.role === "base" ? " first" : "") + (over ? " over-limit" : ""),
       title: over ? "目前模型只吃第 1 張圖（切換回 Qwen 2.1 或 MiniMax H3 Image 可用全部）" : "",
@@ -172,7 +207,7 @@ export function render() {
     zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("over"); addFiles(e.dataTransfer.files); });
     tray.append(zone);
   }
-  $("#refCount").textContent = `${refs.length} / ${cap}` + (!multi && refs.length > 1 ? "・目前模型只吃第 1 張" : refs.length > 4 ? "・張數多會比較慢" : "");
+  $("#refCount").textContent = `${refs.length} / ${cap}` + (!isMultiFamily() && refs.length > 1 ? "・目前模型只吃第 1 張" : refs.length > 4 ? "・張數多會比較慢" : "");
   ctx?.onChange?.();
 }
 
@@ -230,6 +265,7 @@ export function check(prompt) {
   if (!refs.length) return "請先加入至少一張圖片";
   if (!isMultiFamily()) return null;
   if (refs.length > maxRefs()) return `目前有 ${refs.length} 張參考圖，這個家族最多 ${maxRefs()} 張，請先移除多出的圖。`;
+  if (ctx?.family?.() === "anima") return null;
   const used = [...prompt.matchAll(/<(?:image|Picture )(\d+)>/g)].map((m) => +m[1]);
   const bad = used.filter((k) => k < 1 || k > refs.length);
   if (bad.length) return `提示詞裡的 ${tag(bad[0] - 1)} 沒有對應的參考圖（目前只有 ${refs.length} 張）`;

@@ -347,6 +347,10 @@ impl Mixdesk {
         let mut c = self.command(&[OsString::from("render"), song.as_os_str().to_owned(), OsString::from("--json")]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| format!("執行 mixdesk 失敗：{e}"))?;
+        // 渲染要跑好幾分鐘：綁進整個程式共用的 Job，繪匣被強制結束時不會留下孤兒
+        if let Some(pid) = child.id() {
+            crate::job::bind_to_app(pid);
+        }
         let stdout = child.stdout.take().ok_or("讀不到 mixdesk 的輸出")?;
         let mut stderr = child.stderr.take().ok_or("讀不到 mixdesk 的錯誤輸出")?;
         let err_task = tokio::spawn(async move {

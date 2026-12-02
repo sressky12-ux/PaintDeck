@@ -46,6 +46,7 @@ mod api_train;
 mod train_ms;
 mod train_kohaku;
 mod train_run;
+mod run_registry;
 
 use crate::civitai::Civitai;
 use crate::comfy::Comfy;
@@ -407,6 +408,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/scan/cancel", post(api_models::scan_cancel))
         .route("/api/models/scan/apply", post(api_models::scan_apply))
         .route("/api/models/inventory", get(api_models::inventory))
+        .route("/api/models/delete", post(api_models::delete))
         .route("/api/models/other_families", get(api_models::other_families_get))
         .route("/api/models/classify", post(api_models::classify))
         .route("/api/models/upload", put(api_models::upload).layer(DefaultBodyLimit::disable()))
@@ -445,10 +447,14 @@ pub fn router(app: Shared) -> Router {
         // 輸入圖
         .route("/api/upload", post(api_gallery::upload))
         .route("/api/image/meta", post(api_gallery::image_meta))
+        .route("/api/snapref", get(api_gen::snapref))
         .route("/api/to_input", post(api_gallery::to_input))
         .route("/input/{name}", get(api_gallery::input_file))
         // 圖庫
         .route("/api/gallery", get(api_gallery::gallery))
+        .route("/api/gallery/import/scan", post(api_gallery::import_scan).layer(DefaultBodyLimit::max(256 * 1024 * 1024)))
+        .route("/api/gallery/import", post(api_gallery::import_paths))
+        .route("/api/gallery/import/upload", post(api_gallery::import_upload).layer(DefaultBodyLimit::max(256 * 1024 * 1024)))
         .route("/api/gallery/facets", get(api_gallery::facets))
         .route(
             "/api/gallery/prune_missing",

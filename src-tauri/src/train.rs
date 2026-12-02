@@ -1079,6 +1079,9 @@ pub fn fix_stale(p: &mut Value, tracking: bool) {
     let alive = match p["run"]["target"].as_str() {
         Some("runpod") => remote["pod"].as_str().is_some_and(|x| !x.is_empty()),
         Some("civitai") => remote["workflow"].as_str().is_some_and(|x| !x.is_empty()),
+        // SSH 的小幫手是 setsid nohup 起的，繪匣關掉後還在主機上跑（占顯卡、照樣計費）：
+        // 標成「還在外面跑」，按開始會接回同一個、按停止會連過去把它停掉
+        Some("ssh") => true,
         _ => false,
     };
     p["run"]["state"] = json!(if alive { "detached" } else { "interrupted" });
@@ -1647,11 +1650,13 @@ mod tests {
         let mut p = mk("local", "running", Value::Null);
         fix_stale(&mut p, false);
         assert_eq!(p["run"]["state"], "interrupted");
-        for t in ["remote", "ssh"] {
-            let mut p = mk(t, "running", Value::Null);
-            fix_stale(&mut p, false);
-            assert_eq!(p["run"]["state"], "interrupted");
-        }
+        let mut p = mk("remote", "running", Value::Null);
+        fix_stale(&mut p, false);
+        assert_eq!(p["run"]["state"], "interrupted");
+        // SSH：小幫手斷線後仍在主機上跑，要能接回或停掉
+        let mut p = mk("ssh", "running", Value::Null);
+        fix_stale(&mut p, false);
+        assert_eq!(p["run"]["state"], "detached");
         // 真的還在跑就不動
         let mut p = mk("local", "running", Value::Null);
         fix_stale(&mut p, true);

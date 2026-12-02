@@ -6,6 +6,7 @@
 //! 同一個 ComfyUI 同時留著兩個家族的模型，32GB 會被吃光卡死（2026-10-16 Anima＋Qwen 實測剩 3.4GB）。
 use super::api_director::{job_image, random_seed, wait_job};
 use super::api_gen::submit_jobs;
+use super::run_registry::{spawn_guarded, RunGuard, RunRegistry};
 use super::{bad, blocking, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
 use crate::comic::{self as c, Store};
 use crate::comic_panels as c_p;
@@ -14,9 +15,7 @@ use crate::families::{self, MOSS};
 use crate::py::now;
 use axum::extract::{Path as UrlPath, State};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub struct Comic {
@@ -24,18 +23,18 @@ pub struct Comic {
     /// 作品檔「讀 → 改 → 寫」排隊
     lock: tokio::sync::Mutex<()>,
     /// 正在跑背景工作的作品 → 停止用
-    runs: Mutex<HashMap<String, CancellationToken>>,
+    runs: RunRegistry,
 }
 
 impl Comic {
     pub fn any_running(&self) -> bool {
-        !self.runs.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self.runs.is_empty()
     }
     pub fn new(data: &Path) -> Comic {
-        Comic { store: Store::new(data), lock: tokio::sync::Mutex::new(()), runs: Mutex::new(HashMap::new()) }
+        Comic { store: Store::new(data), lock: tokio::sync::Mutex::new(()), runs: RunRegistry::new() }
     }
     fn running(&self, id: &str) -> bool {
-        self.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
+        self.runs.contains(id)
     }
 }
 
@@ -68,8 +67,7 @@ pub async fn meta() -> ApiResult {
 }
 
 pub async fn projects(State(app): State<Shared>) -> ApiResult {
-    let running: Vec<String> = app.comic.runs.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
-    ok(json!({"projects": app.comic.store.projects(), "running": running}))
+    ok(json!({"projects": app.comic.store.projects(), "running": app.comic.runs.ids()}))
 }
 
 pub async fn project_get(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -214,21 +212,14 @@ async fn ensure_family(app: &Shared, fam: &str) {
 // ================================================================ 背景工作
 type Step = Result<(), String>;
 
-fn begin(app: &Shared, id: &str) -> Result<CancellationToken, ApiError> {
-    let mut runs = app.comic.runs.lock().unwrap_or_else(|e| e.into_inner());
-    if runs.contains_key(id) {
-        return Err(bad("這個作品已經在畫了"));
-    }
-    let t = CancellationToken::new();
-    runs.insert(id.to_string(), t.clone());
-    Ok(t)
+fn begin(app: &Shared, id: &str) -> Result<RunGuard, ApiError> {
+    app.comic.runs.begin(id).ok_or_else(|| bad("這個作品已經在畫了"))
 }
 
-fn spawn(app: &Shared, id: &str, token: CancellationToken, work: impl std::future::Future<Output = Step> + Send + 'static) {
-    let (app, id) = (app.clone(), id.to_string());
-    crate::diagnostics::spawn(async move {
-        let r = work.await;
-        app.comic.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+/// 背景工作不管怎麼結束（含 panic）都會除名（run_registry 的 guard），作品不會永遠卡在「正在畫」
+fn spawn(app: &Shared, id: &str, run: RunGuard, work: impl std::future::Future<Output = Step> + Send + 'static) {
+    let (app, id, token) = (app.clone(), id.to_string(), run.token());
+    spawn_guarded(run, work, move |r| {
         match r {
             Ok(()) => emit(&app, &id, "end", "完成", None),
             Err(_) if token.is_cancelled() => emit(&app, &id, "end", "已停止", None),
@@ -242,7 +233,7 @@ fn spawn(app: &Shared, id: &str, token: CancellationToken, work: impl std::futur
 
 pub async fn stop(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
-    let t = app.comic.runs.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+    let t = app.comic.runs.token(&id);
     if let Some(t) = &t {
         t.cancel();
     }
@@ -300,9 +291,9 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     }
     let count = b.get("count").and_then(crate::py::int).or_else(|| p["count"].as_i64()).unwrap_or(4).clamp(1, 8);
     let q = page_params(&app, &p).await.map_err(bad)?;
-    let token = begin(&app, &id)?;
-    let (a, id2, t2) = (app.clone(), id.clone(), token.clone());
-    spawn(&app, &id, token, async move {
+    let run = begin(&app, &id)?;
+    let (a, id2, t2) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move {
         let (app, id, token) = (a, id2, t2);
         // 畫圖前先關掉 AI 改寫的 llama-server（35B 會占 7～8GB 顯存），跟生成頁走同一套；
         // 排分鏡反過來：PE 載入前會叫 ComfyUI /free（pe.rs 的 ensure），兩邊互相讓路
@@ -312,16 +303,24 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         let jobs = submit_jobs(&app, q, count).await.map_err(|e| e.1)?;
         for (k, j) in jobs.iter().enumerate() {
             let pid = tx(&j["job"]);
-            if let Err(e) = wait_job(&app, &pid, &token).await {
-                let rest: Vec<String> = jobs[k + 1..].iter().map(|j| tx(&j["job"])).collect();
-                cancel_jobs(&app, &rest).await;
-                return Err(e);
+            // 這一張的任何一步失敗（等不到、圖庫找不到結果、存作品失敗）都先把其餘已送出的張數拿掉再回報，
+            // 不然它們留在 ComfyUI 繼續跑、結果也記不進作品
+            let one = async {
+                wait_job(&app, &pid, &token).await?;
+                let img = job_image(&app, &pid)?["id"].as_i64().ok_or("結果沒有編號")?;
+                update(&app, &id, |p| push_run(p, json!({"at": now(), "page": img, "seed": j["seed"]})))
+                    .await
+                    .map_err(|e| e.1)?;
+                Ok::<i64, String>(img)
+            };
+            match one.await {
+                Ok(img) => emit(&app, &id, "page", format!("第 {} / {count} 張畫好了", k + 1), Some(img)),
+                Err(e) => {
+                    let rest: Vec<String> = jobs[k + 1..].iter().map(|j| tx(&j["job"])).collect();
+                    cancel_jobs(&app, &rest).await;
+                    return Err(e);
+                }
             }
-            let img = job_image(&app, &pid)?["id"].as_i64().ok_or("結果沒有編號")?;
-            update(&app, &id, |p| push_run(p, json!({"at": now(), "page": img, "seed": j["seed"]})))
-                .await
-                .map_err(|e| e.1)?;
-            emit(&app, &id, "page", format!("第 {} / {count} 張畫好了", k + 1), Some(img));
         }
         Ok(())
     });
@@ -381,9 +380,9 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     // 排分鏡用哪顆：預設 35B（台詞好）；記憶體不夠可以指定 9b
     let brain = if tx(&b["brain"]) == "9b" { "9b" } else { "35b" };
     load(&app, &id)?;
-    let token = begin(&app, &id)?;
+    let run = begin(&app, &id)?;
     let (a, id2, story2) = (app.clone(), id.clone(), story.clone());
-    spawn(&app, &id, token, async move { write_script(&a, &id2, &story2, all, brain).await });
+    spawn(&app, &id, run, async move { write_script(&a, &id2, &story2, all, brain).await });
     ok(json!({"ok": true}))
 }
 
@@ -545,9 +544,9 @@ pub async fn fix(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     } else {
         crate::graphs::STRIP_QWEN.to_string()
     };
-    let token = begin(&app, &id)?;
-    let (a, id2, t2) = (app.clone(), id.clone(), token.clone());
-    spawn(&app, &id, token, async move { fix_page(&a, &id2, page, src, engine, edit_model, &t2).await });
+    let run = begin(&app, &id)?;
+    let (a, id2, t2) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move { fix_page(&a, &id2, page, src, engine, edit_model, &t2).await });
     ok(json!({"ok": true}))
 }
 
@@ -779,10 +778,20 @@ fn head_box(mask: &image::GrayImage, margin: f32) -> Option<(u32, u32, u32, u32)
 }
 
 /// SAM3 找 input 裡這張圖的每顆頭：每顆一張跟圖一樣大的黑白遮罩（太小的雜點不算），大的在前
-async fn detect_heads(app: &Shared, input: &str, (w, h): (u32, u32)) -> Result<Vec<image::GrayImage>, String> {
+async fn detect_heads(app: &Shared, input: &str, (w, h): (u32, u32), token: &CancellationToken) -> Result<Vec<image::GrayImage>, String> {
+    if token.is_cancelled() {
+        return Err("已停止".into());
+    }
     let nodes = crate::graphs::detect_graph(input, &[crate::graphs::HEAD_PROMPT], 0.3);
     let pid = app.comfy.submit(&Value::Object(nodes), &json!({})).await.map_err(|e| e.0)?;
-    let his = super::api_play::wait_history(app, &pid, "找頭").await?;
+    // 按停止就不等了：把這件從 ComfyUI 拿掉（還在排的、正在跑的都算）
+    let his = tokio::select! {
+        r = super::api_play::wait_history(app, &pid, "找頭") => r?,
+        () = token.cancelled() => {
+            cancel_jobs(app, std::slice::from_ref(&pid)).await;
+            return Err("已停止".into());
+        }
+    };
     let mut pngs = vec![];
     for o in his["outputs"].as_object().into_iter().flat_map(|o| o.values()) {
         for im in o["images"].as_array().into_iter().flatten() {
@@ -829,12 +838,15 @@ async fn head_feature(app: &Shared, img: &image::RgbImage, mask: &image::GrayIma
 }
 
 /// 角色卡參考圖裡那個人的頭（第一張找得到頭的參考圖，挑最大的那顆）；都找不到回 None
-async fn ref_head_feature(app: &Shared, files: &[std::path::PathBuf], tmp: &std::path::Path) -> Option<crate::head_match::HeadFeat> {
+async fn ref_head_feature(app: &Shared, files: &[std::path::PathBuf], tmp: &std::path::Path, token: &CancellationToken) -> Option<crate::head_match::HeadFeat> {
     for (n, f) in files.iter().enumerate() {
+        if token.is_cancelled() {
+            return None;
+        }
         let Ok(img) = image::open(f).map(|i| i.to_rgb8()) else { continue };
         let name = format!("aw_asset_{}", f.file_name()?.to_string_lossy());
         let Ok(iname) = super::api_director::to_input(app, f, &name) else { continue };
-        let Ok(heads) = detect_heads(app, &iname, img.dimensions()).await else { continue };
+        let Ok(heads) = detect_heads(app, &iname, img.dimensions(), token).await else { continue };
         if let Some(m) = heads.first() {
             return Some(head_feature(app, &img, m, tmp.join(format!("ref_{n}.png"))).await);
         }
@@ -958,6 +970,10 @@ async fn fix_page(app: &Shared, id: &str, page: i64, src: std::path::PathBuf, en
     // 每格來回換 SAM3／Qwen 會讓 ComfyUI 的動態 VRAM 反覆搬模型，2026-11-17 實測兩次卡死在 Model Initializing
     let mut preps: Vec<FixPrep> = vec![];
     for (k, it) in items.into_iter().enumerate() {
+        // 找頭、比對長相這一輪也要看停止（SAM3、反推每格都要跑一陣子）
+        if token.is_cancelled() {
+            return Err("已停止".into());
+        }
         let who = it.who.join("、");
         // 要修的圖放進 ComfyUI input；逐格修時順便反推原本的表情（CPU，跟顯卡不搶）
         let target = it.panel.as_ref().map(|pn| c_p::crop(&img, pn)).unwrap_or_else(|| img.clone());
@@ -999,9 +1015,12 @@ async fn fix_page(app: &Shared, id: &str, page: i64, src: std::path::PathBuf, en
             emit(app, id, "msg", format!("修{}（{who}）：找頭、比對長相… {}/{total}", it.label, k + 1), None);
             let tp = tpath.clone();
             let pimg = blocking(move || image::open(&tp).map(|i| i.to_rgb8()).map_err(|e| format!("讀格子失敗：{e}"))).await?;
-            let heads = detect_heads(app, &tname, pimg.dimensions()).await?;
+            let heads = detect_heads(app, &tname, pimg.dimensions(), token).await?;
             let mut feats = vec![];
             for (h, m) in heads.iter().enumerate() {
+                if token.is_cancelled() {
+                    return Err("已停止".into());
+                }
                 feats.push(head_feature(app, &pimg, m, tmpdir.join(format!("{k}_head{h}.png"))).await);
             }
             let mut cnames: Vec<String> = vec![];
@@ -1022,7 +1041,10 @@ async fn fix_page(app: &Shared, id: &str, page: i64, src: std::path::PathBuf, en
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let f = ref_head_feature(app, &files, &tmpdir).await;
+                    let f = ref_head_feature(app, &files, &tmpdir, token).await;
+                    if token.is_cancelled() {
+                        return Err("已停止".into());
+                    }
                     ref_feats.insert(name.clone(), f);
                 }
                 if let Some(f) = ref_feats.get(name).cloned().flatten() {

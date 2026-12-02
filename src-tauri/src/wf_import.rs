@@ -146,26 +146,27 @@ fn from_embedded(prompt: Option<&str>, workflow: Option<&str>, oi: &Value, sourc
 }
 
 // ---------------------------------------------------------------- UI 格式 → API 格式
-/// 節點定義裡的一個輸入：object_info[類別].input.required／optional 的一項
-struct Spec<'a> {
-    name: &'a str,
+/// 節點定義裡的一個輸入：object_info[類別].input.required／optional 的一項。
+/// 匯入（UI → API）和匯出（API → UI，image_wf）共用這一份判讀
+pub(crate) struct Spec<'a> {
+    pub(crate) name: &'a str,
     /// 型別：字串（"INT"、"MODEL"…）或選項清單
-    kind: &'a Value,
-    opts: Option<&'a Map<String, Value>>,
-    required: bool,
+    pub(crate) kind: &'a Value,
+    pub(crate) opts: Option<&'a Map<String, Value>>,
+    pub(crate) required: bool,
 }
 
 impl<'a> Spec<'a> {
-    fn type_name(&self) -> &'a str {
+    pub(crate) fn type_name(&self) -> &'a str {
         self.kind.as_str().unwrap_or("")
     }
 
-    fn opt(&self, k: &str) -> Option<&'a Value> {
+    pub(crate) fn opt(&self, k: &str) -> Option<&'a Value> {
         self.opts.and_then(|o| o.get(k))
     }
 
     /// 在節點上畫成欄位（吃一格 widgets_values）：數字、文字、布林、下拉選單；forceInput 的是連線孔
-    fn is_widget(&self) -> bool {
+    pub(crate) fn is_widget(&self) -> bool {
         if self.opt("forceInput").and_then(Value::as_bool) == Some(true) {
             return false;
         }
@@ -173,14 +174,39 @@ impl<'a> Spec<'a> {
     }
 
     /// 欄位後面跟著一格「生成後怎麼變」的控制值（seed 這類）
-    fn has_control(&self) -> bool {
+    pub(crate) fn has_control(&self) -> bool {
         let flag = self.opt("control_after_generate").is_some_and(|v| v.as_bool().unwrap_or_else(|| v.is_string()));
         flag || (self.type_name() == "INT" && matches!(self.name, "seed" | "noise_seed"))
     }
 
     /// 有上傳按鈕（Load Image 這類）
     fn wants_upload(&self) -> bool {
-        self.opts.is_some_and(|o| o.iter().any(|(k, v)| k.ends_with("_upload") && v.as_bool() == Some(true)))
+        self.upload_kind().is_some()
+    }
+
+    /// 上傳按鈕是哪一種（前端會補一格在 required 欄位的最後面）：image／video／audio
+    pub(crate) fn upload_kind(&self) -> Option<&'static str> {
+        let opts = self.opts?;
+        let key = opts.iter().find(|(k, v)| k.ends_with("_upload") && v.as_bool() == Some(true)).map(|(k, _)| k.as_str())?;
+        Some(match key {
+            "video_upload" => "video",
+            "audio_upload" => "audio",
+            _ => "image",
+        })
+    }
+
+    /// 畫布上的插孔型別（匯出用）：選項清單＝COMBO，沒寫型別＝*
+    pub(crate) fn slot_type(&self) -> &'a str {
+        if self.kind.is_array() {
+            "COMBO"
+        } else {
+            let t = self.type_name();
+            if t.is_empty() { "*" } else { t }
+        }
+    }
+
+    pub(crate) fn is_multiline(&self) -> bool {
+        self.type_name() == "STRING" && self.opt("multiline").and_then(Value::as_bool) == Some(true)
     }
 
     /// 一般的連線孔（MODEL、LATENT…）；新版的動態輸入（COMFY_AUTOGROW_V3 這類）不算
@@ -191,7 +217,7 @@ impl<'a> Spec<'a> {
 }
 
 /// 節點的輸入定義，順序照前端：required 在前、optional 在後，各自優先照 input_order
-fn specs(info: &Value) -> Vec<Spec<'_>> {
+pub(crate) fn specs(info: &Value) -> Vec<Spec<'_>> {
     let mut out = vec![];
     for (group, required) in [("required", true), ("optional", false)] {
         let Some(map) = info["input"][group].as_object() else {

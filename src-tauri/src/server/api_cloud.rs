@@ -515,6 +515,12 @@ pub(super) fn safe_word(s: &str, extra: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
 }
 
+/// RunPod API 的錯誤是不是「沒有這台機器」（使用者先在網站刪了）：刪機時當成已經刪好。
+/// 錯誤字串是 api() 自己組的「RunPod 回應 {狀態碼}：…」
+pub(super) fn runpod_gone(e: &str) -> bool {
+    e.starts_with("RunPod 回應 404：")
+}
+
 /// LLM 網址：去掉結尾的 / 和 /v1（程式自己會接 /v1/chat/completions）
 pub fn norm_url(u: &str) -> String {
     let mut u = u.trim().trim_end_matches('/').to_string();
@@ -920,19 +926,16 @@ impl Cloud {
         app.hub.send(json!({"type": "agent_cloud", "status": self.status()}));
     }
 
-    fn save_pod(&self, pod: Option<&Pod>) {
+    /// 把機器記進 pod.json。寫不進去要回錯（RunPod 已經在計費：記不住編號，重開程式就接不回、關不掉）
+    fn save_pod(&self, pod: &Pod) -> Result<(), String> {
         let f = self.dir.join("pod.json");
-        match pod {
-            Some(p) => {
-                let _ = std::fs::create_dir_all(&self.dir);
-                if let Err(e) = crate::director::write_atomic(&f, &p.to_value()) {
-                    eprintln!("記錄雲端機器失敗：{e}");
-                }
-            }
-            None => {
-                let _ = std::fs::remove_file(&f);
-            }
-        }
+        let _ = std::fs::create_dir_all(&self.dir);
+        crate::director::write_atomic(&f, &pod.to_value()).map_err(|e| format!("記不住雲端機器（編號 {}）：{e}", pod.id))
+    }
+
+    /// 機器已經關掉／斷線：清掉 pod.json
+    fn forget_pod(&self) {
+        let _ = std::fs::remove_file(self.dir.join("pod.json"));
     }
 
     /// 給網頁看的設定（金鑰只說有沒有填）
@@ -1163,7 +1166,12 @@ impl Cloud {
             .arg(format!("{}@{}", pod.user, pod.ip))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         no_window(&mut c);
-        c.spawn().map_err(|e| format!("開訓練通道失敗：{e}"))
+        let child = c.spawn().map_err(|e| format!("開訓練通道失敗：{e}"))?;
+        // 綁進整個程式共用的 Job：繪匣被強制結束時 ssh 不會留著占本機的 port
+        if let Some(pid) = child.id() {
+            crate::job::bind_to_app(pid);
+        }
+        Ok(child)
     }
 
     /// 在雲端跑一個指令（stdin 可以餵資料，例如上傳檔案）；回傳標準輸出
@@ -1222,7 +1230,10 @@ impl Cloud {
             use std::os::windows::process::CommandExt;
             c.creation_flags(0x0800_0000);
         }
-        *t = Some(c.spawn().map_err(|e| format!("開 SSH 通道失敗：{e}"))?);
+        let child = c.spawn().map_err(|e| format!("開 SSH 通道失敗：{e}"))?;
+        // 綁進整個程式共用的 Job：繪匣被強制結束時 ssh 不會變孤兒、一直占著本機的 LLM_LOCAL／COMFY_LOCAL（下次開通道會因 port 被占而失敗）
+        crate::job::bind_child(&child);
+        *t = Some(child);
         Ok(())
     }
 
@@ -1460,7 +1471,7 @@ async fn start_run(app: &Shared, token: &CancellationToken) -> Result<(), String
             cloud.set(app, "starting", "準備 SSH 金鑰…");
             cloud.ensure_key().await?;
             let p = cloud.ssh_pod();
-            cloud.save_pod(Some(&p));
+            cloud.save_pod(&p)?;
             cloud.st().pod = Some(p.clone());
             p
         }
@@ -1499,8 +1510,9 @@ async fn start_run(app: &Shared, token: &CancellationToken) -> Result<(), String
                 packs: cloud.packs().tag(),
                 ..Default::default()
             };
-            cloud.save_pod(Some(&p));
+            // 先放進記憶體再寫檔：寫檔失敗時開機失敗的清理才看得到這台、把它刪掉（錯誤訊息帶機器編號）
             cloud.st().pod = Some(p.clone());
+            cloud.save_pod(&p)?;
             p
         }
     };
@@ -1526,8 +1538,8 @@ async fn start_run(app: &Shared, token: &CancellationToken) -> Result<(), String
         if !ip.is_empty() && port > 0 {
             pod.ip = ip;
             pod.port = port;
-            cloud.save_pod(Some(&pod));
             cloud.st().pod = Some(pod.clone());
+            cloud.save_pod(&pod)?;
             break;
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1557,8 +1569,8 @@ async fn start_run(app: &Shared, token: &CancellationToken) -> Result<(), String
     if pod.kind == "ssh" && !pod.dir.starts_with('/') {
         cloud.set(app, "starting", "檢查主機…");
         cloud.ssh_probe(&mut pod).await?;
-        cloud.save_pod(Some(&pod));
         cloud.st().pod = Some(pod.clone());
+        cloud.save_pod(&pod)?;
     }
     let d = pod.dir.clone();
     // 安裝（已經裝過就跳過：接回來的機器、裝過的主機）
@@ -1684,7 +1696,7 @@ async fn terminate(app: &Shared) -> Result<(), String> {
             match cloud.api(reqwest::Method::DELETE, &format!("/pods/{}", p.id), None).await {
                 Ok(_) => {}
                 // 已經不在了（自己在網站上刪掉）也算關好
-                Err(e) if e.contains(" 404") => {}
+                Err(e) if runpod_gone(&e) => {}
                 Err(e) => {
                     cloud.set(app, "error", format!("關機失敗：{e}。請到 RunPod 網站確認機器 {} 已刪除", p.id));
                     return Err(e);
@@ -1694,7 +1706,7 @@ async fn terminate(app: &Shared) -> Result<(), String> {
             done = "已關機刪除，不再計費".into();
         }
     }
-    cloud.save_pod(None);
+    cloud.forget_pod();
     {
         let mut s = cloud.st();
         s.pod = None;
@@ -1932,7 +1944,7 @@ pub async fn start(State(app): State<Shared>, Body(b): Body) -> ApiResult {
                 Some(_) => {
                     let c = &a.agent.cloud;
                     c.close_tunnel();
-                    c.save_pod(None);
+                    c.forget_pod();
                     c.st().pod = None;
                     "（主機還開著，計費照那家雲端的規定）"
                 }

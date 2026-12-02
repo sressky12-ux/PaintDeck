@@ -66,7 +66,14 @@ pub fn hist_sim(a: &[f32], b: &[f32]) -> f32 {
 const LOOK_WORDS: &[&str] = &[
     "hair", "bangs", "braid", "twintails", "ponytail", "bun", "ahoge", "eyes", "skin", "glasses", "eyewear", "horn", "ears", "beard", "mustache",
     "bald", "scar", "tattoo", "freckles", "mole", "hat", "hood", "ribbon", "hairband", "bow", "halo", "fang", "earrings", "choker", "headband",
+    "hairclip",
 ];
+
+/// tag 以空白、底線、減號切成詞，有一個詞「整詞」是長相關鍵字（容許複數 s／es）才算。
+/// 子字串比對會把 tears（ears）、chair（hair）、elbow gloves／rainbow（bow）、crosshatching（hat）都算成長相
+fn has_look_word(tag: &str) -> bool {
+    tag.split([' ', '_', '-']).any(|w| LOOK_WORDS.iter().any(|l| w == *l || w.strip_suffix('s') == Some(*l) || w.strip_suffix("es") == Some(*l)))
+}
 const NOT_LOOK: &[&str] = &["closed eyes", "one eye closed", "half-closed eyes", "wide-eyed", "eyes visible through hair", "looking at viewer", "hand in own hair", "hair over one eye"];
 
 /// 反推結果 → 長相 tag（機率 ≥ min）
@@ -77,7 +84,7 @@ pub fn look_tags(tagged: &Value, min: f64) -> Vec<String> {
         .flatten()
         .filter(|t| t[1].as_f64().unwrap_or(0.0) >= min)
         .map(|t| t[0].as_str().unwrap_or("").to_lowercase())
-        .filter(|t| !NOT_LOOK.contains(&t.as_str()) && LOOK_WORDS.iter().any(|w| t.contains(w)))
+        .filter(|t| !NOT_LOOK.contains(&t.as_str()) && has_look_word(t))
         .collect();
     out.sort();
     out.dedup();
@@ -202,6 +209,19 @@ mod tests {
         let b: Vec<String> = vec!["black hair".into(), "glasses".into(), "scar".into()];
         assert!((tag_sim(&a, &b) - 2.0 / 3.0).abs() < 1e-5);
         assert_eq!(tag_sim(&[], &[]), 0.5);
+    }
+
+    #[test]
+    fn look_words_match_whole_words_only() {
+        for not in ["tears", "streaming tears", "chair", "elbow gloves", "rainbow", "crosshatching", "bowtie", "smile"] {
+            assert!(!has_look_word(not), "{not}");
+        }
+        for yes in ["long hair", "blue eyes", "hair bow", "horns", "twin braids", "animal ears", "witch hat", "hair_ribbon", "x-hairclip"] {
+            assert!(has_look_word(yes), "{yes}");
+        }
+        let t = json!({"general": [["tears", 0.9], ["chair", 0.9], ["elbow gloves", 0.9], ["rainbow", 0.9], ["crosshatching", 0.9],
+                                   ["long hair", 0.9], ["blue eyes", 0.9], ["hair bow", 0.9]]});
+        assert_eq!(look_tags(&t, 0.35), vec!["blue eyes", "hair bow", "long hair"]);
     }
 
     #[test]

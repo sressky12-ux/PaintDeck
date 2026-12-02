@@ -139,6 +139,23 @@
 
     <section class="group" id="refBox" hidden>
       <div class="lbl" data-silk="REFS">輸入／參考圖 <span id="refCount"></span><button class="act" id="refPick" type="button">＋選檔案</button><button class="act" id="refFromGallery" type="button">從圖庫選</button></div>
+      <div id="snapUse" class="chips" hidden>
+        <button id="snapRedraw" class="chip" type="button">重繪原圖</button>
+        <button id="snapEnable" class="chip" type="button">角色參考（SnapRef）</button>
+      </div>
+      <div id="snapPanel" hidden>
+        <div class="chips" aria-label="參考模式">
+          <button class="chip" data-snap="cs" type="button">角色＋畫風</button>
+          <button class="chip" data-snap="char" type="button">只要角色</button>
+          <button class="chip" data-snap="style" type="button">只要畫風</button>
+        </div>
+        <p class="muted sm" id="snapStatus" role="status"></p>
+        <div id="snapCards"></div>
+        <button class="akey sm" type="button" id="snapChar">從資產庫加角色</button>
+        <select id="snapCharacters" aria-label="選擇角色" hidden></select>
+        <label>Fidelity <input id="snapFidelity" type="range" min="0" max="1" step="0.05" value="1"><output id="snapFidelityOut">1</output></label>
+        <p class="muted sm">1 照參考圖的細節；越低越照提示詞自由發揮。提示詞只寫場景和動作，角色長相交給參考圖。</p>
+      </div>
       <div class="notice" id="refFamilyWarn" hidden>目前模型只支援 1 張主圖；多張參考組合支援 Qwen 2.1 和 MiniMax H3 Image。<button class="akey sm go" id="refSwitchModel" type="button">換成 Qwen 2.1</button> <button class="akey sm go" id="refSwitchMm" type="button">換成 MiniMax H3 Image</button></div>
       <div id="refMultiExtra">
         <div class="muted sm">1 張圖走單圖改圖；放 2 張以上自動切換成多圖參考（輸出尺寸照第 1 張，選「底圖」會排到第 1 張）。點圖上的 <code id="refTagHint">&lt;image1&gt;</code> 可插進提示詞；拖曳卡片可換順序。也可以直接 Ctrl+V 貼上。</div>
@@ -571,9 +588,10 @@
     <span class="row pg-mini" id="galPageMini" hidden><button class="icon" id="galPrev" type="button" title="上一頁（←）" aria-label="上一頁">‹</button><span class="vfd" id="galPageInfo"></span><button class="icon" id="galNext" type="button" title="下一頁（→）" aria-label="下一頁">›</button></span>
     <select id="galPer" class="sm" aria-label="每頁幾張" title="每頁顯示幾張"><option value="10">每頁 10 張</option><option value="30">每頁 30 張</option><option value="50" selected>每頁 50 張</option><option value="100">每頁 100 張</option></select>
     <button class="akey sm" id="galSelMode" type="button" title="多選（也可以 Ctrl＋點圖、Shift＋點圖選一段）">多選</button>
+    <button class="akey sm" id="galImport" type="button" aria-haspopup="dialog">匯入</button>
   </div>
   <div class="toolbar sub-toolbar" id="galFilters" hidden>
-    <select id="galMode" aria-label="模式"><option value="">所有模式</option><option value="txt2img">文生圖</option><option value="img2img">圖生圖</option><option value="inpaint">局部重繪</option><option value="multiref">多圖參考</option><option value="upscale">放大</option><option value="strip">一鍵脫衣</option><option value="sheet">四視圖編輯</option><option value="outpaint">擴圖</option><option value="detail">修細節</option><option value="diff">差分</option><option value="rembg">去背</option><option value="xy">對照表</option><option value="video">影片</option><option value="comic">漫畫台</option><option value="imported">其他（ComfyUI）</option></select>
+    <select id="galMode" aria-label="模式"><option value="">所有模式</option><option value="txt2img">文生圖</option><option value="img2img">圖生圖</option><option value="inpaint">局部重繪</option><option value="multiref">多圖參考</option><option value="upscale">放大</option><option value="strip">一鍵脫衣</option><option value="sheet">四視圖編輯</option><option value="outpaint">擴圖</option><option value="detail">修細節</option><option value="diff">差分</option><option value="rembg">去背</option><option value="xy">對照表</option><option value="video">影片</option><option value="comic">漫畫台</option><option value="import">匯入</option><option value="imported">其他（ComfyUI）</option></select>
     <select id="galFamily" aria-label="模型家族"><option value="">所有家族</option><option value="anima">Anima（動漫）</option><option value="qwen21">Qwen 2.1（編輯）</option><option value="moss">MOSS-Image（文生圖繪圖）</option><option value="krea2">Krea 2（寫實／插畫）</option><option value="mmimage">MiniMax H3 Image（文生圖、改圖）</option><option value="sdxl">SDXL</option><option value="custom">匯入的工作流</option></select>
     <select id="galModel" aria-label="模型"><option value="">所有模型</option></select>
     <select id="galLora" aria-label="LoRA"><option value="">所有 LoRA</option></select>
@@ -2301,6 +2319,25 @@
   </div>
 </div>
 
+<dialog class="dialog gal-import-dialog" id="galImportDialog" aria-labelledby="galImportTitle">
+  <h2 id="galImportTitle">匯入圖庫</h2>
+  <div class="row gap wrap">
+    <button class="akey sm" id="galImportPickFiles" type="button">選檔案…</button>
+    <button class="akey sm" id="galImportPickDir" type="button">選資料夾…</button>
+    <label><input id="galImportRecursive" type="checkbox"> 包含子資料夾</label>
+    <input id="galImportFiles" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
+    <input id="galImportDir" type="file" webkitdirectory multiple hidden>
+  </div>
+  <p id="galImportStatus" role="status">選擇 PNG、JPEG 或 WebP 圖片，也可以把檔案拖進圖庫。</p>
+  <div id="galImportList" class="gal-import-list"></div>
+  <div id="galImportIssues"></div>
+  <div class="row gap">
+    <span class="grow"></span>
+    <button class="akey sm" id="galImportClose" type="button">關閉</button>
+    <button class="akey primary" id="galImportSubmit" type="button" disabled>匯入所選</button>
+  </div>
+</dialog>
+
 <div class="modal" id="galPicker" hidden>
   <div class="dialog wide">
     <div class="row between"><b id="gpTitle">從圖庫選一張</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
@@ -2435,7 +2472,7 @@
     <div class="muted sm" id="expHolder" hidden></div>
     <details class="fold" id="expSteps"><summary>怎麼用（三步）</summary>
       <ol class="vid-rules">
-        <li>按「存成檔…」選個地方存起來（存的是 ComfyUI 的工作流 JSON）。</li>
+        <li>按「存成檔…」選個地方存起來：存的是 ComfyUI 的工作流（可以直接存進 ComfyUI 的 workflows 資料夾，或拖進畫布）；若 ComfyUI 沒開會改存 API 格式，屆時請用拖的拖進畫布，不要放進 workflows 資料夾。</li>
         <li>把檔案拖進 ComfyUI 的視窗打開，照你的意思改。節點標題或文字裡的 <code>{{prompt}}</code>、<code>{{image}}</code>、<code>{{mask}}</code>、<code>{{model}}</code>、<code>{{mode:…}}</code> 這些記號不要刪：生圖站靠它們知道提示詞、圖、模型要放哪裡，還有這是哪個功能。改好用 ComfyUI 選單的「匯出」（Export）或「匯出（API）」存成檔。</li>
         <li>回到生圖站「設定 → 模型與工作流」，按「匯入工作流…」選改好的檔（模式會自己認出來），匯入完按「取代」。之後用這個模型家族做這個功能，就會跑你改的版本；想換回來，在「取代內建功能」選回「內建」。</li>
       </ol>

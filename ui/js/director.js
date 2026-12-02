@@ -526,11 +526,16 @@ export function init() {
   // 導演分鏡：資產的外觀文字接在劇情後面
   drawer.mount(F("dirAssets"), { family: () => "h3", insert: drawer.appendTo(F("dirStory")) });
   F("dirSegN").append(...Array.from({ length: 29 }, (_, k) => el("option", { value: k + 2 }, `${k + 2} 段`)));
-  F("dirProj").onchange = async () => { await save(); openProject(F("dirProj").value); };
+  F("dirProj").onchange = async () => {
+    const to = F("dirProj").value;
+    // 存檔失敗就留在原專案（草稿還在畫面上）；沒有專案或正在拍時 save() 本來就不存，不算失敗
+    if (P && !running && !(await save())) { F("dirProj").value = P.id; return; }
+    openProject(to);
+  };
   F("dirNew").onclick = async () => {
     const title = prompt("新專案的名字", "");
     if (title === null) return;
-    await save();
+    if (P && !running && !(await save())) return;
     const p = await api("/api/director/project/new", { json: { title, copy_from: P?.id } });
     await loadProjects(p.id);
   };
@@ -538,7 +543,7 @@ export function init() {
     const t = prompt("專案名字", P?.title || "");
     if (!t) return;
     P.title = t.trim();
-    await save();
+    if (!running && !(await save())) return;
     await loadProjects(P.id);
   };
   F("dirDel").onclick = async () => {

@@ -6,6 +6,7 @@ use crate::hub::Hub;
 use crate::py::dumps;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
@@ -50,6 +51,39 @@ pub struct NodeInfo {
     pub remote: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
+/// 外來的相對路徑（工作流裡的檔名、遠端回報的 subfolder／filename、場景裡記的參考圖）接到 root 底下；
+/// 正規化後仍在 root 內才給。擋：空的、絕對路徑（/x、C:\x）、UNC（\\server\x）、..、.、冒號（磁碟代號、NTFS 資料流）、
+/// 控制字元，以及已經存在、但連結（junction／symlink）指到 root 外面的那一段。/ 和 \ 都當分隔
+pub fn join_inside(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    if rel.is_empty() || rel.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut out = root.to_path_buf();
+    for part in rel.split(['/', '\\']) {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') || part.chars().any(char::is_control) {
+            return None;
+        }
+        out.push(part);
+    }
+    // 連結檢查：從目標往上找第一個已經存在的路徑，實際位置要在 root 的實際位置底下
+    if let Ok(base) = std::fs::canonicalize(root) {
+        let mut probe = out.as_path();
+        while std::fs::symlink_metadata(probe).is_err() {
+            match probe.parent() {
+                Some(p) if p.starts_with(root) && p != root => probe = p,
+                _ => break,
+            }
+        }
+        if std::fs::symlink_metadata(probe).is_ok() {
+            match std::fs::canonicalize(probe) {
+                Ok(real) if real.starts_with(&base) => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(out)
+}
+
 /// 這件工作是哪個節點的（送出時 params 記 _node；沒有＝主節點）
 pub fn owner_of(params: &Value) -> &str {
     params.get("_node").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(crate::nodes::MAIN)
@@ -60,8 +94,14 @@ pub fn missing_in(nodes: &Value, info: &Value) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for n in nodes.as_object().into_iter().flat_map(|o| o.values()) {
         let class = n["class_type"].as_str().unwrap_or("");
+        if class == "SnapRefSimple" && info.get(class).is_none() {
+            out.push("SnapRef 節點".into());
+            continue;
+        }
         let spec = &info[class]["input"];
         for (k, v) in n["inputs"].as_object().into_iter().flatten() {
+            // 遠端會在送出前上傳參考圖，object_info 裡可能還沒有它。
+            if class == "SnapRefSimple" && (k == "reference" || k.starts_with("reference_")) { continue; }
             let Some(val) = v.as_str() else { continue };
             let opts = ["required", "optional"].iter().find_map(|g| spec[*g][k][0].as_array());
             if let Some(opts) = opts.filter(|o| o.first().is_some_and(Value::is_string)) {
@@ -91,6 +131,8 @@ pub struct Comfy {
     local_input: OnceLock<std::path::PathBuf>,
     /// 已經發現這台 ComfyUI 看不到 local_input：之後每次送出前先上傳輸入圖
     upload_local: std::sync::atomic::AtomicBool,
+    /// 遠端節點：運算完成、但有成品沒抓回本機的工作（prompt_id → 原因）。execution_success 看到它就不標完成
+    fetch_failed: Mutex<HashMap<String, String>>,
 }
 
 impl Comfy {
@@ -135,6 +177,7 @@ impl Comfy {
             diagnostics: OnceLock::new(),
             local_input: OnceLock::new(),
             upload_local: std::sync::atomic::AtomicBool::new(false),
+            fetch_failed: Mutex::new(HashMap::new()),
         })
     }
 
@@ -185,7 +228,9 @@ impl Comfy {
                 continue;
             }
             let (Some(f), sub) = (im["filename"].as_str(), im.get("subfolder").and_then(Value::as_str).unwrap_or("")) else { continue };
-            let dest = out_dir.join(sub).join(f);
+            // 名字是遠端回的：子資料夾、檔名都要正規化後還在這個節點的 output 裡（含連結），不然不寫
+            let rel = if sub.is_empty() { f.to_string() } else { format!("{sub}/{f}") };
+            let dest = join_inside(out_dir, &rel).filter(|_| !f.contains(['/', '\\'])).ok_or_else(|| ComfyError(format!("遠端回的成品名稱不安全，沒有存：{rel}")))?;
             if dest.exists() {
                 continue;
             }
@@ -212,7 +257,9 @@ impl Comfy {
     /// 節點圖用到的輸入圖從 in_dir 讀出來，用 /upload/image 傳給這台 ComfyUI（同名覆蓋）
     async fn upload_from(&self, in_dir: &std::path::Path, nodes: &Value) -> Result<(), ComfyError> {
         for f in crate::nodes::input_files(nodes) {
-            let bytes = std::fs::read(in_dir.join(&f)).map_err(|e| ComfyError(format!("讀不到輸入圖 {f}：{e}")))?;
+            // 只傳 input 裡的檔：工作流寫的檔名不能讓它讀到 input 外面（絕對路徑、..、連結）
+            let local = join_inside(in_dir, &f).ok_or_else(|| ComfyError(format!("輸入圖的檔名不安全，沒有傳：{f}")))?;
+            let bytes = std::fs::read(&local).map_err(|e| ComfyError(format!("讀不到輸入圖 {f}：{e}")))?;
             let (sub, name) = match f.rsplit_once('/') {
                 Some((s, n)) => (s.to_string(), n.to_string()),
                 None => (String::new(), f.clone()),
@@ -340,6 +387,7 @@ impl Comfy {
         // 預設的文字編碼器／VAE 檔名換成這台 ComfyUI 手上有的同家版本（別人的電腦檔名常常不一樣）
         let mut nodes = nodes.clone();
         fix_loaders(self, &mut nodes).await?;
+        drop_missing_optional(self, &mut nodes).await;
         crate::diagnostics::snapshot("workflow_api", &nodes);
         // 工作節點：存檔前綴加標記（兩台同秒存檔才不會撞名）、遠端先把輸入圖傳過去
         if let Some(n) = &self.node {
@@ -358,7 +406,7 @@ impl Comfy {
         if !ok && self.node.is_none() && !self.upload_local.load(std::sync::atomic::Ordering::Relaxed) && invalid_input_image(&r) {
             if let Some(dir) = self.local_input.get() {
                 let files = crate::nodes::input_files(&nodes);
-                if !files.is_empty() && files.iter().all(|f| dir.join(f).is_file()) {
+                if !files.is_empty() && files.iter().all(|f| join_inside(dir, f).is_some_and(|p| p.is_file())) {
                     eprintln!("ComfyUI 看不到繪匣 input 資料夾（{}）的圖，改用上傳", dir.display());
                     self.upload_from(dir, &nodes).await?;
                     self.upload_local.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -528,12 +576,23 @@ impl Comfy {
             "executed" => {
                 let out = d.get("output").cloned().unwrap_or_else(|| json!({}));
                 if let Err(e) = self.fetch_outputs(&out).await {
-                    self.finish(pid.as_deref(), "error", Some(format!("從節點「{}」抓圖失敗：{}", self.node_id(), e.0)));
+                    // 運算做完了，但成品沒收齊：記下來，後面的 execution_success 不能把它標成完成
+                    let msg = self.fetch_error(pid.as_deref(), &e.0);
+                    if let Some(p) = &pid {
+                        self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).insert(p.clone(), msg.clone());
+                    }
+                    self.finish(pid.as_deref(), "error", Some(msg));
                     return;
                 }
                 self.store(pid.as_deref(), &out);
             }
-            "execution_success" => self.finish(pid.as_deref(), "done", None),
+            "execution_success" => {
+                let failed = pid.as_deref().and_then(|p| self.fetch_failed.lock().unwrap_or_else(|e| e.into_inner()).remove(p));
+                match failed {
+                    Some(msg) => self.finish(pid.as_deref(), "error", Some(msg)),
+                    None => self.finish(pid.as_deref(), "done", None),
+                }
+            }
             "execution_interrupted" => self.finish(pid.as_deref(), "cancelled", None),
             "execution_error" => {
                 let s = |k: &str| py_str(d.get(k));
@@ -571,7 +630,8 @@ impl Comfy {
             if sub.replace('\\', "/").starts_with("AnimaWeb/_poster") {
                 continue;
             }
-            match self.db.add_image(
+            // 逐檔去重：同一個工作已經收過的檔（斷線前收到一部分）不再推一次
+            match self.db.add_image_with_status(
                 fname,
                 sub,
                 "output",
@@ -579,10 +639,11 @@ impl Comfy {
                 &job["params"],
                 Some(pid),
             ) {
+                Ok((_, false)) => {}
                 // 整本上色的原始輸出：只記一筆給背景工作找（跑完就搬走、從圖庫隱藏），不推到網頁的圖庫
                 // 漫畫台修角色的每一格也一樣（2026-11-16）
                 Ok(_) if job["params"].get("colorbook").is_some() || job["params"]["comic"]["kind"] == "fix_part" => {}
-                Ok(iid) => {
+                Ok((iid, true)) => {
                     let image = self
                         .db
                         .image(iid)
@@ -626,11 +687,8 @@ impl Comfy {
             let Ok(h) = self.get(&format!("/history/{pid}")).await else {
                 continue;
             };
-            if let Some(entry) = h.get(&pid) {
-                for out in entry["outputs"].as_object().into_iter().flat_map(|o| o.values()) {
-                    let _ = self.fetch_outputs(out).await;
-                }
-                self.store_history(&pid, &h);
+            if h.get(&pid).is_some() {
+                self.collect_history(&pid, &h).await;
             } else if let Ok(q) = self.get("/queue").await {
                 let live: Vec<&str> = ["queue_running", "queue_pending"]
                     .iter()
@@ -646,15 +704,27 @@ impl Comfy {
         }
     }
 
-    /// 把 /history 裡這個任務的結果收進圖庫、更新狀態（已經收過圖的不重複收）
-    fn store_history(&self, pid: &str, h: &Value) {
-        let Some(entry) = h.get(pid) else { return };
-        let has = self.db.q1("SELECT id FROM images WHERE job=? LIMIT 1", [pid]).ok().flatten().is_some();
-        if !has {
-            for out in entry["outputs"].as_object().into_iter().flat_map(|o| o.values()) {
-                self.store(Some(pid), out);
+    /// 抓圖失敗的訊息：帶節點與遠端工作編號（之後重新連線或到那台 ComfyUI 還找得到）
+    fn fetch_error(&self, pid: Option<&str>, e: &str) -> String {
+        format!("運算完成，但從節點「{}」抓成品回來失敗：{e}（遠端工作編號 {}）", self.node_id(), pid.unwrap_or("?"))
+    }
+
+    /// 斷線接回／補收：/history 的每個輸出逐一抓回本機、逐檔收進圖庫（已經收過的檔不重複）；
+    /// 有任何一個輸出抓不回來就不標完成
+    async fn collect_history(&self, pid: &str, h: &Value) {
+        let mut failed = None;
+        for out in h[pid]["outputs"].as_object().into_iter().flat_map(|o| o.values()) {
+            match self.fetch_outputs(out).await {
+                Ok(()) => self.store(Some(pid), out),
+                Err(e) => failed = failed.or(Some(e.0)),
             }
         }
+        self.store_history(pid, h, failed.map(|e| self.fetch_error(Some(pid), &e)));
+    }
+
+    /// 把 /history 裡這個任務的狀態寫回（成品已經由 collect_history 逐檔收好）。fetch_err＝有成品沒抓回本機
+    fn store_history(&self, pid: &str, h: &Value, fetch_err: Option<String>) {
+        let Some(entry) = h.get(pid) else { return };
         if let Some(store) = self.diagnostics.get() {
             store.job_event(pid, "history_snapshot", &json!({"status":entry["status"],"outputs":entry["outputs"]}));
             if entry["status"]["status_str"] == "success" {
@@ -664,17 +734,20 @@ impl Comfy {
             }
         }
         let ok = entry["status"]["status_str"].as_str() == Some("success");
-        let _ = self.db.set_job(pid, if ok { "done" } else { "error" }, if ok { None } else { Some("執行失敗") });
+        let _ = match (ok, fetch_err) {
+            (true, None) => self.db.set_job(pid, "done", None),
+            (true, Some(e)) => self.db.set_job(pid, "error", Some(&e)),
+            (false, _) => self.db.set_job(pid, "error", Some("執行失敗")),
+        };
     }
 
     /// 送出後才登記的任務如果跑得太快（例如接片不重新編碼，不到一秒），
     /// websocket 的結果會比登記早到而被略過；登記完呼叫這個，從 /history 補收
     pub async fn sync_job(&self, pid: &str) {
         if let Ok(h) = self.get(&format!("/history/{pid}")).await {
-            for out in h[pid]["outputs"].as_object().into_iter().flat_map(|o| o.values()) {
-                let _ = self.fetch_outputs(out).await;
+            if h.get(pid).is_some() {
+                self.collect_history(pid, &h).await;
             }
-            self.store_history(pid, &h);
         }
     }
 }
@@ -707,7 +780,7 @@ fn py_str(v: Option<&Value>) -> String {
 pub fn invalid_input_image(r: &Value) -> bool {
     r.get("node_errors").and_then(Value::as_object).is_some_and(|ne| {
         ne.values().any(|n| {
-            matches!(n["class_type"].as_str(), Some("LoadImage" | "LoadImageMask"))
+            matches!(n["class_type"].as_str(), Some("LoadImage" | "LoadImageMask" | "SnapRefSimple"))
                 && n["errors"].as_array().into_iter().flatten().any(|e| {
                     let t = format!("{} {}", py_str(e.get("message")), py_str(e.get("details"))).to_lowercase();
                     t.contains("invalid image file")
@@ -980,8 +1053,82 @@ async fn fix_loaders(comfy: &Comfy, nodes: &mut Value) -> Result<(), ComfyError>
     Ok(())
 }
 
+/// 只是加速、拿掉也照樣能跑的節點（MODEL 進、MODEL 出）：舊版 ComfyUI 沒有就拆掉，不讓整張圖報錯
+const OPTIONAL_MODEL_NODES: &[&str] = &["LazyCache"];
+
+async fn drop_missing_optional(comfy: &Comfy, nodes: &mut Value) {
+    for cls in OPTIONAL_MODEL_NODES {
+        let used = nodes.as_object().is_some_and(|m| m.values().any(|n| n["class_type"] == *cls));
+        // 讀不到（沒這個節點、連線問題）一律拆掉：拆了只是少加速
+        if used && comfy.object_info(cls).await.is_err() {
+            strip_model_passthrough(nodes, cls);
+        }
+    }
+}
+
+/// 拆掉某類節點，原本接它輸出的線改接它的 model 輸入
+fn strip_model_passthrough(nodes: &mut Value, cls: &str) {
+    let Some(map) = nodes.as_object_mut() else { return };
+    let ids: Vec<String> = map.iter().filter(|(_, n)| n["class_type"] == cls).map(|(id, _)| id.clone()).collect();
+    for id in ids {
+        let Some(node) = map.remove(&id) else { continue };
+        let upstream = node["inputs"]["model"].clone();
+        for v in map.values_mut().filter_map(|n| n["inputs"].as_object_mut()).flat_map(|i| i.values_mut()) {
+            if v.as_array().is_some_and(|a| a.len() == 2 && a[0].as_str() == Some(id.as_str())) {
+                *v = upstream.clone();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn join_inside_blocks_escapes() {
+        use super::join_inside;
+        let root = std::env::temp_dir().join(format!("anima_join_inside_{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        // 正常檔名、子資料夾（/ 和 \ 都可以）
+        assert_eq!(join_inside(&root, "a.png"), Some(root.join("a.png")));
+        assert_eq!(join_inside(&root, "sub/a.png"), Some(root.join("sub").join("a.png")));
+        assert_eq!(join_inside(&root, r"sub\a.png"), Some(root.join("sub").join("a.png")));
+        // 絕對路徑、..、磁碟代號、UNC、NTFS 資料流、空的
+        for bad in ["/etc/passwd", r"\Windows\x", "../x.png", r"..\x.png", "sub/../../x.png", r"C:\Windows\x.png", "C:x.png",
+                    r"\\server\share\x.png", "//server/share/x.png", "a.png:stream", ".", "", "sub//a.png", "a\u{0}.png"] {
+            assert_eq!(join_inside(&root, bad), None, "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn join_inside_blocks_links_out() {
+        use super::join_inside;
+        let base = std::env::temp_dir().join(format!("anima_join_link_{}", std::process::id()));
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("out")).unwrap();
+        assert_eq!(join_inside(&root, "out/x.png"), None);
+        assert!(join_inside(&root, "in/x.png").is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strip_optional_rewires_model() {
+        use serde_json::json;
+        let mut n = json!({
+            "1": {"class_type": "UNETLoader", "inputs": {}},
+            "2": {"class_type": "LazyCache", "inputs": {"model": ["1", 0]}},
+            "3": {"class_type": "LazyCache", "inputs": {"model": ["2", 0]}},
+            "4": {"class_type": "KSampler", "inputs": {"model": ["3", 0], "seed": 1}}
+        });
+        super::strip_model_passthrough(&mut n, "LazyCache");
+        assert_eq!(n.as_object().unwrap().len(), 2);
+        assert_eq!(n["4"]["inputs"]["model"], json!(["1", 0]));
+        assert_eq!(n["4"]["inputs"]["seed"], 1);
+    }
+
     #[test]
     fn mmimage_friendly_errors() {
         for (msg, want) in [

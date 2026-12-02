@@ -386,6 +386,8 @@ async function applyEdits({ render = true } = {}) {
     return false;
   }
   S.busy = true;
+  $("#mdSong").disabled = true; // 套用、渲染期間不能換曲：回應只作用在送出時的那一首，不碰新曲的修改
+  const path = S.path;          // 套用開始就固定曲目；之後每一步都核對還是這一首
   let ok = true;
   try {
     const sent = S.edits.count;
@@ -394,16 +396,17 @@ async function applyEdits({ render = true } = {}) {
       S.edits.seal(); // 寫回期間又改的另外記，不併進送出去的那幾筆
       let r;
       try {
-        r = await api.post("/api/mixdesk/apply", { path: S.path, edits: S.edits.toApply(S.base.hash) });
+        r = await api.post("/api/mixdesk/apply", { path, edits: S.edits.toApply(S.base.hash) });
       } catch (e) {
-        S.edits.unseal();
+        if (S.path === path) S.edits.unseal();
         throw e;
       }
+      if (S.path !== path) return true; // 已經換到別首（正常情況選單被鎖，不會發生）：舊曲結果不碰現在的狀態
       S.edits.done(sent);
-      await loadSong(S.path, { keepEdits: true, audio: !render });
+      await loadSong(path, { keepEdits: true, audio: !render });
       say(`已寫回譜檔${r.backup ? "（舊版備份在 mixdesk 的 .tmp\\song_backups）" : ""}`);
     }
-    if (render) await runRender();
+    if (render && S.path === path) await runRender(path);
   } catch (e) {
     ok = false;
     progress(null);
@@ -411,6 +414,7 @@ async function applyEdits({ render = true } = {}) {
     else showErr(`套用失敗（修改都還在，可以改好再按一次）：\n${e.message}`);
   } finally {
     S.busy = false;
+    $("#mdSong").disabled = false;
     progress(null);
     $("#mdApply").textContent = "套用＋重新渲染";
   }
@@ -418,9 +422,9 @@ async function applyEdits({ render = true } = {}) {
   return ok;
 }
 
-async function runRender() {
+async function runRender(path = S.path) {
   const t0 = performance.now();
-  const { job } = await api.post("/api/mixdesk/render", { path: S.path });
+  const { job } = await api.post("/api/mixdesk/render", { path });
   S.job = job;
   const total = Math.max(1, S.song.tracks.length);
   let j;
@@ -438,7 +442,7 @@ async function runRender() {
   progress(null);
   if (j.state === "done") {
     const warns = j.events.filter((e) => e.event === "warning").map((e) => e.text);
-    await loadSong(S.path, { keepEdits: true });
+    if (S.path === path) await loadSong(path, { keepEdits: true });
     say(`渲染完成（${((performance.now() - t0) / 1000).toFixed(1)} 秒）${warns.length ? "　⚠ " + warns.join("；") : ""}`, 12000);
   } else if (j.state === "stopped") say("渲染取消了");
   else throw new Error(j.error || "渲染失敗");
@@ -482,6 +486,7 @@ async function newSong() {
     { key: "time", label: "拍號", type: "select", value: "4/4", options: [["4/4", "4/4"], ["3/4", "3/4"], ["6/8", "6/8"], ["2/4", "2/4"]] },
   ], { note: "會在 mixdesk 的 songs 資料夾建一份空白譜檔。" });
   if (!r || !r.values.title.trim()) return;
+  if (S.busy) return say("正在套用／渲染，做完再建新曲子");
   if (S.edits.count && !(await confirmBox("換曲子？", `有 ${S.edits.count} 處修改還沒套用，換曲子會丟掉。`, "丟掉並換曲子"))) return;
   try {
     const { path } = await api.post("/api/mixdesk/new", { title: r.values.title.trim(), tempo: r.values.tempo, time: r.values.time });
@@ -567,8 +572,8 @@ function wire() {
   $("#mdStudio").onclick = toStudio;
   $("#mdSong").onchange = async (e) => {
     const p = e.target.value;
-    if (S.edits.count && !(await confirmBox("換曲子？", `有 ${S.edits.count} 處修改還沒套用，換曲子會丟掉。`, "丟掉並換曲子"))) {
-      e.target.value = S.path;
+    if (S.busy || (S.edits.count && !(await confirmBox("換曲子？", `有 ${S.edits.count} 處修改還沒套用，換曲子會丟掉。`, "丟掉並換曲子"))) || S.busy) {
+      e.target.value = S.path; // 套用中不換曲（確認框開著時才開始套用也一樣）
       return;
     }
     S.edits.clear();

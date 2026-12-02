@@ -192,6 +192,10 @@ async function withDefaults(params) {
     set("negative", /anime/i.test(p.model) ? QWEN_ANIME_NEG : QWEN_NEG);
     if (mode === "txt2img") { set("width", 1024); set("height", 1536); }
   } else if (fam === "anima") {
+    if (mode === "multiref") {
+      set("steps", turbo ? 10 : 20); set("cfg", turbo ? 1 : 4.5);
+      set("width", 832); set("height", 1216);
+    }
     if (turbo) { set("steps", 8); set("cfg", 1); set("sampler", "euler"); set("scheduler", "simple"); }
     else { set("steps", 30); set("cfg", 4); set("sampler", "er_sde"); set("scheduler", "simple"); }
     set("negative", (st.settings && st.settings.negative) || "");
@@ -259,7 +263,15 @@ async function upload(file, kind) {
 function docs(section) {
   let md;
   try { md = fs.readFileSync(GUIDE, "utf8"); } catch { return "找不到 anima-guide.md（生圖站安裝不完整）"; }
-  md = md.split("{{ANIMA_URL}}").join(BASE);
+  md = md.split("{{ANIMA_URL}}").join(BASE) + `
+
+## 圖庫匯入
+
+- POST /api/gallery/import/scan 傳 JSON {paths: [檔案或目錄], recursive?: boolean}，回傳 {items: [{path, in_output, size, width, height, params?, source?, dup_of?}], skipped: [{path, why}]}。只掃描指定路徑。preview: true 會附上 thumbnail（JPEG data URL）。
+- POST /api/gallery/import 傳 JSON {paths: [...], recursive?, copy?: "auto" | "always", tag?}，回傳 {imported: [{id, path}], dup: [{id, path}], failed: [{path, why}]}。預設把 output 內的檔案原地登記，外部來源複製到 output/AnimaWeb/import/YYYY-MM-DD/。copy: "always" 也會複製尚未登記的 output 內圖片。tag 存在 params.tag。
+- POST /api/gallery/import/upload 傳 multipart/form-data，每張圖片一個 files 欄位，同樣回傳 imported、dup、failed。相同 multipart 也可先送 /api/gallery/import/scan，items 的 index 是檔案欄位從 0 開始的順序。
+- 支援 PNG、JPG、JPEG、WebP，單次最多 2000 張。multipart 請求上限為 256 MiB。已登記的位置或 SHA-256 相同的匯入副本會回原圖庫編號。
+`;
   const parts = md.split(/\n(?=## )/);
   if (!section) {
     const heads = parts.slice(1).map((p) => "- " + p.split("\n")[0].replace(/^## /, ""));
@@ -285,7 +297,7 @@ const TOOLS = [
   },
   {
     name: "anima_generate",
-    description: "送生成任務（生成頁那套：txt2img、img2img、inpaint、outpaint、multiref、upscale、strip、sheet、diff、detail、rembg、video）。params 照 POST /api/generate 的格式；model、steps、cfg、sampler、scheduler、width、height、negative 沒給會照模型家族補生成頁的預設（回傳會列出補了什麼）。wait=true（預設）等到畫完再回圖庫編號；look=true 順便回縮圖讓你看。詳細參數看 anima_docs section \"生成\"。",
+    description: "送生成任務（生成頁那套：txt2img、img2img、inpaint、outpaint、multiref、upscale、strip、sheet、diff、detail、rembg、video）。Anima multiref 用 SnapRef：1～8 張 refs[{image,strength?}]、snapref:{mode:cs|char|style,fidelity,adapter?}；提示詞只寫場景和動作。params 照 POST /api/generate 的格式；model、steps、cfg、sampler、scheduler、width、height、negative 沒給會照模型家族補生成頁的預設（回傳會列出補了什麼）。wait=true（預設）等到畫完再回圖庫編號；look=true 順便回縮圖讓你看。詳細參數看 anima_docs section \"生成\"。",
     inputSchema: {
       type: "object",
       properties: {

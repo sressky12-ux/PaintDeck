@@ -1,5 +1,5 @@
 // 設定：Civitai API key、成人預覽模糊、預設負面提示詞、AI 改寫、影片模型、模型與工作流（models.js）、匯出／匯入、恢復原廠（可救回）
-import { $, el, api, toast, copyText } from "./util.js";
+import { $, el, api, toast, copyText, fileB64 } from "./util.js";
 import { app } from "./state.js";
 import * as i18n from "./i18n.js";
 import { resetDock } from "./dock.js";
@@ -216,13 +216,6 @@ function showVideo() {
 }
 
 // 檔案 → base64（跟生圖工作流一樣交給後端轉：API／一般「儲存」的 JSON、ComfyUI 生成的 PNG／WebP 都收）
-const fileB64 = (file) => new Promise((ok, no) => {
-  const fr = new FileReader();
-  fr.onload = () => ok(String(fr.result).split(",")[1] || "");
-  fr.onerror = () => no(new Error("讀不到這個檔案"));
-  fr.readAsDataURL(file);
-});
-
 async function importVideo() {
   const f = $("#setVidFile").files[0];
   $("#setVidFile").value = "";
@@ -300,7 +293,7 @@ async function loadReset() {
   for (const r of resetInfo.history) {
     const names = r.parts.map((p) => (resetInfo.parts[p] || p).split("：")[0].split("（")[0]).join("、");
     h.append(el("div", { class: "reset-item" },
-      el("div", {}, el("b", {}, new Date(r.time * 1000).toLocaleString(document.documentElement.lang)), el("div", { class: "muted sm" }, `${names}・搬走 ${r.files} 項・資料夾 待刪除\\${r.name}`)),
+      el("div", {}, el("b", {}, new Date(r.time * 1000).toLocaleString(document.documentElement.lang)), el("div", { class: "muted sm" }, `${names}・搬走 ${r.files} 項・資料夾 待刪除\\${r.name}${r.complete === false ? "・中途失敗（已搬走的可以救回）" : ""}`)),
       r.restored ? el("span", { class: "badge ok" }, "已救回") : el("button", { class: "btn sm", onclick: () => undoReset(r) }, "救回")));
   }
 }

@@ -593,7 +593,10 @@ pub fn import_existing(db: &Db, output: &Path) -> usize {
             let name = e.file_name().to_string_lossy().to_string();
             let path = e.path();
             if path.is_dir() {
-                if !name.starts_with('_') {
+                // 手動匯入的副本由該批次登記，避免啟動掃描先寫入舊版紀錄。
+                if !name.starts_with('_')
+                    && !(sub.eq_ignore_ascii_case("AnimaWeb") && name.eq_ignore_ascii_case("import"))
+                {
                     subdirs.push(path);
                 }
                 continue;
@@ -612,7 +615,8 @@ pub fn import_existing(db: &Db, output: &Path) -> usize {
                 "mode": g("mode", json!("imported")), "prompt": g("prompt_resolved", g("prompt", json!(""))),
                 "negative": g("negative", json!("")), "seed": g("seed", Value::Null), "width": w, "height": h,
             });
-            let Ok(iid) = db.add_image(&name, &sub, "output", &info, &p, None) else {
+            // 掃描期間手動匯入同一個位置時，保留已登記的匯入時間。
+            let Ok((iid, true)) = db.add_image_with_status(&name, &sub, "output", &info, &p, None) else {
                 continue;
             };
             if let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) {

@@ -20,6 +20,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+#[path = "gallery_import.rs"]
+mod imports;
+pub(crate) use imports::{import_paths, import_scan, import_upload};
+
 // ---------------------------------------------------------------- 檔案位置
 fn s<'a>(r: &'a Row, k: &str) -> &'a str {
     r.get(k).and_then(Value::as_str).unwrap_or("")
@@ -392,21 +396,36 @@ pub async fn trash_empty(State(app): State<Shared>) -> ApiResult {
 /// 圖庫裡檔案已經不在硬碟上的紀錄：從圖庫隱藏（deleted=2），不動任何檔案
 pub async fn prune_missing(State(app): State<Shared>) -> ApiResult {
     let a = app.clone();
-    let n = blocking(move || -> Result<usize, super::ApiError> {
-        let mut n = 0;
+    let (n, errors, first) = blocking(move || -> Result<(usize, usize, Option<String>), super::ApiError> {
+        // 資料根（output 資料夾）本身讀不到（磁碟沒接上、權限暫時失效）：每張都會「找不到」，整批中止，不能全標成已清空
+        match std::fs::metadata(&a.paths.output) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(bad(format!("{} 不是資料夾，沒有清理", a.paths.output.display()))),
+            Err(e) => return Err(bad(format!("讀不到圖片資料夾 {}（{e}），沒有清理：確認磁碟接上、權限正常再試", a.paths.output.display()))),
+        }
+        let (mut n, mut errors, mut first) = (0, 0, None);
         for r in a.db.q(
             "SELECT id, filename, subfolder, deleted FROM images WHERE deleted IN (0, 1)",
             [],
         )? {
-            if !file_of(&a.paths, &r).exists() {
-                a.db.run("UPDATE images SET deleted=2 WHERE id=?", [id_of(&r)])?;
-                n += 1;
+            let path = file_of(&a.paths, &r);
+            // 只有「確定不存在」才標成已清空；查不到（權限、磁碟錯誤）的留著、另外回報
+            match path.try_exists() {
+                Ok(true) => {}
+                Ok(false) => {
+                    a.db.run("UPDATE images SET deleted=2 WHERE id=?", [id_of(&r)])?;
+                    n += 1;
+                }
+                Err(e) => {
+                    errors += 1;
+                    first.get_or_insert_with(|| format!("{}：{e}", path.display()));
+                }
             }
         }
-        Ok(n)
+        Ok((n, errors, first))
     })
     .await?;
-    ok(json!({"count": n}))
+    ok(json!({"count": n, "errors": errors, "error": first}))
 }
 
 /// 把「生圖站找不到檔案」的紀錄，改從正在跑的 ComfyUI 要回來（寫回預期的 output 位置，見 fetch_from_comfy）。
@@ -575,9 +594,21 @@ pub fn small_webp(src: &Path, max: u32, quality: f32) -> Result<Vec<u8>, String>
 
 fn make_thumb(src: &Path, dst: &Path) -> Result<(), String> {
     let webp = small_webp(src, 512, 82.0)?;
-    let tmp = dst.with_extension("webp.tmp");
+    // 每個請求自己的暫存名：兩個視窗同時要同一張的縮圖時不會寫同一個 .webp.tmp、互相換名失敗
+    let tmp = dst.with_extension(format!("webp.{:016x}.tmp", rand::random::<u64>()));
     std::fs::write(&tmp, &webp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dst).map_err(|e| e.to_string())
+    match std::fs::rename(&tmp, dst) {
+        Ok(()) => Ok(()),
+        // 另一個請求先做好了（Windows 上它可能正開著那個檔，換名會失敗）：用它的就好
+        Err(_) if dst.is_file() => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e.to_string())
+        }
+    }
 }
 
 /// 圖庫一張圖拿來做縮圖的檔案（影片用封面）
@@ -792,6 +823,27 @@ pub async fn tagger(State(app): State<Shared>, Body(body): Body) -> ApiResult {
 #[cfg(test)]
 mod tests {
     use super::thumb_size;
+
+    /// 同一張圖同時要縮圖：每個都成功、最後只有一張縮圖、沒有留下暫存檔
+    #[test]
+    fn concurrent_thumbs_do_not_collide() {
+        let d = std::env::temp_dir().join(format!("anima_thumb_race_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("a.png");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([200, 100, 50])).save(&src).unwrap();
+        let dst = d.join("1.webp");
+        let hs: Vec<_> = (0..8).map(|_| {
+            let (s, t) = (src.clone(), dst.clone());
+            std::thread::spawn(move || super::make_thumb(&s, &t))
+        }).collect();
+        for h in hs {
+            h.join().unwrap().unwrap();
+        }
+        assert!(dst.is_file());
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn thumb_size_like_pil() {

@@ -101,6 +101,7 @@ static DANGER: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"^/api/app/update/(install|preferences)$", "安裝新版或改自動更新設定"),
         (r"^/api/agent/cloud/start$", "雲端開機（開始計費）"),
         (r"^/api/agent/cloud/stop$", "雲端關機（＝刪機，下次要重下模型）"),
+        // 2026-12-02 盤點中 3：MCP 那邊早就有，這裡漏了（場景存檔端靠請求裡的 source 判斷，擋不住助手入口）
         (r"^/api/h3/chain/run$", "H3 長片開拍（雲端計費）"),
         (r"^/api/h3/generate$", "H3 影片（選雲端或 RunningHub 會花錢）"),
         (r"^/api/agent/cloud/(config|idle)$", "改雲端設定"),
@@ -506,6 +507,29 @@ mod tests {
         assert_eq!(lv("GET", "/api/train", json!({})), Level::Normal);
         assert_eq!(lv("POST", "/api/train/t0123456789ab/captions", json!({})), Level::Normal);
         assert_eq!(lv("POST", "/api/train/t0123456789ab/images", json!({})), Level::Normal);
+        // 預演整份覆寫：跟 MCP 一樣要先問；語義操作不用
+    }
+
+    /// 兩套危險清單對照：MCP（anima-tools.js）要確認的，內建助手至少要確認（或更嚴：直接禁止）
+    #[test]
+    fn danger_lists_match_mcp() {
+        let js = include_str!("../../resources/extras/fablecut/anima-tools.js");
+        let start = js.find("const DANGER = [").expect("找不到 anima-tools.js 的 DANGER");
+        let body = &js[start..start + js[start..].find("\n];").expect("DANGER 沒有結尾")];
+        let mut seen = 0;
+        for line in body.lines().map(str::trim).filter(|l| l.starts_with("[/")) {
+            let end = line.find("/, \"").expect("DANGER 一行的格式不對");
+            let pattern = line[2..end].replace("\\/", "/");
+            seen += 1;
+            let in_rust = DANGER.iter().any(|(re, _)| re.as_str() == pattern);
+            // 內建助手刻意更嚴的：直接禁止（恢復原廠、清空回收區、助手改自己的外接 API）
+            let stricter = ["^/api/trash/empty$", "^/api/reset(/undo)?$", "^/api/agent/llm_api(/test)?$"].contains(&pattern.as_str());
+            assert!(in_rust || stricter, "MCP 要確認、內建助手卻沒列：{pattern}");
+        }
+        assert!(seen > 20, "只讀到 {seen} 條，解析可能壞了");
+        for p in ["/api/trash/empty", "/api/reset", "/api/agent/llm_api"] {
+            assert_eq!(api_level("POST", p, &json!({})).0, Level::Forbidden, "{p}");
+        }
     }
 
     #[test]

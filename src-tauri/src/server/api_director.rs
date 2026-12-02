@@ -6,6 +6,7 @@ use super::api_assets::{assets_dir, attach_file, detach_file, first_image, repla
 use super::api_gallery::file_of;
 use super::api_lib::item_from;
 use super::api_gen::submit_jobs;
+use super::run_registry::{spawn_guarded, RunGuard, RunRegistry};
 use super::{bad, blocking, file_response, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
 use crate::db::Thumb;
 use crate::director::{self as d, tx, Store, INPUT_PREFIX};
@@ -13,9 +14,7 @@ use crate::families;
 use crate::py::{now, truthy};
 use axum::extract::{Path as UrlPath, State};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -24,22 +23,22 @@ pub struct Director {
     /// 專案檔「讀 → 改 → 寫」排隊
     pub(super) lock: tokio::sync::Mutex<()>,
     /// 正在跑背景工作的專案 → 停止用
-    runs: Mutex<HashMap<String, CancellationToken>>,
+    runs: RunRegistry,
 }
 
 impl Director {
     pub fn any_running(&self) -> bool {
-        !self.runs.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self.runs.is_empty()
     }
     pub fn new(data: &Path) -> Director {
         Director {
             store: Store::new(data),
             lock: tokio::sync::Mutex::new(()),
-            runs: Mutex::new(HashMap::new()),
+            runs: RunRegistry::new(),
         }
     }
     pub(super) fn running(&self, id: &str) -> bool {
-        self.runs.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
+        self.runs.contains(id)
     }
 }
 
@@ -338,7 +337,7 @@ pub async fn describe(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 
 // ================================================================ 專案
 pub async fn projects(State(app): State<Shared>) -> ApiResult {
-    let running: Vec<String> = app.director.runs.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    let running: Vec<String> = app.director.runs.ids();
     ok(json!({"projects": app.director.store.projects(), "running": running}))
 }
 
@@ -488,36 +487,17 @@ fn freeze_legacy(app: &Shared, p: &mut Value) -> Step {
 
 // ================================================================ 背景工作
 /// 登記一個背景工作；同一個專案已經在跑就拒絕
-fn begin(app: &Shared, id: &str) -> Result<CancellationToken, ApiError> {
-    let mut runs = app.director.runs.lock().unwrap_or_else(|e| e.into_inner());
-    if runs.contains_key(id) {
-        return Err(bad("這個專案已經在執行了"));
-    }
-    let t = CancellationToken::new();
-    runs.insert(id.to_string(), t.clone());
-    Ok(t)
-}
-
-fn end(app: &Shared, id: &str) {
-    app.director.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+fn begin(app: &Shared, id: &str) -> Result<RunGuard, ApiError> {
+    app.director.runs.begin(id).ok_or_else(|| bad("這個專案已經在執行了"))
 }
 
 type Step = Result<(), String>;
 
-fn spawn(app: &Shared, id: &str, token: CancellationToken, work: impl std::future::Future<Output = Step> + Send + 'static) {
+fn spawn(app: &Shared, id: &str, run: RunGuard, work: impl std::future::Future<Output = Step> + Send + 'static) {
     // 背景工作不管怎麼結束（含 panic：diagnostics::spawn 接住後會再往外丟）都要從執行名單除名，
-    // 不然這個專案永遠「正在執行」，存檔、採用版本、開拍全被擋住，只能重開程式（跟長片的 Unlist 同一招）
-    struct Unlist(Shared, String);
-    impl Drop for Unlist {
-        fn drop(&mut self) {
-            end(&self.0, &self.1);
-        }
-    }
-    let (app, id) = (app.clone(), id.to_string());
-    crate::diagnostics::spawn(async move {
-        let unlist = Unlist(app.clone(), id.clone());
-        let r = work.await;
-        drop(unlist);
+    // 不然這個專案永遠「正在執行」，存檔、採用版本、開拍全被擋住，只能重開程式（run_registry 的 guard）
+    let (app, id, token) = (app.clone(), id.to_string(), run.token());
+    spawn_guarded(run, work, move |r| {
         match r {
             Ok(()) => {
                 let review = app.director.store.project(&id).is_some_and(|p| p["segments"].as_array().is_some_and(|a| a.iter().any(|s| !s["pending_take"].is_null())));
@@ -534,7 +514,7 @@ fn spawn(app: &Shared, id: &str, token: CancellationToken, work: impl std::futur
 
 pub async fn stop(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
-    let t = app.director.runs.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+    let t = app.director.runs.token(&id);
     match t {
         Some(t) => {
             t.cancel();
@@ -661,10 +641,10 @@ pub async fn write(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     if !matches!(what.as_str(), "plan" | "shots" | "shot") {
         return Err(bad("what 只能是 plan／shots／shot"));
     }
-    let token = begin(&app, &id)?;
+    let run = begin(&app, &id)?;
     drop(edit_guard);
-    let (a, id2, t2) = (app.clone(), id.clone(), token.clone());
-    spawn(&app, &id, token, async move {
+    let (a, id2, t2) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move {
         let (app, id, token) = (a, id2, t2);
         if what == "plan" {
             emit(&app, &id, None, "write", "AI 分段中…（第一次要載入模型，約 30 秒）");
@@ -1175,11 +1155,12 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         Some(_) => return Err(bad("沒有這一段")),
         None => (from.min(n)..n).collect(),
     };
-    let token = begin(&app, &id)?;
-    if let Err(e) = app.director.store.save_project(&mut p) { end(&app, &id); return Err(internal(e)); }
+    let run = begin(&app, &id)?;
+    // 存不了就不開跑：run 在這裡被丟掉就除名
+    app.director.store.save_project(&mut p).map_err(internal)?;
     drop(edit_guard);
-    let (a, id2, t2) = (app.clone(), id.clone(), token.clone());
-    spawn(&app, &id, token, async move {
+    let (a, id2, t2) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move {
         let (app, id, token) = (a, id2, t2);
         for i in todo {
             if token.is_cancelled() {
@@ -1220,10 +1201,10 @@ pub async fn concat_api(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
     let edit_guard = app.director.lock.lock().await;
     load(&app, &id)?;
-    let token = begin(&app, &id)?;
+    let run = begin(&app, &id)?;
     drop(edit_guard);
-    let (a, id2, t2) = (app.clone(), id.clone(), token.clone());
-    spawn(&app, &id, token, async move { concat(&a, &id2, &t2).await });
+    let (a, id2, t2) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move { concat(&a, &id2, &t2).await });
     ok(json!({"ok": true}))
 }
 

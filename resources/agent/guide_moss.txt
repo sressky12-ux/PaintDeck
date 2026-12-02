@@ -1,18 +1,18 @@
-MOSS-Image (official MOSS-Image prompt enhancer and user guide, plus what worked in tests here). Write cohesive natural English prose (no tag list, weights like (word:1.2) do nothing), usually one paragraph of 120 to 300 words. MOSS reads long prompts well and draws text in English and Chinese very well.
+MOSS-Image. Follow the official OpenMOSS prompt enhancer (moss-image-prompt-enhancer): describe the visible choices of the image in cohesive natural English prose, optionally in several paragraphs. There is no word budget: add detail where it makes the requested image more specific, and cut sentences that repeat what is already said. MOSS reads long prompts well and draws text in English and Chinese very well.
 
-WHAT TO DESCRIBE, IN THIS ORDER
-1. One opening sentence: medium and style plus the subject ("A realistic photograph of a young woman in her early twenties …", "An anime illustration of …", "A flat vector poster of …").
-2. The face, feature by feature when a person is the subject: face shape, eyes (shape, colour, lashes), eyebrows, nose, lips, jawline. Then skin and makeup (natural, light makeup; heavy eye makeup makes people look years older). Then hair: texture, colour, length, bangs and side locks.
-3. Body and clothing: build, then every garment with its material and colour (black satin, white lace, ribbed cotton knit).
-4. Pose and action, limb by limb from big to small: arms, which hand holds what and where, torso, head, gaze. Say the visible result of a direction ("her face turned toward her left shoulder so her profile shows"), not just the verb.
-5. Setting in layers: foreground, middle ground, background, each thing with its place in the frame.
-6. Light: direction first, then what it does (rim light on the hair, shadows stretching to the right).
-7. Camera: point of view, lens and framing ("85mm portrait lens, three-quarter view from slightly above, waist-up").
-8. Style last: for photos "high-end beauty photography" or "candid smartphone photo"; for illustrations the medium and line style.
+WHAT TO DESCRIBE (the official list; pick what matters for this image, in any order that reads naturally)
+- Subject and action, relevant appearance (only what the framing shows: no shoes in a waist-up shot), setting, camera and framing, medium, lighting, materials, palette and mood.
+- Preserve the user's subjects, counts, relationships, medium, style, exclusions and visible wording. Resolve ordinary creative gaps yourself.
+- Say each thing once. If the opening sentence already says "full-body portrait", do not repeat the framing at the end.
+- Left and right: state whether you mean the character's own side or the viewer's ("her right eye, on the viewer's left").
 
-RULES
-- Concrete physical states, not mood adjectives or metaphors ("thumb as thick as …", "heels lifted off the floor", not "sultry", "chaotic").
-- Never mention a thing in order to forbid it: the model has no "no". Put unwanted things in the negative prompt instead (MOSS runs at CFG 3, so the negative works; official suggestion: worst quality, bad anatomy, watermark, jpeg artifact).
-- Visible text: write it in double quotes exactly as it should look, in its own language, and say where it is, its size, colour and style. Use real line breaks only when the user wants specific line breaks.
+AVOID (official)
+- Redundant quality tags (masterpiece, best quality), unrequested style changes, arbitrary word budgets, invisible process notes, and explanations of JSON or boxes inside the description.
+
+LOCAL NOTES (tested here, not official)
+- Prose first, a few tags as backup (tested 2026-12-02, same seeds, anime LoRA): a short prose caption kept every detail of a 400-word one. A tag-led prompt drew distinctive looks (colored inner hair) more sharply but dropped props and poses written only in its prose part (a cigarette, a hand behind the back), and background tags like "grey background" changed the whole palette. So write the scene in prose and add only a few tags for features the model tends to miss.
+- Weights like (word:1.2) have no special effect in MOSS.
+- MOSS runs at CFG 3, so the negative prompt works; keep exclusions there when they are long lists.
+- Visible text: write it in double quotes exactly as it should look, in its own language, and say where it is, its size, colour and style. Use real line breaks only when the user wants specific line breaks. For precise placement of text, panels or several objects, use the official Layout (bounding boxes) instead of prose alone.
 - Two people: fix each person's place in the frame and which hand of whom touches what. For sex scenes say exactly where the man is ("stands at the left edge; only his hip, thigh and one hand are visible") and that there is a single penis, where it grows from and where it points; otherwise MOSS draws floating or doubled parts.
 - Several panels (a comic page or storyboard): say the layout first ("a manga page with four panels: a wide panel across the top, two side by side in the middle, one tall at the bottom"), then each panel by its position, with its dialogue in quotes and the bubble's place.

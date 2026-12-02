@@ -55,6 +55,87 @@ async fn state_works_without_comfy() {
 }
 
 #[tokio::test]
+async fn model_delete_removes_inventory_file() {
+    let base = station("model_delete_inventory").await;
+    let root = std::env::temp_dir().join("anima_route_test/model_delete_inventory/comfy/models/loras");
+    let name = "角色/測試.safetensors";
+    let file = root.join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"model fixture").unwrap();
+
+    let inventory = import_get(&base, "/api/models/inventory").await;
+    let group = inventory["groups"].as_array().unwrap().iter().find(|g| g["kind"] == "loras").unwrap();
+    let row = group["files"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap();
+    let body = json!({"root": row["root"], "name": row["name"]});
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let _handle = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&file).unwrap();
+        let (status, response) = post(&base, "/api/models/delete", body.clone()).await;
+        assert_eq!(status, 400, "{response}");
+        assert!(response["error"].as_str().unwrap().contains("檔案正在被使用"), "{response}");
+        assert!(file.is_file());
+    }
+    assert_eq!(post(&base, "/api/models/delete", body.clone()).await, (200, json!({"ok": true})));
+    assert!(!file.exists());
+
+    let inventory = import_get(&base, "/api/models/inventory").await;
+    let group = inventory["groups"].as_array().unwrap().iter().find(|g| g["kind"] == "loras").unwrap();
+    assert!(group["files"].as_array().unwrap().iter().all(|f| f["name"] != name));
+    let (status, _) = post(&base, "/api/models/delete", body).await;
+    assert!(matches!(status, 400 | 404), "不存在的檔案回了 {status}");
+}
+
+#[tokio::test]
+async fn model_delete_rejects_paths_outside_inventory() {
+    let base = station("model_delete_scope").await;
+    let models = std::env::temp_dir().join("anima_route_test").join("model_delete_scope").join("comfy").join("models");
+    let root = models.join("loras");
+    let name = "outside.safetensors";
+    let outside = models.join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&outside, b"outside fixture").unwrap();
+    std::fs::write(root.join("notes.txt"), b"keep").unwrap();
+
+    for body in [
+        json!({"root": root, "name": format!("../{name}")}),
+        json!({"root": root, "name": format!("..\\{name}")}),
+        json!({"root": root, "name": outside}),
+        json!({"root": models, "name": name}),
+        json!({"root": root, "name": "notes.txt"}),
+    ] {
+        let (status, response) = post(&base, "/api/models/delete", body.clone()).await;
+        assert_eq!(status, 400, "{body}: {response}");
+    }
+    assert!(root.join("notes.txt").is_file());
+
+    // 連結指到另一個模型根目錄外的資料夾，原始檔仍要保留。
+    let link = root.join("escape");
+    let dest = models.join("outside-dir");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::copy(&outside, dest.join(name)).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("cmd").args(["/c", "mklink", "/J"])
+            .arg(&link).arg(&dest).creation_flags(0x08000000).output().unwrap();
+        assert!(output.status.success(), "建立測試 junction 失敗：{:?}", output);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dest, &link).unwrap();
+    let (status, response) = post(&base, "/api/models/delete", json!({"root": root, "name": format!("escape/{name}")})).await;
+    #[cfg(windows)]
+    std::fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&link).unwrap();
+    assert_eq!(status, 400, "{response}");
+    assert!(response["error"].as_str().unwrap().contains("不能經過連結"), "{response}");
+    assert!(outside.is_file());
+    assert!(dest.join(name).is_file());
+}
+
+#[tokio::test]
 async fn index_page_uses_versioned_static_paths() {
     let base = station("index").await;
     let html = reqwest::get(format!("{base}/"))
@@ -116,6 +197,206 @@ async fn other_sites_are_refused() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 403);
+}
+
+const IMPORT_SCAN: &str = "/api/gallery/import/scan";
+const IMPORT: &str = "/api/gallery/import";
+const IMPORT_UPLOAD: &str = "/api/gallery/import/upload";
+
+async fn import_station(name: &str) -> (String, PathBuf) {
+    let url = station(name).await;
+    (url, std::env::temp_dir().join("anima_route_test").join(name))
+}
+
+fn import_png(red: u8, params: Option<Value>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    if let Some(params) = params {
+        encoder.add_text_chunk("anima_params".into(), params.to_string()).unwrap();
+    }
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[red, 0, 0, red, 0, 0]).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+async fn import_get(base: &str, path: &str) -> Value {
+    reqwest::get(format!("{base}{path}")).await.unwrap().error_for_status().unwrap().json().await.unwrap()
+}
+
+async fn import_multipart(base: &str, path: &str, files: &[(&str, &[u8])]) -> (u16, Value) {
+    let boundary = "anima-gallery-test";
+    let mut body = Vec::new();
+    for (name, data) in files {
+        body.extend_from_slice(format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\n\r\n"
+        ).as_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let r = reqwest::Client::new().post(format!("{base}{path}"))
+        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .body(body).send().await.unwrap();
+    (r.status().as_u16(), r.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn gallery_import_registers_output_in_place_without_metadata() {
+    let (base, root) = import_station("gallery_import_output").await;
+    let dir = root.join("comfy/output/from-comfy/child");
+    std::fs::create_dir_all(&dir).unwrap();
+    // 用 JPEG 避開啟動時既有的 PNG 掃描，單獨驗證手動匯入。
+    let image = dir.join("untagged.jpg");
+    image::RgbImage::new(3, 2).save(&image).unwrap();
+    std::fs::File::options().write(true).open(&image).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+    let body = json!({"paths": [dir.parent().unwrap()]});
+    let (code, r) = post(&base, IMPORT_SCAN, body).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["items"], json!([]));
+    let body = json!({"paths": [dir.parent().unwrap()], "recursive": true, "preview": true});
+    let (code, r) = post(&base, IMPORT_SCAN, body.clone()).await;
+    assert_eq!(code, 200, "{r}");
+    let item = &r["items"][0];
+    let selected = item["path"].as_str().unwrap();
+    assert_eq!(std::path::Path::new(selected), image);
+    assert_eq!(item["in_output"], true);
+    assert!(item["params"].is_null());
+    assert!(item["thumbnail"].as_str().unwrap().starts_with("data:image/jpeg;base64,"));
+    assert_eq!(import_get(&base, "/api/gallery").await["total"], 0);
+    let before = anima_app::py::now();
+    let import_body = json!({"paths": [selected]});
+    let (code, r) = post(&base, IMPORT, import_body.clone()).await;
+    assert_eq!(code, 200, "{r}");
+    let id = r["imported"][0]["id"].as_i64().unwrap();
+    let row = import_get(&base, "/api/gallery?mode=import").await["items"][0].clone();
+    assert_eq!(row["subfolder"], "from-comfy/child");
+    assert_eq!(row["filename"], "untagged.jpg");
+    assert_eq!(row["idea"], "匯入");
+    assert_eq!(row["prompt"], "");
+    assert_eq!(row["width"], 3);
+    assert_eq!(row["height"], 2);
+    assert!(row["created"].as_f64().unwrap() >= before);
+    assert!(image.exists());
+    assert!(!root.join("comfy/output/AnimaWeb/import").exists());
+    let (_, r) = post(&base, IMPORT, import_body).await;
+    assert_eq!(r["dup"], json!([{"id": id, "path": selected}]));
+    let (_, r) = post(&base, IMPORT_SCAN, body).await;
+    assert_eq!(r["items"][0]["dup_of"], id);
+}
+
+#[tokio::test]
+async fn gallery_import_copies_external_files_and_preserves_metadata() {
+    let (base, root) = import_station("gallery_import_external").await;
+    let params = json!({
+        "prompt": "original", "prompt_resolved": "red bird", "negative": "blur", "seed": 42,
+        "model": "paint.safetensors", "loras": [{"name":"lines.safetensors", "weight": 0.8}],
+    });
+    let bytes = import_png(64, Some(params.clone()));
+    let files: Vec<_> = ["first", "second", "duplicate"].iter().map(|dir| {
+        let dir = root.join(dir);
+        std::fs::create_dir(&dir).unwrap();
+        dir.join("same.png")
+    }).collect();
+    std::fs::write(&files[0], &bytes).unwrap();
+    std::fs::write(&files[1], import_png(128, None)).unwrap();
+    std::fs::write(&files[2], &bytes).unwrap();
+    let (_, scan) = post(&base, IMPORT_SCAN, json!({"paths": [&files[0]]})).await;
+    let item = &scan["items"][0];
+    assert_eq!(item["in_output"], false);
+    assert_eq!(item["source"], "anima");
+    assert_eq!(item["params"], params);
+    assert!(!root.join("comfy/output/AnimaWeb/import").exists());
+    let date = chrono::Local::now().date_naive();
+    let (code, r) = post(&base, IMPORT, json!({"paths": &files[..2], "tag": "reference"})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["imported"].as_array().unwrap().len(), 2);
+    let id = r["imported"][0]["id"].as_i64().unwrap();
+    let row = import_get(&base, &format!("/api/image/{id}")).await;
+    let subfolder = row["subfolder"].as_str().unwrap();
+    let date_folder = subfolder.strip_prefix("AnimaWeb/import/").unwrap();
+    let actual_date = chrono::NaiveDate::parse_from_str(date_folder, "%Y-%m-%d").unwrap();
+    assert!([date, chrono::Local::now().date_naive()].contains(&actual_date));
+    assert_eq!(row["prompt"], "red bird");
+    assert_eq!(row["negative"], "blur");
+    assert_eq!(row["seed"], 42);
+    assert_eq!(row["params"]["model"], "paint.safetensors");
+    assert_eq!(row["params"]["loras"], params["loras"]);
+    assert_eq!(row["params"]["tag"], "reference");
+    let dest = root.join("comfy/output").join(subfolder);
+    assert_eq!(std::fs::read(dest.join("same.png")).unwrap(), bytes);
+    assert_eq!(std::fs::read(dest.join("same_1.png")).unwrap(), std::fs::read(&files[1]).unwrap());
+    assert_eq!(std::fs::read(&files[0]).unwrap(), bytes);
+    let image = reqwest::get(format!("{base}/img/{id}")).await.unwrap().error_for_status().unwrap();
+    assert_eq!(image.bytes().await.unwrap().as_ref(), bytes);
+    let (_, r) = post(&base, IMPORT, json!({"paths": [&files[2]]})).await;
+    assert_eq!(r["dup"][0]["id"], id);
+    assert_eq!(std::fs::read_dir(dest).unwrap().count(), 2);
+    let legacy_db = anima_app::db::Db::open(&root.join("legacy-scan.sqlite")).unwrap();
+    assert_eq!(anima_app::imgmeta::import_existing(&legacy_db, &root.join("comfy/output")), 0);
+}
+
+#[tokio::test]
+async fn gallery_import_upload_previews_and_deduplicates_selected_files() {
+    let (base, root) = import_station("gallery_import_upload").await;
+    let first = import_png(160, None);
+    let second = import_png(164, None);
+    let mut truncated = import_png(170, None);
+    truncated.truncate(40);
+    let files: [(&str, &[u8]); 5] = [
+        ("bad.png", &truncated),
+        ("same.png", &first),
+        ("same.png", &second),
+        ("../traversal.png", &second),
+        ("unsupported.txt", &second),
+    ];
+    let (code, scan) = import_multipart(&base, IMPORT_SCAN, &files).await;
+    assert_eq!(code, 200, "{scan}");
+    assert_eq!(scan["skipped"].as_array().unwrap().len(), 3);
+    assert_eq!(scan["items"][0]["index"], 1);
+    assert_eq!(scan["items"][1]["index"], 2);
+    assert!(!root.join("comfy/output/AnimaWeb/import").exists());
+    let (code, r) = import_multipart(&base, IMPORT_UPLOAD, &files[2..]).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["imported"].as_array().unwrap().len(), 1);
+    assert_eq!(r["failed"].as_array().unwrap().len(), 2);
+    let id = &r["imported"][0]["id"];
+    let (_, scan) = import_multipart(&base, IMPORT_SCAN, &[("renamed.png", &second)]).await;
+    assert_eq!(&scan["items"][0]["dup_of"], id);
+    let (_, r) = import_multipart(&base, IMPORT_UPLOAD, &[("renamed.png", &second)]).await;
+    assert_eq!(&r["dup"][0]["id"], id);
+    assert_eq!(import_get(&base, "/api/gallery").await["total"], 1);
+}
+
+#[tokio::test]
+async fn gallery_import_rejects_invalid_paths_and_excess_images_before_writing() {
+    let (base, root) = import_station("gallery_import_limits").await;
+    let valid = root.join("valid.png");
+    std::fs::write(&valid, import_png(255, None)).unwrap();
+    let bad = root.join("bad.png");
+    std::fs::write(&bad, "not an image").unwrap();
+    let other = root.join("other.txt");
+    std::fs::write(&other, "not an image").unwrap();
+    for (endpoint, items, errors) in [(IMPORT_SCAN, "items", "skipped"), (IMPORT, "imported", "failed")] {
+        let (code, r) = post(&base, endpoint, json!({"paths": [&bad, &other]})).await;
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(r[items], json!([]));
+        assert_eq!(r[errors].as_array().unwrap().len(), 2);
+        let (code, r) = post(&base, endpoint, json!({"paths": [&valid, &root.join("child/../valid.png")]})).await;
+        assert_eq!(code, 400, "{r}");
+        assert!(r["error"].as_str().unwrap().contains(".."));
+        let (code, r) = post(&base, endpoint, json!({"paths": vec![&valid; 2001]})).await;
+        assert_eq!(code, 400, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("2000"));
+    }
+    let parts = vec![("image.png", &[][..]); 2001];
+    let (code, r) = import_multipart(&base, IMPORT_UPLOAD, &parts).await;
+    assert_eq!(code, 400, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("2000"));
+    assert_eq!(import_get(&base, "/api/gallery").await["total"], 0);
+    assert!(!root.join("comfy/output/AnimaWeb/import").exists());
 }
 
 /// 影片模型：匯入自訂工作流 → 出現在清單 → 設成影片模型 → 刪掉後自動換回內建
