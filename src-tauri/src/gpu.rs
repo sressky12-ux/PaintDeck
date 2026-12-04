@@ -106,6 +106,66 @@ fn nvidia_gpus() -> Vec<Value> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NvidiaVram {
+    pub index: u32,
+    pub name: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+}
+
+fn parse_nvidia_vram(stdout: &str) -> Vec<NvidiaVram> {
+    const MIB: u64 = 1024 * 1024;
+
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(',').map(str::trim);
+            let index = fields.next()?.parse().ok()?;
+            let name = fields.next()?;
+            let used_bytes = fields.next()?.parse::<u64>().ok()?.checked_mul(MIB)?;
+            let total_bytes = fields.next()?.parse::<u64>().ok()?.checked_mul(MIB)?;
+            if name.is_empty() || total_bytes == 0 || fields.next().is_some() {
+                return None;
+            }
+            Some(NvidiaVram { index, name: name.into(), used_bytes, total_bytes })
+        })
+        .collect()
+}
+
+/// nvidia-smi 回報整張卡的用量。各分頁共用一次查詢，查不到也快取 2 秒。
+pub async fn nvidia_vram() -> Vec<NvidiaVram> {
+    const CACHE_TTL: Duration = Duration::from_secs(2);
+    static CACHE: tokio::sync::Mutex<Option<(Instant, Vec<NvidiaVram>)>> =
+        tokio::sync::Mutex::const_new(None);
+
+    let mut cache = CACHE.lock().await;
+    if let Some((sampled_at, readings)) = cache.as_ref() {
+        if sampled_at.elapsed() < CACHE_TTL {
+            return readings.clone();
+        }
+    }
+    let readings = query_nvidia_vram().await.unwrap_or_default();
+    *cache = Some((Instant::now(), readings.clone()));
+    readings
+}
+
+async fn query_nvidia_vram() -> Option<Vec<NvidiaVram>> {
+    let mut cmd = std::process::Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=index,name,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ])
+    .stdin(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    win::no_window(&mut cmd);
+    let mut cmd = tokio::process::Command::from(cmd);
+    // 逾時會丟棄 output future，一併終止子行程。
+    cmd.kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await.ok()?.ok()?;
+    out.status.success().then(|| parse_nvidia_vram(&String::from_utf8_lossy(&out.stdout)))
+}
+
 /// 每張 N 卡的運算能力（nvidia-smi --query-gpu=compute_cap：「8.6」）。舊驅動沒有這個欄位（整個查詢會失敗）＝None，改看名字。
 /// 另外查一次、不併進主查詢：併進去的話，舊驅動連名字、顯存都問不到
 fn nvidia_caps() -> Option<Vec<String>> {
@@ -1164,6 +1224,45 @@ pub fn hip_probe(layout: &ComfyLayout) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_nvidia_vram_in_bytes_in_output_order() {
+        assert_eq!(
+            parse_nvidia_vram("2, NVIDIA GeForce RTX 3070, 1536, 8192\r\n0, NVIDIA RTX A4000, 0, 16384\r\n"),
+            [
+                NvidiaVram {
+                    index: 2,
+                    name: "NVIDIA GeForce RTX 3070".into(),
+                    used_bytes: 1536 * 1024 * 1024,
+                    total_bytes: 8192 * 1024 * 1024,
+                },
+                NvidiaVram {
+                    index: 0,
+                    name: "NVIDIA RTX A4000".into(),
+                    used_bytes: 0,
+                    total_bytes: 16384 * 1024 * 1024,
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn skips_invalid_nvidia_vram_rows() {
+        assert!(parse_nvidia_vram("").is_empty());
+        let rows = parse_nvidia_vram(concat!(
+            "\nNo devices were found\n",
+            "x, NVIDIA RTX A4000, 2048, 16384\n",
+            "0, NVIDIA RTX A4000, [N/A], 16384\n",
+            "0, NVIDIA RTX A4000, 2048, 18446744073709551615\n",
+            "0, NVIDIA RTX A4000, 2048\n",
+            "0, NVIDIA RTX A4000, 2048, 16384, extra\n",
+            "0, , 2048, 16384\n",
+            "0, NVIDIA RTX A4000, 0, 0\n",
+            "1, NVIDIA GeForce RTX 3070, 1024, 8192\n",
+        ));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].index, 1);
+    }
 
     /// WMI 偵測顯示卡（照真的 PowerShell 輸出格式做的假資料）：廠商、顯存（登錄檔 QWORD／REG_BINARY／AdapterRAM 4GB 上限）、
     /// 虛擬顯示卡不算、沒裝驅動、Adrenalin 版號、A 卡架構、要裝哪一家

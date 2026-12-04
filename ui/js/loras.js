@@ -38,6 +38,7 @@ function syncViewBtn(btn, mode, box) {
 export function onState(st) {
   list = (st.models?.loras || []).slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.title || a.name).localeCompare(b.title || b.name));
   if (app.page === "loras") { fillFilters(); renderPage(true); }
+  if ($("#loraPicker")?.hidden === false) { pickShown = 0; renderPicker(); }
 }
 
 export function showPage() { fillFilters(); renderPage(true); }
@@ -172,6 +173,13 @@ function filtered() {
   return list.filter((l) => match(l, q) && (!fam || modelLabel(l) === fam) && (!category || (category === "_none" ? !categoryOf(l) : categoryOf(l) === category)) && (!tag || tagsOf(l).includes(tag)) && (!$("#loraFav").checked || l.fav));
 }
 
+function loraListIssue() {
+  if (!app.state) return "正在讀取 LoRA 清單…";
+  if (app.state.online === false) return "ComfyUI 還沒連上，LoRA 清單要等 ComfyUI 開好才讀得到。右上角燈號變綠後，請按「重新整理清單」。";
+  const error = app.state.models?.error;
+  return error ? `讀 LoRA 清單失敗：${error}。請按「重新整理清單」再試一次。` : "";
+}
+
 function renderPage(reset = true) {
   const items = filtered(), g = $("#loraGrid");
   if (reset) { shown = 0; g.replaceChildren(); }
@@ -182,7 +190,7 @@ function renderPage(reset = true) {
   shown = end;
   $("#loraMore").hidden = shown >= items.length;
   $("#loraTotal").textContent = `${items.length} / ${list.length} 個`;
-  if (!list.length) g.append(el("div", { class: "empty-span muted pad" }, "還沒有 LoRA。到「Civitai」分頁搜尋下載。"));
+  if (!list.length) g.append(el("div", { class: "empty-span muted pad" }, loraListIssue() || "還沒有 LoRA。到「Civitai」分頁搜尋下載。"));
   else if (!items.length) g.append(el("div", { class: "empty-span muted pad" }, "沒有符合條件的 LoRA。"));
 }
 
@@ -413,7 +421,12 @@ function renderPicker() {
   if (hint) g.append(el("div", { class: "empty-span muted pad" }, hint));
   const fits = (x) => !pickFam || (typeof pickFam === "function" ? pickFam(x) : (x.family || "anima") === pickFam);
   const usable = pickAll ? list : list.filter(fits);
-  if (!usable.length) g.append(el("div", { class: "empty-span muted pad" }, "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。"));
+  if (!usable.length) {
+    const issue = !list.length && loraListIssue();
+    g.append(el("div", { class: "empty-span muted pad" },
+      issue || "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。",
+      issue && app.state ? el("button", { class: "akey sm", type: "button", onclick: () => app.refreshState() }, "重新整理清單") : null));
+  }
   const matches = usable.filter((x) => match(x, q));
   askCovers(matches.slice(0, pickShown + 80));
   for (const l of matches.slice(0, pickShown + 80)) {

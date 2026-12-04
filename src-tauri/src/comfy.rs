@@ -31,6 +31,19 @@ impl std::fmt::Display for ComfyError {
 }
 impl std::error::Error for ComfyError {}
 
+pub(crate) enum ComfyGetError {
+    Transport(ComfyError),
+    Response(ComfyError),
+}
+
+impl From<ComfyGetError> for ComfyError {
+    fn from(error: ComfyGetError) -> Self {
+        match error {
+            ComfyGetError::Transport(e) | ComfyGetError::Response(e) => e,
+        }
+    }
+}
+
 /// 即時狀態（網頁的 hello／state 會帶）
 #[derive(Debug, Clone, Default)]
 pub struct Live {
@@ -291,21 +304,27 @@ impl Comfy {
 
     // ---------------------------------------------------------------- REST
     pub async fn get(&self, path: &str) -> Result<Value, ComfyError> {
+        self.get_checked(path).await.map_err(ComfyError::from)
+    }
+
+    async fn get_checked(&self, path: &str) -> Result<Value, ComfyGetError> {
+        use ComfyGetError::{Response, Transport};
         let r = self
             .http
             .get(format!("{}{path}", self.url))
             .send()
             .await
-            .map_err(conn_err)?;
+            .map_err(|e| Transport(conn_err(e)))?;
         let status = r.status();
-        let body = r.text().await.map_err(conn_err)?;
+        let body = r.text().await.map_err(|e| Transport(conn_err(e)))?;
         if status.is_client_error() || status.is_server_error() {
-            return Err(ComfyError(format!(
+            return Err(Response(ComfyError(format!(
                 "ComfyUI 回應 {status}：{}",
                 head(&body, 300)
-            )));
+            ))));
         }
-        serde_json::from_str(&body).map_err(|e| ComfyError(format!("ComfyUI 回傳的不是 JSON：{e}")))
+        serde_json::from_str(&body)
+            .map_err(|e| Response(ComfyError(format!("ComfyUI 回傳的不是 JSON：{e}"))))
     }
 
     /// 讀 ComfyUI 存的圖（/view）：kind 是 output／input／temp
@@ -429,15 +448,23 @@ impl Comfy {
     }
 
     pub async fn object_info(&self, node: &str) -> Result<Value, ComfyError> {
-        let mut v = self.get(&format!("/object_info/{node}")).await?;
-        v.get_mut(node)
-            .map(Value::take)
-            .ok_or_else(|| ComfyError(format!("ComfyUI 沒有 {node} 節點")))
+        self.object_info_checked(node).await.map_err(ComfyError::from)
+    }
+
+    async fn object_info_checked(&self, node: &str) -> Result<Value, ComfyGetError> {
+        let mut v = self.get_checked(&format!("/object_info/{node}")).await?;
+        v.get_mut(node).map(Value::take).ok_or_else(|| {
+            ComfyGetError::Response(ComfyError(format!("ComfyUI 沒有 {node} 節點")))
+        })
     }
 
     /// 某個節點某個欄位的選項（模型清單、取樣器…）
     pub async fn options(&self, node: &str, field: &str) -> Result<Vec<Value>, ComfyError> {
-        let info = self.object_info(node).await?;
+        self.options_checked(node, field).await.map_err(ComfyError::from)
+    }
+
+    pub(crate) async fn options_checked(&self, node: &str, field: &str) -> Result<Vec<Value>, ComfyGetError> {
+        let info = self.object_info_checked(node).await?;
         let spec = &info["input"]["required"][field];
         if let Some(list) = spec[0].as_array() {
             return Ok(list.clone());

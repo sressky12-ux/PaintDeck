@@ -143,7 +143,16 @@ class State:
                 "data_dir": self.data,
                 "out_dir": self.out,
                 "toolkit": os.path.isfile(os.path.join(self.args.toolkit, "run.py")),
+                "kohaku": self.kohaku_info(),
             }
+
+    @staticmethod
+    def kohaku_info():
+        """Colab 筆記本勾 KOHAKUMOSS 時用環境變數告訴小幫手引擎位置；kogine 真的存在才回報，否則 None。"""
+        repo, kogine, weights = (os.environ.get(k, "") for k in ("KOHAKU_REPO", "KOHAKU_KOGINE", "KOHAKU_WEIGHTS"))
+        if repo and weights and os.path.isfile(kogine):
+            return {"repo": repo, "kogine": kogine, "weights": weights}
+        return None
 
     def feed(self, proc, line):
         line = line.strip()
@@ -292,6 +301,9 @@ class State:
                     raise ValueError(f"缺少 kohaku.{key}")
             if not all(os.path.isabs(kohaku[key]) for key in ("kogine", "repo")):
                 raise ValueError("kohaku.kogine 和 kohaku.repo 需要絕對路徑")
+            cache_dir = kohaku.get("cache_dir")  # 繪匣指定的快取資料夾，遠端要由小幫手建
+            if isinstance(cache_dir, str) and os.path.isabs(cache_dir):
+                os.makedirs(cache_dir, exist_ok=True)
         elif engine == "toolkit":
             config = req.get("config")
             if not isinstance(config, str) or not config.strip():

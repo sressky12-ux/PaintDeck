@@ -107,7 +107,14 @@ function connect() {
     const m = JSON.parse(ev.data);
     diagnostics.onEvent(m);
     switch (m.type) {
-      case "hello": setOnline(m.online, m.remaining); if (connectedOnce) { refreshState(); gen.reconcile(); } connectedOnce = true; break;
+      case "hello": {
+        setOnline(m.online, m.remaining);
+        const models = app.state?.models;
+        if (connectedOnce || (m.online && !models?.unets?.length && !models?.loras_all?.length)) refreshState();
+        if (connectedOnce) gen.reconcile();
+        connectedOnce = true;
+        break;
+      }
       case "comfy": setOnline(m.online); if (m.online) refreshState(); else toast("ComfyUI 連線中斷，正在重新連線…", "err"); break;
       case "queue": setOnline(true, m.remaining); if (!m.remaining) { $("#topProg > div").style.width = "0"; deck.idle(); } break;
       case "start": gen.onStart(m.job); queue.onStart(m.job); deck.onStart(m.job, gen.S.pending.has(m.job)); break;

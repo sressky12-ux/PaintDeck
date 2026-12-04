@@ -16,13 +16,18 @@ const CJK = /[㐀-鿿]/;
 // 建一個實例：textarea＝提示詞框、panel＝對照面板、toggle＝底列按鈕、storeKey＝開關存 localStorage 的 key
 // 回傳的物件上有 refresh()（提示詞變動時叫）跟內部狀態；面板內容變動自己會聽 textarea 的 input
 export function create(textarea, panel, toggle, storeKey = "promptZh") {
-  const self = { ta: textarea, box: panel, btn: toggle, on: false, units: [], busy: null };
+  const self = { ta: textarea, box: panel, btn: toggle, on: false, preferred: null, units: [], busy: null };
   const refresh = debounce(() => { if (self.on) update(self); }, 250);
   self.refresh = refresh;
   if (current() === "en") { self.btn.hidden = true; }
   else {
-    self.on = !!store.get(storeKey, false);
-    self.btn.onclick = () => { self.on = !self.on; store.set(storeKey, self.on); show(self); };
+    self.preferred = store.get(storeKey, null);
+    self.on = !!self.preferred;
+    self.btn.onclick = () => {
+      self.preferred = self.on = !self.on;
+      store.set(storeKey, self.on);
+      show(self);
+    };
     show(self);
   }
   textarea.addEventListener("input", refresh);
@@ -34,6 +39,12 @@ export function init(textarea, panel, toggle) {
   def = create(textarea, panel, toggle, "promptZh");
 }
 export function refresh() { if (def) def.refresh(); }
+
+export function setWide(wide) {
+  if (!def || def.btn.hidden || def.preferred !== null || def.on === wide) return;
+  def.on = wide;
+  show(def);
+}
 
 function show(self) {
   self.btn.classList.toggle("on", self.on);

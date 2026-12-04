@@ -588,7 +588,7 @@ function initCompare() {
   });
 }
 
-function openCompare(ids) {
+export function openCompare(ids) {
   if (ids.length !== 2) return toast("比較要剛好選兩張", "err");
   cmp = { a: ids[0], b: ids[1], x: 50 };
   openModal("#cmpModal");

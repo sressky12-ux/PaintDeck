@@ -2172,7 +2172,7 @@ body:has(#peStatus.run) #capRow [data-cap=pe]::before { background: var(--ph-amb
 /* 觀景窗保底：觀景窗至少是「觀景窗外框＋提示詞卡」的一半。外框（讀數列、動作列、邊框）加模式列約 300px，
    所以提示詞卡最多「頁高一半減 150px」；平常照 dock 存的高度但不超過這條，打開負面詞、詞庫、對照時直接長到這條，多的在卡裡捲 */
 #page-gen.dock-host { grid-template-rows: var(--dock-t) var(--gap-t) minmax(0, 1fr) var(--gap-b) min(var(--dock-b), calc(50% - 150px)); }
-#page-gen:has(> [data-zone=bottom]:not(.collapsed) [data-id=compose]:not(.folded) :is(.expanded, #tagLibBtn[aria-pressed=true], .prompt-scr[data-tab=neg], .adr-cards, .prompt-scr[data-tab=neg] #negZh:not([hidden]), .prompt-scr[data-tab=pos] :is(#promptZh, #promptSecs):not([hidden]))) {
+#page-gen:not(.stage-split):has(> [data-zone=bottom]:not(.collapsed) [data-id=compose]:not(.folded) :is(.expanded, #tagLibBtn[aria-pressed=true], .prompt-scr[data-tab=neg], .adr-cards, .prompt-scr[data-tab=neg] #negZh:not([hidden]), .prompt-scr[data-tab=pos] :is(#promptZh, #promptSecs):not([hidden]))) {
   grid-template-rows: var(--dock-t) var(--gap-t) minmax(0, 1fr) var(--gap-b) calc(50% - 150px);
 }
 [data-id=compose] > .dock-body { overflow: auto; }
@@ -2180,6 +2180,46 @@ body:has(#peStatus.run) #capRow [data-cap=pe]::before { background: var(--ph-amb
 #page-gen > [data-zone=bottom]:not(.tabs):has([data-id=compose]:only-child) { grid-template-rows: minmax(0, 1fr); }
 #page-gen > [data-zone=bottom]:not(.tabs):has([data-id=compose]:only-child) > .dock-zbar { position: absolute; right: 1rem; top: .25rem; z-index: 1; }
 #page-gen > [data-zone=bottom]:not(.tabs) [data-id=compose]:only-child > .dock-head { padding-right: 7rem; }
+
+.stage-prompt-preview, .stage-strip-controls { display: none; }
+
+#page-gen.stage-split {
+  grid-template: "l sl m sr tabs" auto "l sl m sr r" minmax(0, 1fr) /
+    var(--dock-l) var(--gap-l) minmax(0, 1fr) var(--gap-r) clamp(380px, 27vw, 490px);
+}
+#page-gen.stage-split #modeSeg { flex-wrap: wrap; }
+.stage-split > :is([data-zone=top], [data-split=top], [data-split=bottom]) { display: none; }
+.stage-side-tabs { grid-area: tabs; display: flex; gap: .35rem; padding-bottom: .45rem; }
+.stage-side-tabs > button { flex: 1; }
+.stage-side-tabs > [aria-selected=true] { box-shadow: inset 0 -2px var(--acc); }
+#page-gen.stage-split > :is([data-zone=bottom], [data-zone=right]) {
+  grid-area: r; grid-template-rows: minmax(0, 1fr); width: 100%; max-width: none; padding: .65rem;
+}
+#page-gen.stage-split > :is([data-zone=bottom], [data-zone=right]) > :is(.dock-zbar, .dock-rail),
+.stage-split :is([data-id=compose], [data-id=tasks]) > .dock-head { display: none; }
+#page-gen.stage-split > :is([data-zone=bottom], [data-zone=right]) > .dock-zbody { display: flex; flex-direction: column; overflow: hidden; }
+.stage-split :is([data-id=compose], [data-id=tasks]).solo { flex: 1; }
+.stage-split :is([data-id=compose], [data-id=tasks]).solo > .dock-body { display: flex; }
+.stage-split [data-id=compose] > .dock-body { scrollbar-gutter: stable; }
+.stage-split [data-dock=compose] { flex: 1 0 auto; display: flex; flex-direction: column; }
+.stage-split :is([data-dock=prompt], #promptBox, .prompt-scr),
+.stage-split :is([data-tab=pos] > #posPane, [data-tab=neg] > #negDetails) { flex: 1; display: flex; flex-direction: column; }
+.stage-split #promptBox .prompt-scr { gap: .3rem; }
+.stage-split #promptBox .foot { flex-wrap: wrap; }
+.stage-split #promptBox :is(#prompt, #negative) { height: max(140px, 7.5em); font-size: 1rem; }
+.stage-split #promptBox :is(#promptHl, #negHl) { font-size: 1rem; }
+.stage-split #promptBox .pzh-body { max-height: 8rem; overflow: auto; }
+.stage-split .stage-prompt-preview {
+  display: block; flex: 1 0 6rem; min-height: 6rem; max-height: 38vh; overflow: auto;
+  margin: .45rem 0 0; padding: .55rem; border: 1px solid var(--ph-dim); border-radius: .25rem;
+  color: var(--ph-green);
+  contain: size;
+}
+.stage-prompt-preview pre { margin: 0; font: .9rem/1.5 var(--f-data); white-space: pre-wrap; overflow-wrap: anywhere; }
+.stage-split #genRow { position: static; }
+.stage-split .stage-strip-controls { display: grid; gap: .3rem; border-top: 1px solid var(--groove); padding: .4rem .15rem 0; }
+.stage-split .stage-strip-controls .lbl { margin: 0; }
+#stageStripModel { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 
 #stageTasks { display: grid; gap: .45rem; }
 .task-thumb { width: 3rem; height: 3rem; object-fit: cover; border-radius: .2rem; }

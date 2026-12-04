@@ -538,6 +538,32 @@ fn kohaku_cache(dir: &Path, number: u32, resume: bool) -> Result<PathBuf, String
     Ok(current)
 }
 
+/// 遠端小幫手 /status 的 kohaku：{repo, kogine, weights}（筆記本勾 KOHAKUMOSS 才有）
+fn remote_kohaku(st: &Value) -> Option<(String, String, String)> {
+    let get = |key: &str| st["kohaku"][key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some((get("repo")?, get("kogine")?, get("weights")?))
+}
+
+const NO_REMOTE_KOHAKU: &str = "這台 Colab 沒裝 KohakuMoss：筆記本勾 KOHAKUMOSS 重跑（若已勾，可能是小幫手版本太舊）";
+
+/// 遠端 kohaku 的路徑：引擎、權重用小幫手回報的；快取放 data_dir 同層的 kohaku_cache/<run_name>（每輪新資料夾）。
+/// 回路徑和 kogine。遠端不支援續訓，resume 一律空
+fn remote_kohaku_paths(st: &Value, data_dir: &str, out_dir: &str, run_name: &str, vram_gb: f64) -> Result<(train::KohakuPaths, String), String> {
+    let (repo, kogine, weights_root) = remote_kohaku(st).ok_or(NO_REMOTE_KOHAKU)?;
+    let parent = data_dir.trim_end_matches('/').rsplit_once('/').map_or("", |(a, _)| a);
+    let paths = train::KohakuPaths {
+        repo,
+        weights_root,
+        data_dir: data_dir.into(),
+        cache_dir: format!("{parent}/kohaku_cache/{run_name}"),
+        out_dir: out_dir.into(),
+        run_name: run_name.into(),
+        resume: String::new(),
+        vram_gb,
+    };
+    Ok((paths, kogine))
+}
+
 /// 把遠端的檔案抓回來：LoRA 各版進 loras\<家族>\<名字>\，樣張進專案的 out\samples\。回這次有沒有新東西
 #[allow(clippy::too_many_arguments)]
 async fn collect(app: &Shared, id: &str, conn: &Conn, st: &Value, fam: &Fam, p: &Value, seen: &mut HashMap<String, u64>, got: &mut HashSet<String>, finished: bool) -> Result<bool, String> {
@@ -687,18 +713,24 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
                 return Err("小幫手沒有回報輸出資料夾".into());
             }
             let number = p["run"]["run_no"].as_u64().ok_or("缺少訓練輪次")? as u32;
-            let repo = train_kohaku::kohaku_dir(app).join("repo");
-            let kogine = train_kohaku::kohaku_kogine(app).ok_or("找不到 KohakuMoss 引擎")?;
             let dir = pdir(app, id);
-            let paths = train::KohakuPaths {
-                repo: repo.to_string_lossy().into_owned(),
-                weights_root: super::api_models::models_root(app).to_string_lossy().into_owned(),
-                data_dir: data_dir.into(),
-                cache_dir: kohaku_cache(&dir, number, resume_checkpoint)?.to_string_lossy().into_owned(),
-                out_dir: out_dir.into(),
-                run_name: format!("{id}_r{number}"),
-                resume: if resume_checkpoint { "latest".into() } else { String::new() },
-                vram_gb: vram,
+            let run_name = format!("{id}_r{number}");
+            let (paths, kogine) = if p["run"]["target"] == "remote" {
+                // Colab 等遠端：引擎、權重、快取都用小幫手回報的遠端路徑，不是本機路徑
+                remote_kohaku_paths(&first, data_dir, out_dir, &run_name, vram)?
+            } else {
+                let kogine = train_kohaku::kohaku_kogine(app).ok_or("找不到 KohakuMoss 引擎")?;
+                let paths = train::KohakuPaths {
+                    repo: train_kohaku::kohaku_dir(app).join("repo").to_string_lossy().into_owned(),
+                    weights_root: super::api_models::models_root(app).to_string_lossy().into_owned(),
+                    data_dir: data_dir.into(),
+                    cache_dir: kohaku_cache(&dir, number, resume_checkpoint)?.to_string_lossy().into_owned(),
+                    out_dir: out_dir.into(),
+                    run_name,
+                    resume: if resume_checkpoint { "latest".into() } else { String::new() },
+                    vram_gb: vram,
+                };
+                (paths, kogine.to_string_lossy().into_owned())
             };
             let (data, cfg) = train::kohaku_configs(&p, &paths);
             let out = dir.join("out");
@@ -709,7 +741,7 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
             conn.post(
                 "/start",
                 &json!({"engine":"kohakumoss","name":paths.run_name,
-                "kohaku":{"repo":repo,"kogine":kogine,"data_config":data,"train_config":cfg}}),
+                "kohaku":{"repo":paths.repo,"kogine":kogine,"data_config":data,"train_config":cfg,"cache_dir":paths.cache_dir}}),
             )
             .await?;
         } else {
@@ -781,7 +813,7 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
             for key in ["engine", "phase", "phase_index", "sec_per_step", "vram"] {
                 progress[key] = st[key].clone();
             }
-            progress["target"] = json!("local");
+            progress["target"] = p["run"]["target"].clone();
         }
         if kohaku || changed || step != last_step || finished {
             last_step = step;
@@ -824,7 +856,8 @@ async fn finish(app: &Shared, id: &str, target: &str, r: Result<&'static str, St
     };
     if let Ok(p) = load(app, id) {
         let run = &p["run"];
-        if run["engine"] == "kohakumoss" && state == "done" {
+        // 速度表記的是本機顯卡，遠端（Colab）煉的不記
+        if run["engine"] == "kohakumoss" && run["target"] == "local" && state == "done" {
             if let Some(speed) = run["sec_per_step"].as_f64().filter(|v| *v > 0.0) {
                 let path = train_kohaku::kohaku_dir(app).join("speed.json");
                 let (gpu, gb) = blocking(kohaku_gpu).await;
@@ -1519,7 +1552,9 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
     }
     ready(&app, &p)?;
     // 參數還沒存過就用自動算的
-    let kohaku = target == "local" && engine_of(&p) == "kohakumoss";
+    // MOSS＋KohakuMoss：本機照舊；Colab（remote）要小幫手回報有裝才走（見下面 remote 分支），其他雲端仍用 ai-toolkit
+    let kohaku_local = target == "local" && engine_of(&p) == "kohakumoss";
+    let kohaku = kohaku_local || (target == "remote" && engine_of(&p) == "kohakumoss");
     if !kohaku && (!p["params"].is_object() || !p["samples"].as_array().is_some_and(|s| !s.is_empty())) {
         update(&app, &id, |p| {
             let kind = p["kind"].as_str().unwrap_or("style").to_string();
@@ -1584,6 +1619,12 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
             if !tx(&b["url"]).starts_with("http") || tx(&b["token"]).len() < 8 {
                 return Err(bad("自己的訓練機要填網址（http 開頭）和口令（至少 8 個字）"));
             }
+            if kohaku {
+                let conn = Conn::new(&tx(&b["url"]), &tx(&b["token"]), false).map_err(bad)?;
+                if remote_kohaku(&conn.status().await.map_err(bad)?).is_none() {
+                    return Err(bad(NO_REMOTE_KOHAKU));
+                }
+            }
         }
         "runpod" => {
             if tx(&b["gpu"]).is_empty() && !p["run"]["remote"]["pod"].is_string() {
@@ -1605,7 +1646,7 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
     let updated = update(&app, &id, |p| {
         let keep_remote = p["run"]["target"].as_str() == Some(target.as_str()) && p["run"]["engine"] != "kohakumoss";
         let previous = p["run"]["run_no"].as_u64().unwrap_or(0) as u32;
-        let resume = kohaku
+        let resume = kohaku_local
             && b["resume"] == true
             && p["run"]["engine"] == "kohakumoss"
             && previous > 0
@@ -1658,7 +1699,7 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
     tokio::spawn(async move {
         let (app, id) = (app2, id2);
         let r = match target.as_str() {
-            "local" => local_run(&app, &id, model, kohaku, b["wait_queue"].as_bool().unwrap_or(true), &cancel).await,
+            "local" => local_run(&app, &id, model, kohaku_local, b["wait_queue"].as_bool().unwrap_or(true), &cancel).await,
             "remote" => match Conn::new(&tx(&b["url"]), &tx(&b["token"]), false) {
                 Ok(conn) => drive(&app, &id, &conn, &cancel, &model, b["vram_gb"].as_f64().unwrap_or(24.0), &Pending::default()).await,
                 Err(e) => Err(e),
@@ -1767,6 +1808,34 @@ pub async fn adopt(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_kohaku_missing_is_clear_error() {
+        let st = json!({"state": "idle", "kohaku": null});
+        assert!(remote_kohaku(&st).is_none());
+        let e = remote_kohaku_paths(&st, "/content/train_work/data", "/content/train_work/out", "a_r1", 15.0).err().unwrap();
+        assert!(e.contains("KOHAKUMOSS"), "{e}");
+    }
+
+    #[test]
+    fn remote_kohaku_train_py_uses_remote_paths() {
+        let st = json!({"kohaku": {"repo": "/content/KohakuMossTrainer", "kogine": "/content/km-venv/bin/kogine", "weights": "/content/moss_weights"}});
+        let (paths, kogine) = remote_kohaku_paths(&st, "/content/train_work/data", "/content/train_work/out", "abc_r2", 15.0).unwrap();
+        assert_eq!(kogine, "/content/km-venv/bin/kogine");
+        let (data, train) = train::kohaku_configs(&json!({"kind": "style"}), &paths);
+        for line in [
+            r#"use_config("/content/KohakuMossTrainer/configs/moss/_base/base_lora.py")"#,
+            r#"use_config("/content/KohakuMossTrainer/configs/moss/vram/vram_16g.py")"#,
+            r#"WEIGHTS = "/content/moss_weights""#,
+            r#"CACHE_DIR = "/content/train_work/kohaku_cache/abc_r2""#,
+            r#"OUTPUT_DIR = "/content/train_work/out""#,
+            r#"RUN_NAME = "abc_r2""#,
+        ] {
+            assert!(train.lines().any(|l| l == line), "找不到 {line}");
+        }
+        assert!(data.contains(r#""path": "/content/moss_weights""#));
+        assert!(!train.contains("RESUME") && !train.contains("F:\\\\"));
+    }
 
     #[test]
     fn fresh_run_never_touches_adopted() {

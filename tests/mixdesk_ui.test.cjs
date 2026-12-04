@@ -43,7 +43,7 @@ function findPython() {
   return null;
 }
 const TANGLED = ['src-tauri/src/lib.rs', 'src-tauri/src/server/mod.rs', 'src-tauri/tests/api_routes.rs', 'ui/index.html', 'ui/js/studio.js',
-  'resources/extras/fablecut/anima-guide.md', 'resources/extras/fablecut/anima-tools.js', 'src-tauri/src/setup.rs', 'src-tauri/src/brains.rs', 'ui/manual.html'];
+  'resources/extras/fablecut/anima-guide.md', 'resources/extras/fablecut/anima-tools.js', 'src-tauri/src/setup.rs', 'src-tauri/src/brains.rs', 'src-tauri/src/agent_tools.rs', 'ui/manual.html'];
 
 test('public_export_keeps_mixdesk_drops_previz', (t) => {
   const script = path.join(__dirname, '..', 'tools', 'public', 'remove_previz.py');

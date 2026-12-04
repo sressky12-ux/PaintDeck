@@ -26,6 +26,8 @@ const TITLE: &str = "繪匣 PaintDeck";
 struct Comfy(Mutex<Option<ComfyProc>>);
 /// 這個程式開的別張卡的 ComfyUI（設定 → 工作節點，本機的）
 struct Extras(Mutex<Vec<ComfyProc>>);
+/// 主視窗建立失敗時，系統列和單例喚醒改開瀏覽器。
+struct BrowserMode(Url);
 
 /// 關掉自己開的別張卡的 ComfyUI
 fn stop_extras(h: &AppHandle) {
@@ -125,10 +127,9 @@ fn main() {
                     open_external(&u);
                     NewWindowResponse::Deny
                 })
-                .build()?;
-            fit_window(&win);
+                .build();
 
-            let show = MenuItem::with_id(app, "show", "開啟主視窗", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "開啟繪匣", true, None::<&str>)?;
             let browser = MenuItem::with_id(app, "browser", "用瀏覽器開啟", true, None::<&str>)?;
             let repair = MenuItem::with_id(app, "setup", "安裝與修復…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "結束", true, None::<&str>)?;
@@ -142,12 +143,18 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, ev| match ev.id.as_ref() {
                     "show" => show_main(app),
-                    "browser" => open_external(&url),
+                    "browser" => {
+                        open_external(&url);
+                    }
                     "setup" => {
-                        if let (Some(w), Ok(u)) =
-                            (app.get_webview_window("main"), url.join("setup"))
-                        {
-                            let _ = w.navigate(u);
+                        if let Ok(u) = url.join("setup") {
+                            if app.try_state::<BrowserMode>().is_some() {
+                                open_external(&u);
+                                return;
+                            }
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.navigate(u);
+                            }
                         }
                         show_main(app);
                     }
@@ -165,6 +172,27 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            match win {
+                Ok(win) => fit_window(&win),
+                Err(e) => {
+                    app.manage(BrowserMode(home.clone()));
+                    let home = home.clone();
+                    std::thread::spawn(move || {
+                        let status = if open_external(&home) {
+                            "已改用系統預設瀏覽器開啟。"
+                        } else {
+                            "無法自動開啟瀏覽器，請手動開啟下列網址。"
+                        };
+                        let component = if cfg!(windows) { "WebView2" } else { "內建網頁視窗" };
+                        let msg = format!(
+                            "這台電腦的 {component} 開不起來。{status}\n\n{home}\n\n要停止生圖站，請從系統匣的繪匣圖示選「結束」。\n\n{e}"
+                        );
+                        eprintln!("{msg}");
+                        show_error(&msg);
+                    });
+                }
+            }
             Ok(())
         })
         // 按關閉（含 Alt+F4）先不關，交給網頁問要縮到系統列還是結束（ui\js\deck.js）
@@ -179,6 +207,11 @@ fn main() {
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| fail(&format!("{TITLE}啟動失敗：{e}")));
     app.run(|app, ev| {
+        if let RunEvent::ExitRequested { code: None, api, .. } = &ev {
+            if app.try_state::<BrowserMode>().is_some() {
+                api.prevent_exit();
+            }
+        }
         if let RunEvent::Exit = ev {
             if let Some(p) = app
                 .state::<Comfy>()
@@ -301,6 +334,8 @@ fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    } else if let Some(mode) = app.try_state::<BrowserMode>() {
+        open_external(&mode.0);
     }
 }
 
@@ -674,9 +709,9 @@ fn wake_running(port: u16) -> bool {
 
 // ---------------------------------------------------------------- Windows
 /// 用預設瀏覽器開（只開 http／https，其他網址一律不理）
-fn open_external(u: &Url) {
+fn open_external(u: &Url) -> bool {
     if !matches!(u.scheme(), "http" | "https") {
-        return;
+        return false;
     }
     #[cfg(windows)]
     {
@@ -692,18 +727,23 @@ fn open_external(u: &Url) {
                 std::ptr::null(),
                 std::ptr::null(),
                 SW_SHOWNORMAL,
-            );
+            ) as isize > 32
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = anima_app::pe::win::xdg_open(std::ffi::OsStr::new(u.as_str()));
+        anima_app::pe::win::xdg_open(std::ffi::OsStr::new(u.as_str())).is_ok()
     }
 }
 
 /// 跳出錯誤視窗後結束（正式版沒有黑視窗，eprintln 看不到）
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
+    show_error(msg);
+    std::process::exit(1)
+}
+
+fn show_error(msg: &str) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
@@ -720,5 +760,4 @@ fn fail(msg: &str) -> ! {
     }
     #[cfg(not(windows))]
     anima_app::pe::win::show_error(TITLE, msg);
-    std::process::exit(1)
 }

@@ -206,11 +206,13 @@
           <div class="ac-wrap hl-wrap"><div class="hl" id="promptHl" aria-hidden="true" translate="no"></div><textarea id="prompt" rows="3" spellcheck="false" placeholder="masterpiece, best quality, safe, 1girl, ...（可輸入中文找 tag；{紅|藍} 每張隨機挑一個）"></textarea><div class="ac" id="acPrompt"></div></div><div class="psec" id="promptSecs" hidden></div>
           <div class="foot"><span id="promptStats"></span><span class="foot-r"><button class="pzh-toggle" id="punctFixBtn" type="button" aria-pressed="true" title="英文 tag 後面用中文輸入法打的「，、：（）」自動換成半形「, : ( )」，不用切輸入法；中文句子裡的不動，Ctrl+Z 可以換回來">，→,</button><span class="hint-keys" title="游標放在某個 tag 上（或選取文字）再按">CTRL+↑↓ 權重</span></span></div>
           <div class="pzh" id="promptZh" hidden></div>
+          <div class="stage-prompt-preview" role="region" tabindex="0" aria-label="完整提示詞預覽"><pre id="stagePromptPreview" translate="no"></pre></div>
         </div>
         <div id="negDetails" class="neg-pane" role="tabpanel" aria-labelledby="promptTabNeg">
           <div class="ac-wrap hl-wrap"><div class="hl" id="negHl" aria-hidden="true" translate="no"></div><textarea id="negative" rows="3" spellcheck="false"></textarea><div class="ac" id="acNeg"></div></div>
           <div class="foot"><span class="foot-r"><button class="pzh-toggle" id="negZhBtn" type="button" aria-pressed="false" title="在負面提示詞框下面列出每段 tag、句子的中文：tag 查對照表，句子可以交給 AI 翻">中英對照</button></span></div>
           <div class="pzh" id="negZh" hidden></div>
+          <div class="stage-prompt-preview" role="region" tabindex="0" aria-label="完整負面提示詞預覽"><pre id="stageNegativePreview" translate="no"></pre></div>
         </div>
       </div>
       <div class="taglib" id="tagLib" hidden></div>
@@ -226,6 +228,18 @@
       <span id="genNodeWrap" hidden><span class="sub">送到</span><select id="genNode"></select></span>
       <button class="minikey txt" id="stopBtn" type="button" title="停止目前這張">停</button>
       <button class="bigkey" id="genBtn" type="button"><span class="led"></span>生成<small>CTRL + ENTER</small></button>
+    </div>
+    <div class="stage-strip-controls">
+      <div class="row gap wrap">
+        <span class="lbl">幻燈片匣</span>
+        <span class="sm" id="stageStripModel" translate="no">—</span>
+        <span class="muted sm" id="stageStripCount"></span>
+      </div>
+      <div class="row gap wrap">
+        <label class="check inline sm" title="自動在中央預覽顯示新成品"><input type="checkbox" id="stageStripFollow" checked> 自動收圖</label>
+        <button class="akey sm" id="stageStripCompare" type="button" disabled>對比最近</button>
+        <button class="akey sm" id="stageStripGallery" type="button" title="在圖庫查看成品">打開工作區</button>
+      </div>
     </div>
   </div>
 

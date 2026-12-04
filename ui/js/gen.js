@@ -17,7 +17,7 @@ import * as taglib from "./taglib.js";
 import * as speedup from "./turbo.js";
 import * as wardrobe from "./wardrobe.js";
 import * as library from "./library.js";
-import { pickFromGallery, openLightboxRecord } from "./gallery.js";
+import { pickFromGallery, openLightboxRecord, openCompare } from "./gallery.js";
 import * as deck from "./deck.js";
 import { layoutEditor } from "./layout.js";
 import * as play from "./play.js";
@@ -472,6 +472,9 @@ export function init() {
 
   // 預覽圖動作
   F("viewImg").onclick = () => S.current && openLightboxRecord(S.current, S.results);
+  F("stageStripFollow").checked = store.get("genStripFollow", true);
+  F("stageStripFollow").onchange = (e) => store.set("genStripFollow", e.currentTarget.checked);
+  F("stageStripGallery").onclick = () => app.showPage("gallery");
   F("viewActions").addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]");
     if (b && S.current && b.dataset.act !== "download") imageAction(b.dataset.act, S.current, b.dataset.act === "play" ? F("viewMore") : b);
@@ -1937,7 +1940,7 @@ export function onProgress(m) {
 }
 
 export function onPreview(blob) {
-  if (!S.pending.has(S.running)) return;
+  if (!S.pending.has(S.running) || !followStrip()) return;
   if (!F("viewSrc").hidden && (S.pending.get(S.running).sourceRevision !== viewsrc.inputRevision() || !F("maskModal").hidden || !F("initDrop").hidden)) return;
   if (S.previewUrl) URL.revokeObjectURL(S.previewUrl);
   S.previewUrl = URL.createObjectURL(blob);
@@ -1951,7 +1954,7 @@ export function onImage(job, rec) {
   if (!S.pending.has(job)) return;  // 只收從生成頁送出的圖；助手、導演台、漫畫台的圖不要混進幻燈片
   S.results.unshift(rec);
   if (S.results.length > 200) S.results.pop();
-  viewsrc.onResult(rec, S.pending.get(job).sourceRevision);
+  if (followStrip()) viewsrc.onResult(rec, S.pending.get(job).sourceRevision);
   renderStrip();
 }
 
@@ -2036,6 +2039,15 @@ export function renderStrip() {
     s.append(el("img", { src: `/thumb/${r.id}`, "data-id": r.id, class: cls, onclick: () => viewsrc.select(r) }));
     stripSeen.add(r.id);
   }
+  F("stageStripCount").textContent = `共 ${S.results.length} 張`;
+  const recent = S.results.filter((r) => !isVideo(r)).slice(0, 2);
+  const compare = F("stageStripCompare");
+  compare.disabled = recent.length < 2;
+  compare.onclick = () => openCompare(recent.map((r) => r.id));
+}
+
+function followStrip() {
+  return !F("page-gen").classList.contains("stage-split") || F("stageStripFollow").checked;
 }
 // 幻燈片匣已經出現過的圖（只有新的一張播掉進來的動畫）
 const stripSeen = new Set();

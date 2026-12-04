@@ -1,5 +1,6 @@
 import * as queue from "./queue.js";
 import { $, $$, el, modeName, debounce } from "./util.js";
+import { setWide } from "./promptzh.js";
 
 export function fmtSampler(steps, cfg, count) {
   return [steps === "" ? "" : `${steps} 步`, cfg === "" ? "" : `CFG ${cfg}`,
@@ -52,16 +53,75 @@ function watchViewer() {
   measure();
 }
 
+function initLayout(page, tasksBtn, api) {
+  const viewport = matchMedia("(min-width: 1400px)");
+
+  const panes = { prompt: $('[data-zone="bottom"]', page), tasks: $('[data-zone="right"]', page) };
+  const tabs = el("div", { class: "stage-side-tabs", role: "tablist", "aria-label": "右欄分頁", hidden: true },
+    el("button", { type: "button", class: "akey sm", role: "tab", id: "stageTabPrompt", "aria-controls": "stagePanePrompt" }, "提示詞"),
+    el("button", { type: "button", class: "akey sm", role: "tab", id: "stageTabTasks", "aria-controls": "stagePaneTasks" }, "任務匣"));
+  const [promptTab, tasksTab] = tabs.children;
+  const choices = { prompt: promptTab, tasks: tasksTab };
+  for (const [name, tab] of Object.entries(choices)) panes[name].id = tab.getAttribute("aria-controls");
+  page.prepend(tabs);
+
+  let split = false, active = "prompt";
+  function paintTasksBtn() {
+    tasksBtn.setAttribute("aria-pressed", String(split ? active === "tasks" : api.zoneOpen("right")));
+  }
+  function select(name) {
+    active = name;
+    for (const [id, tab] of Object.entries(choices)) {
+      const selected = id === name;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panes[id].hidden = split && !selected;
+    }
+    paintTasksBtn();
+  }
+  promptTab.onclick = () => select("prompt");
+  tasksTab.onclick = () => select("tasks");
+  tabs.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const next = e.key === "Home" ? "prompt" : e.key === "End" ? "tasks" : active === "prompt" ? "tasks" : "prompt";
+    select(next);
+    choices[next].focus();
+  });
+  tasksBtn.onclick = () => {
+    if (split) select(active === "prompt" ? "tasks" : "prompt");
+    else { api.toggleZone("right"); paintTasksBtn(); }
+  };
+  addEventListener("resize", debounce(paintTasksBtn, 150));
+  page.addEventListener("click", (e) => { if (e.target.closest(".dock-rail, .dock-btn")) paintTasksBtn(); });
+
+  function apply() {
+    split = viewport.matches;
+    page.classList.toggle("stage-split", split);
+    tabs.hidden = !split;
+    tasksBtn.title = split ? "切換提示詞與任務匣" : "收起／打開任務欄";
+    for (const [name, pane] of Object.entries(panes)) {
+      if (split) {
+        pane.setAttribute("role", "tabpanel");
+        pane.setAttribute("aria-labelledby", choices[name].id);
+      } else {
+        pane.removeAttribute("role");
+        pane.removeAttribute("aria-labelledby");
+      }
+    }
+    select(active);
+    syncComparison();
+  }
+  const syncComparison = () => setWide(split && page.classList.contains("on"));
+  new MutationObserver(syncComparison).observe(page, { attributes: true, attributeFilter: ["class"] });
+  viewport.addEventListener("change", apply);
+  apply();
+}
+
 export function init(api) {
   dock = api;
   queue.onJobs(renderTasks);
-  // 模式列右邊的「任務」鍵：收起／打開右邊的任務欄（固定版面 A 案）
-  const tasksBtn = $("#stageTasksBtn");
-  const paintTasksBtn = () => tasksBtn.setAttribute("aria-pressed", String(dock.zoneOpen("right")));
-  tasksBtn.onclick = () => { dock.toggleZone("right"); paintTasksBtn(); };
-  addEventListener("resize", debounce(paintTasksBtn, 150));
-  $("#page-gen").addEventListener("click", (e) => { if (e.target.closest(".dock-rail, .dock-btn")) paintTasksBtn(); });   // 按細條、« » 開關右區時同步
-  paintTasksBtn();
+  initLayout($("#page-gen"), $("#stageTasksBtn"), api);
   $("#stageJobs").onclick = (e) => {
     e.stopPropagation();
     if ($("#jobsDrawer").hidden) queue.toggle();
@@ -69,6 +129,9 @@ export function init(api) {
   const assets = $("#genAssets"), assetButton = $("#stageAssets");
   const refresh = debounce(() => {
     refreshChips();
+    const model = $("#model").selectedOptions[0]?.textContent.trim() || "—";
+    const label = $("#stageStripModel");
+    label.textContent = label.title = model;
     assetButton.setAttribute("aria-expanded", String(!!assets.querySelector('[aria-expanded="true"]')));
   }, 100);
   for (const content of $$("#page-gen .dock-grp, #stageModes")) {

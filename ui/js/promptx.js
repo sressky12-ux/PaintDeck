@@ -72,6 +72,8 @@ export function refresh() {
   const qwen = ["qwen21", "moss"].includes(ctx.family());
   const weights = highlight(ctx.prompt, F("promptHl"), qwen);
   highlight(ctx.negative, F("negHl"), qwen);
+  F("stagePromptPreview").textContent = v;
+  F("stageNegativePreview").textContent = ctx.negative.value;
 
   // 長度：tag 數、英文字數；中文字另外算
   const tags = v.split(/[,\n]/).map((s) => s.trim()).filter(Boolean).length;

@@ -4,6 +4,9 @@ import sys
 
 COMMIT = "9ab33b1104d71bc4c6753761e40466daaadc4a78"
 AGENT_URL = "https://raw.githubusercontent.com/sressky12-ux/PaintDeck/main/resources/train/agent.py"
+# KohakuMoss 版本與權重網址照 src-tauri/src/train.rs（KOHAKU_COMMIT、HEAL_URL、HEAL_SHA256）
+KOHAKU_COMMIT = "78416a26f947ea075feb1c4d48db5f069d515c02"
+KOHAKU_HEAL_SHA256 = "a844ae30c48792c42e19ac0d130691f373ee8d901d7c3868d9a82d881fd4b2c8"
 
 
 def md(text):
@@ -24,6 +27,7 @@ cells = [
 
 注意：
 - 免費 T4 只有 16GB 顯存：SDXL、Anima 可以煉；Qwen、MOSS、Krea 很勉強；H3 不行。
+- 煉 MOSS 想用 KohakuMoss 引擎：到第 2 格後面的設定，把 **KOHAKUMOSS** 勾起來（顯卡建議 L4 以上；多裝約 10 分鐘）。沒勾就不會裝。
 - 這個分頁要一直開著。關掉、閒置太久或用滿時數，Colab 會收回機器，訓練會停在一半。
 - 煉完記得「執行階段 → 中斷連線並刪除執行階段」。
 """),
@@ -45,6 +49,47 @@ if not os.path.isfile("/content/ai-toolkit/run.py"):
 !cd /content/ai-toolkit && grep -v '^scipy' requirements.txt > requirements_colab.txt && pip install -q -r requirements_colab.txt
 !python -c "import torch, diffusers; print('torch', torch.__version__, '顯卡', torch.cuda.is_available())"
 """),
+    code("""
+#@title 2b. MOSS 用 KohakuMoss 引擎才勾：安裝引擎＋下載權重（約 10 分鐘）
+KOHAKUMOSS = False  # @param {type:"boolean"}
+import hashlib, os, subprocess
+KM_REPO = "/content/KohakuMossTrainer"
+KM_VENV = "/content/km-venv"
+KM_WEIGHTS = "/content/moss_weights"
+KM_FILES = {
+    "diffusion_models/moss_image_heal_int8_convrot.safetensors":
+        "https://huggingface.co/KBlueLeaf/MOSS-Image-heal/resolve/main/comfyui/moss_image_heal_int8_convrot.safetensors",
+    "text_encoders/qwen3.5_9b_w4a8_gptq.safetensors":
+        "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/ee64003102c8470ee32501cf883419235db81884/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+    "vae/flux2-vae.safetensors":
+        "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/ee64003102c8470ee32501cf883419235db81884/vae/flux2-vae.safetensors",
+}
+if not KOHAKUMOSS:
+    print("沒勾 KOHAKUMOSS，略過（MOSS 專案會因為小幫手沒回報 KohakuMoss 而擋下，不會偷偷改用 ai-toolkit）")
+else:
+    if not os.path.isdir(KM_REPO + "/.git"):
+        subprocess.run(["git", "clone", "-q", "https://github.com/KohakuBlueleaf/KohakuMossTrainer", KM_REPO], check=True)
+    subprocess.run(["git", "-C", KM_REPO, "fetch", "-q", "origin", "KOHAKU_COMMIT_HERE"])
+    subprocess.run(["git", "-C", KM_REPO, "checkout", "-q", "KOHAKU_COMMIT_HERE"], check=True)
+    if not os.path.isfile(KM_VENV + "/bin/kogine"):
+        subprocess.run(["python3", KM_REPO + "/scripts/colab/setup.py", "--venv", KM_VENV], check=True)
+    assert os.path.isfile(KM_VENV + "/bin/kogine"), "KohakuMoss 安裝失敗：往上找錯誤訊息"
+    subprocess.run(["apt-get", "-qq", "install", "-y", "aria2"], stdout=subprocess.DEVNULL, check=True)
+    for rel, url in KM_FILES.items():
+        dst = f"{KM_WEIGHTS}/{rel}"
+        if os.path.isfile(dst) and not os.path.isfile(dst + ".aria2"):
+            continue
+        folder, name = os.path.split(dst)
+        os.makedirs(folder, exist_ok=True)
+        subprocess.run(["aria2c", "-q", "-x", "16", "-s", "16", "-c", "-d", folder, "-o", name, url], check=True)
+        assert os.path.isfile(dst) and not os.path.isfile(dst + ".aria2"), f"下載失敗：{rel}"
+    h = hashlib.sha256()
+    with open(f"{KM_WEIGHTS}/diffusion_models/moss_image_heal_int8_convrot.safetensors", "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 24), b""):
+            h.update(chunk)
+    assert h.hexdigest() == "KOHAKU_HEAL_SHA256_HERE", "heal 檔案校驗不符，刪掉 /content/moss_weights 重跑"
+    print("✅ KohakuMoss 和權重都就緒")
+""".replace("KOHAKU_COMMIT_HERE", KOHAKU_COMMIT).replace("KOHAKU_HEAL_SHA256_HERE", KOHAKU_HEAL_SHA256)),
     code(f"""
 #@title 3. 開訓練小幫手和通道，印出網址與口令
 import os, re, secrets, subprocess, time, urllib.request
@@ -54,9 +99,13 @@ if not os.path.isfile("/content/cloudflared"):
     urllib.request.urlretrieve("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "/content/cloudflared")
     os.chmod("/content/cloudflared", 0o755)
 TOKEN = secrets.token_urlsafe(18)
+env = dict(os.environ)
+if KOHAKUMOSS:
+    # 小幫手看到這三個環境變數、而且 kogine 存在，/status 才會回報 kohaku
+    env.update(KOHAKU_REPO="/content/KohakuMossTrainer", KOHAKU_KOGINE="/content/km-venv/bin/kogine", KOHAKU_WEIGHTS="/content/moss_weights")
 agent = subprocess.Popen(["python3", "/content/agent.py", "--host", "127.0.0.1", "--port", "8000", "--token", TOKEN,
                           "--work", "/content/train_work", "--toolkit", "/content/ai-toolkit", "--python", "python3"],
-                         stdout=open("/content/agent.log", "w"), stderr=subprocess.STDOUT)
+                         stdout=open("/content/agent.log", "w"), stderr=subprocess.STDOUT, env=env)
 # --protocol http2：預設的 QUIC 從 Colab 往外只有約 55KB/s，http2 實測 37.9MB/s（2026-11-28）
 tunnel = subprocess.Popen(["/content/cloudflared", "tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://127.0.0.1:8000"],
                           stdout=open("/content/tunnel.log", "w"), stderr=subprocess.STDOUT)

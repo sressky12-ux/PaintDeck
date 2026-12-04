@@ -27,13 +27,16 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
             ("text_encoders", "CLIPLoader", "clip_name"),
         ];
         for (k, node, field) in wanted {
-            match c.options(node, field).await {
+            match c.options_checked(node, field).await {
                 Ok(v) => {
                     models.insert(k.into(), Value::Array(v));
                 }
                 Err(e) => {
-                    models.insert("error".into(), json!(e.0));
-                    break;
+                    let disconnected = matches!(e, crate::comfy::ComfyGetError::Transport(_));
+                    models.entry("error").or_insert_with(|| json!(crate::comfy::ComfyError::from(e).0));
+                    if disconnected {
+                        break;
+                    }
                 }
             }
         }
@@ -1039,6 +1042,49 @@ pub async fn cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
 }
 
 // ---------------------------------------------------------------- 系統狀態
+fn pick_nvidia_vram<'a>(
+    cards: &'a [crate::gpu::NvidiaVram],
+    comfy_name: &str,
+) -> Option<&'a crate::gpu::NvidiaVram> {
+    // ComfyUI 可能在名稱前加上「cuda:0 」。
+    let name = comfy_name.trim();
+    let name = name
+        .strip_prefix("cuda:")
+        .and_then(|s| s.split_once(char::is_whitespace))
+        .map_or(name, |(_, model)| model.trim_start());
+    let mut matches = cards.iter().filter(|card| card.name.eq_ignore_ascii_case(name));
+    match (matches.next(), matches.next()) {
+        (Some(card), None) => Some(card),
+        _ => cards.first(),
+    }
+}
+
+fn system_vram(device: Option<&Value>, cards: &[crate::gpu::NvidiaVram]) -> Option<Value> {
+    let device_data = device.unwrap_or(&Value::Null);
+    let comfy_name = device_data["name"]
+        .as_str()
+        .unwrap_or("")
+        .split(" : ")
+        .next()
+        .unwrap_or("");
+    let (name, total, free, source) = match pick_nvidia_vram(cards, comfy_name) {
+        Some(card) => (
+            card.name.as_str(),
+            json!(card.total_bytes),
+            json!(card.total_bytes.saturating_sub(card.used_bytes)),
+            "nvidia-smi",
+        ),
+        None => {
+            let device = device?;
+            (comfy_name, device["vram_total"].clone(), device["vram_free"].clone(), "comfyui")
+        }
+    };
+    Some(json!({
+        "name": name, "total": total, "free": free, "source": source,
+        "torch_total": device_data["torch_vram_total"], "torch_free": device_data["torch_vram_free"],
+    }))
+}
+
 pub async fn system(State(app): State<Shared>) -> ApiResult {
     let live = app.comfy.live();
     let mut out = json!({"version": VERSION, "online": live.online, "pe": app.pe.status(), "comfy_url": app.comfy.url()});
@@ -1056,29 +1102,89 @@ pub async fn system(State(app): State<Shared>) -> ApiResult {
         };
         out["disk"] = json!({"path": drive, "free": free, "total": total});
     }
+    let mut device = None;
     if live.online {
         match app.comfy.get("/system_stats").await {
             Ok(st) => {
                 let sys = &st["system"];
                 out["ram"] = json!({"total": sys["ram_total"], "free": sys["ram_free"]});
                 out["comfy_version"] = sys["comfyui_version"].clone();
-                let devs = st["devices"].as_array().cloned().unwrap_or_default();
-                if let Some(d) = devs.iter().find(|d| d["type"] == "cuda").or(devs.first()) {
-                    let name = d["name"]
-                        .as_str()
-                        .unwrap_or("")
-                        .split(" : ")
-                        .next()
-                        .unwrap_or("")
-                        .to_string();
-                    out["vram"] = json!({"name": name, "total": d["vram_total"], "free": d["vram_free"],
-                                         "torch_total": d["torch_vram_total"], "torch_free": d["torch_vram_free"]});
+                if let Some(devs) = st["devices"].as_array() {
+                    device = devs.iter().find(|d| d["type"] == "cuda").or(devs.first()).cloned();
                 }
             }
             Err(e) => out["error"] = json!(e.0),
         }
     }
+    if let Some(vram) = system_vram(device.as_ref(), &crate::gpu::nvidia_vram().await) {
+        out["vram"] = vram;
+    }
     ok(out)
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+    use crate::gpu::NvidiaVram;
+
+    fn card(index: u32, name: &str, total_bytes: u64, used_bytes: u64) -> NvidiaVram {
+        NvidiaVram { index, name: name.into(), used_bytes, total_bytes }
+    }
+
+    #[test]
+    fn picks_unique_nvidia_model_or_first_card() {
+        let mut cards = vec![
+            card(0, "NVIDIA RTX A4000", 16000, 2000),
+            card(1, "NVIDIA GeForce RTX 3070", 8000, 3000),
+        ];
+        assert_eq!(pick_nvidia_vram(&cards, "cuda:0 NVIDIA GeForce RTX 3070"), Some(&cards[1]));
+        assert_eq!(pick_nvidia_vram(&cards, "nvidia geforce rtx 3070"), Some(&cards[1]));
+        assert_eq!(pick_nvidia_vram(&cards, "AMD Radeon"), Some(&cards[0]));
+        cards.push(card(2, "NVIDIA GeForce RTX 3070", 8000, 4000));
+        assert_eq!(pick_nvidia_vram(&cards, "NVIDIA GeForce RTX 3070"), Some(&cards[0]));
+    }
+
+    #[test]
+    fn nvidia_vram_replaces_comfy_totals_and_works_offline() {
+        let device = json!({
+            "name": "cuda:0 NVIDIA GeForce RTX 3070 : cudaMallocAsync",
+            "vram_total": 7999, "vram_free": 6555, "torch_vram_total": 900, "torch_vram_free": 500,
+        });
+        let cards = [
+            card(0, "NVIDIA RTX A4000", 16000, 20000),
+            card(1, "NVIDIA GeForce RTX 3070", 8000, 3000),
+        ];
+        assert_eq!(
+            system_vram(Some(&device), &cards),
+            Some(json!({
+                "name": "NVIDIA GeForce RTX 3070", "total": 8000, "free": 5000,
+                "torch_total": 900, "torch_free": 500, "source": "nvidia-smi",
+            })),
+        );
+        assert_eq!(
+            system_vram(None, &cards),
+            Some(json!({
+                "name": "NVIDIA RTX A4000", "total": 16000, "free": 0,
+                "torch_total": null, "torch_free": null, "source": "nvidia-smi",
+            })),
+        );
+    }
+
+    #[test]
+    fn keeps_comfy_vram_without_nvidia_readings() {
+        let device = json!({
+            "name": "AMD Radeon : allocator",
+            "vram_total": 7999, "vram_free": 6555, "torch_vram_total": 900, "torch_vram_free": 500,
+        });
+        assert_eq!(
+            system_vram(Some(&device), &[]),
+            Some(json!({
+                "name": "AMD Radeon", "total": 7999, "free": 6555,
+                "torch_total": 900, "torch_free": 500, "source": "comfyui",
+            })),
+        );
+        assert_eq!(system_vram(None, &[]), None);
+    }
 }
 
 /// 叫 ComfyUI 卸載模型、清顯存（下一張會重新載入，比較慢）

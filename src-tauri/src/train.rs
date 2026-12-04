@@ -792,12 +792,12 @@ pub fn kohaku_auto_params(kind: &str, images: usize, level: &str) -> Value {
     })
 }
 
-/// 6 GB 檔位還沒實測。
+/// 6 GB 檔位還沒實測。8 GB 卡直接用 12g 檔：RTX 3070 實測（2026-12-04，187 張 1344×704）
+/// 8g 6.93 s/step、12g 5.92 s/step，峰值只多 0.3 GB（2.67 GB）；開煉前本來就會叫 ComfyUI 放顯存。
+/// 8g 檔仍可在參數頁手動選。
 pub fn kohaku_vram_layer(vram_gb: f64) -> &'static str {
     if vram_gb <= 7.0 {
         "vram_6g"
-    } else if vram_gb <= 10.0 {
-        "vram_8g"
     } else if vram_gb <= 14.0 {
         "vram_12g"
     } else if vram_gb <= 20.0 {
@@ -1130,8 +1130,8 @@ mod tests {
 
     #[test]
     fn kohaku_vram_map() {
-        for (gb, layer) in [(6.0, "vram_6g"), (8.0, "vram_8g"), (12.0, "vram_12g"), (16.0, "vram_16g"), (24.0, "vram_24g"),
-                            (7.0, "vram_6g"), (10.0, "vram_8g"), (14.0, "vram_12g"), (20.0, "vram_16g")] {
+        for (gb, layer) in [(6.0, "vram_6g"), (8.0, "vram_12g"), (12.0, "vram_12g"), (16.0, "vram_16g"), (24.0, "vram_24g"),
+                            (7.0, "vram_6g"), (10.0, "vram_12g"), (14.0, "vram_12g"), (20.0, "vram_16g")] {
             assert_eq!(kohaku_vram_layer(gb), layer);
         }
     }
@@ -1154,7 +1154,7 @@ mod tests {
         let p = json!({"kind": "character", "trigger": "xiaokechr", "kohaku_params": {"steps": 800}});
         let (data, train) = kohaku_configs(&p, &kohaku_test_paths());
         let layers: Vec<_> = train.lines().filter(|l| l.starts_with("use_config(")).collect();
-        assert_eq!(layers, ["_base/base_lora", "algo/algo_lora", "data/data_folder_nl", "vram/vram_8g", "precision/precision_bf16"]
+        assert_eq!(layers, ["_base/base_lora", "algo/algo_lora", "data/data_folder_nl", "vram/vram_12g", "precision/precision_bf16"]
             .map(|suffix| format!(r#"use_config("F:\\AI 引擎\\repo/configs/moss/{suffix}.py")"#)));
         for line in [
             "STEPS = 800", "SAVE_EVERY = 200", "DIM = 16", "ALPHA = 16.0", "FLIP = False",

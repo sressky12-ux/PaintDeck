@@ -11,14 +11,21 @@ async fn station(name: &str) -> String {
 
 /// 同 station，但不清資料根目錄（測試要先放好舊資料再開站時用）
 async fn station_keep(name: &str) -> String {
+    // port 9（discard）沒有 ComfyUI：伺服器會當成離線
+    serve_station(station_app(name, "http://127.0.0.1:9").await).await
+}
+
+async fn station_app(name: &str, comfy_url: &str) -> anima_app::server::Shared {
     let root = std::env::temp_dir().join("anima_route_test").join(name);
     std::fs::create_dir_all(&root).unwrap();
     let web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("ui");
     let paths = anima_app::paths::Paths::new(&root, &web, Some(root.join("comfy")));
-    // port 9（discard）沒有 ComfyUI：伺服器會當成離線
-    let app = anima_app::server::start(paths, "http://127.0.0.1:9")
+    anima_app::server::start(paths, comfy_url)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn serve_station(app: anima_app::server::Shared) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(anima_app::server::serve_on(
@@ -52,6 +59,52 @@ async fn state_works_without_comfy() {
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["online"], false);
+}
+
+#[tokio::test]
+async fn state_lists_loras_after_individual_node_errors() {
+    use axum::extract::{Path, WebSocketUpgrade};
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::{Json, Router};
+
+    let comfy = Router::new()
+        .route("/ws", get(|ws: WebSocketUpgrade| async {
+            ws.on_upgrade(|mut socket| async move {
+                while socket.recv().await.is_some() {}
+            })
+        }))
+        .route("/object_info/{node}", get(|Path(node): Path<String>| async move {
+            let body = match node.as_str() {
+                "UNETLoader" => json!({}),
+                "CheckpointLoaderSimple" => {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!("checkpoint error")));
+                }
+                "LoraLoaderModelOnly" => json!({node: {"input": {"required": {
+                    "lora_name": [["external/lines.safetensors"]]
+                }}}}),
+                "KSampler" => json!({node: {"input": {"required": {
+                    "sampler_name": [["euler"]], "scheduler": [["simple"]]
+                }}}}),
+                _ => json!({node: {}}),
+            };
+            (StatusCode::OK, Json(body))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, comfy).await.unwrap() });
+
+    let app = station_app("state_node_errors", &url).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !app.comfy.live().online {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let base = serve_station(app).await;
+    let v = import_get(&base, "/api/state").await;
+    assert_eq!(v["models"]["error"], "ComfyUI 沒有 UNETLoader 節點");
+    assert_eq!(v["models"]["loras"][0]["name"], "external/lines.safetensors");
+    assert_eq!(v["models"]["samplers"], json!(["euler"]));
 }
 
 #[tokio::test]
