@@ -234,6 +234,8 @@ fn pe_core_matches_python() {
             Some(Delta::Done) => json!(["done", null]),
             Some(Delta::Content(t)) => json!(["content", t]),
             Some(Delta::Reasoning(t)) => json!(["reasoning", t]),
+            Some(Delta::Refusal(t)) => json!(["refusal", t]),
+            Some(Delta::FinishReason(fr)) => json!(["finish_reason", fr]),
             Some(Delta::Timings(v)) => json!(["timings", v]),
         };
         check(&mut fails, "sse_delta", &c[0], &c[1], &got);

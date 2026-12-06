@@ -1,6 +1,6 @@
 // 導演台：長劇情 → AI 分段 → 每段第一格＋圖生影片 → 接成長片；角色設定卡（多視圖設定圖）
 // 後端在 src-tauri\src\server\api_director.rs；背景工作的進度從 websocket 收 type=director／director_llm
-import { $, api, el, toast, debounce, openModal, pickFile, uploadFile, store } from "./util.js";
+import { $, api, el, toast, debounce, openModal, pickFile, uploadFile, store, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { pickFromGallery, openLightbox } from "./gallery.js";
 import * as gen from "./gen.js";
 import { layoutEditor } from "./layout.js";
@@ -186,7 +186,7 @@ const STATUS = { running: ["生成中", "amb"], done: ["已採用", "g"], review
 
 function thumbOf(seg) {
   if (seg.frame_lock) return `/input/${encodeURIComponent(seg.frame_lock)}`;
-  if (seg.frame_id) return `/thumb/${seg.frame_id}`;
+  if (seg.frame_id) return galleryThumbUrl(seg.frame_id);
   if (seg.frame_image) return `/input/${encodeURIComponent(seg.frame_image)}`;
   return null;
 }
@@ -215,7 +215,7 @@ function segCard(seg, i) {
     th ? el("img", { src: th, alt: "第一格", loading: "lazy" }) : el("span", { class: "muted sm" }, seg.continue && i > 0 ? "接上一段最後一格" : "第一格"));
   if (seg.frame_id) frameBox.onclick = () => openRec(seg.frame_id);
   const vidBox = el("div", { class: "dir-thumb vid", title: "影片" },
-    seg.video_id ? el("video", { src: `/img/${seg.video_id}`, poster: `/thumb/${seg.video_id}`, controls: true, preload: "none", playsinline: true })
+    seg.video_id ? el("video", { src: galleryImgUrl(seg.video_id), poster: galleryThumbUrl(seg.video_id), controls: true, preload: "none", playsinline: true })
       : el("span", { class: "muted sm" }, "影片"));
 
   const btn = (label, fn, cls = "akey sm", tip = "") => el("button", { type: "button", class: cls, title: tip, disabled: running, onclick: fn }, label);
@@ -324,7 +324,7 @@ function renderSegs() {
   fin.innerHTML = "";
   if (P?.final?.id) {
     fin.append(el("div", { class: "row gap" }, el("b", {}, "成片"), el("span", { class: "muted sm" }, `${P.final.segments || segs.length} 段接成一支，已存進圖庫`)),
-      el("video", { src: `/img/${P.final.id}`, poster: `/thumb/${P.final.id}`, controls: true, preload: "metadata", playsinline: true }));
+      el("video", { src: galleryImgUrl(P.final.id), poster: galleryThumbUrl(P.final.id), controls: true, preload: "metadata", playsinline: true }));
   }
 }
 
@@ -477,7 +477,7 @@ function initChars() {
     try { const r = await uploadFile(f); await setSrc(r, `/input/${encodeURIComponent(r.name)}`); } catch (e) { toast(e.message, "err"); }
   };
   F("dcSrcGal").onclick = () => pickFromGallery(async (rec) => {
-    try { const r = await api("/api/to_input", { json: { id: rec.id } }); await setSrc(r, `/thumb/${rec.id}`); } catch (e) { toast(e.message, "err"); }
+    try { const r = await api("/api/to_input", { json: { id: rec.id } }); await setSrc(r, galleryThumbUrl(rec.id)); } catch (e) { toast(e.message, "err"); }
   });
   F("dcSheetGal").onclick = () => pickFromGallery(async (rec) => {
     try { await saveChar({ sheet_id: rec.id }); toast("設定圖換好了", "ok"); } catch (e) { toast(e.message, "err"); }

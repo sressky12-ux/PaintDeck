@@ -3,7 +3,8 @@
 //! 不真的刪除：移到回收區是搬進 output\AnimaWeb\_trash（檔名前面加圖庫編號），可以還原；
 //! 「清空」是丟進 Windows 資源回收筒，還救得回來。
 use super::{
-    bad, basename, blocking, file_response, internal, not_found, ok, ApiResult, Body, Shared,
+    bad, basename, blocking, file_response, file_response_checked, internal, not_found, ok,
+    ApiResult, Body, Shared,
 };
 use crate::db::{GalleryQuery, Row};
 use crate::imgmeta;
@@ -12,7 +13,7 @@ use crate::paths::Paths;
 use crate::py::{self, now, truthy};
 use axum::body::Body as HttpBody;
 use axum::extract::{Multipart, Path as UrlPath, Query, State};
-use axum::http::header;
+use axum::http::{header, HeaderMap};
 use axum::response::IntoResponse;
 use axum::Json;
 use futures_util::StreamExt;
@@ -287,9 +288,13 @@ fn purge(app: &Shared, recs: &[Row]) -> Result<usize, super::ApiError> {
         if gone.contains(&abs) || !p.exists() {
             app.db
                 .run("UPDATE images SET deleted=2 WHERE id=?", [id_of(r)])?;
-            let t = app.paths.thumbs.join(format!("{}.webp", id_of(r)));
-            if t.exists() {
-                let _ = std::fs::remove_file(t); // 縮圖是快取，隨時能重做
+            for t in [
+                thumb_file(app, id_of(r)),
+                app.paths.thumbs.join(format!("{}.webp", id_of(r))),
+            ] {
+                if t.exists() {
+                    let _ = std::fs::remove_file(t); // 縮圖是快取，隨時能重做
+                }
             }
             n += 1;
         }
@@ -537,12 +542,16 @@ pub async fn export_zip(State(app): State<Shared>, Body(body): Body) -> ApiResul
         .into_response())
 }
 
-pub async fn img(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
+pub async fn img(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult {
     let r = app.db.image(id)?.ok_or_else(|| not_found("找不到"))?;
     if !file_of(&app.paths, &r).exists() && recover(&app, &r).await {
         // 從 ComfyUI 要回來了，直接往下讀（file_of 會拿到新位置）
     }
-    file_response(file_of(&app.paths, &r), Some("max-age=31536000")).await
+    file_response_checked(file_of(&app.paths, &r), &headers, Some("no-cache")).await
 }
 
 /// PIL Image.thumbnail 的尺寸算法：只縮不放，保持比例，四捨五入取最接近原比例的整數
@@ -624,9 +633,37 @@ pub fn thumb_source(app: &super::App, id: i64) -> Result<PathBuf, super::ApiErro
     Ok(src)
 }
 
-pub async fn thumb(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
-    let dst = app.paths.thumbs.join(format!("{id}.webp"));
-    if !dst.exists() {
+/// 縮圖快取檔路徑：加上資料庫世代碼前綴，重裝重建 DB 時不會誤讀舊安裝殘留的 {id}.webp
+fn thumb_file(app: &super::App, id: i64) -> PathBuf {
+    app.paths
+        .thumbs
+        .join(format!("{}_{id}.webp", app.db.epoch()))
+}
+
+fn thumb_is_stale(src: &Path, dst: &Path) -> bool {
+    let (Ok(sm), Ok(dm)) = (
+        std::fs::metadata(src).and_then(|m| m.modified()),
+        std::fs::metadata(dst).and_then(|m| m.modified()),
+    ) else {
+        return true;
+    };
+    sm > dm
+}
+
+pub async fn thumb(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult {
+    let dst = thumb_file(&app, id);
+    let needs_build = if !dst.exists() {
+        true
+    } else if let Ok(src) = thumb_source(&app, id) {
+        thumb_is_stale(&src, &dst)
+    } else {
+        false
+    };
+    if needs_build {
         let mut src = thumb_source(&app, id);
         if src.is_err() {
             // 檔案不在生圖站認定的 output（換過 ComfyUI、output 指到別處）：先問 ComfyUI 要回來
@@ -642,7 +679,7 @@ pub async fn thumb(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiR
             .await
             .map_err(|e| internal(format!("做縮圖失敗：{e}")))?;
     }
-    file_response(dst, Some("max-age=31536000")).await
+    file_response_checked(dst, &headers, Some("no-cache")).await
 }
 
 // ---------------------------------------------------------------- 上傳／送到輸入

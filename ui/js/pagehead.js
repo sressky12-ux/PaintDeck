@@ -85,8 +85,9 @@ export function listPill(list, extras = [], { label, max = 18, at } = {}) {
   // 先在要放膠囊的地方做記號：at 可能是等一下要搬進彈出窗的按鈕
   const mark = document.createComment("pill");
   (at || list).before(mark);
+  // :scope：只看清單自己的子項；不加的話頁面本身的 .page.on 也算祖先，永遠抓到第一個項目
   const pill = makePill(list, [el("div", { class: "row gap wrap proj-acts" }, ...extras.filter(Boolean)), list],
-    { label, at: mark, watch: list, getText: () => pillText(list.querySelector(".on b, .on")?.textContent, max) });
+    { label, at: mark, watch: list, getText: () => pillText((list.querySelector(":scope > .on b") || list.querySelector(":scope > .on"))?.textContent, max) });
   mark.remove();
   return pill;
 }

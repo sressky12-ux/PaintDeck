@@ -141,7 +141,7 @@ pub async fn video(State(app): State<Shared>, req: Request) -> ApiResult {
     let v = app.mixdesk.video_of(&song).ok_or_else(|| super::not_found("這首還沒有設定影片"))?;
     if let Some(id) = v.strip_prefix("gallery:") {
         let id: i64 = id.trim().parse().map_err(|_| bad(format!("影片編號看不懂：{v}")))?;
-        return Ok(Redirect::temporary(&format!("/img/{id}")).into_response());
+        return Ok(Redirect::temporary(&format!("/img/{id}?v={}", app.db.epoch())).into_response());
     }
     let mut p = PathBuf::from(&v);
     if p.is_relative() {

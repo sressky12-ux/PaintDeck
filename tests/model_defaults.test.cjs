@@ -65,6 +65,7 @@ function load(initial = {}) {
     },
   };
   const code = [
+    line('const activeModels ='),
     line('const fam ='),
     line('const isFastSdxl ='),
     'const MOSS_FAST = { is: (n) => /moss_speed_dmd/i.test(n), steps: 10, normal: 25 };',

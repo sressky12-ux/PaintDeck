@@ -2,7 +2,7 @@
 // 起手式 → 素材板（每個素材選用途）＋分鏡卡 → 網頁組成 H3 官方格式提示詞 → 雲端或這台電腦出片，成品進圖庫。
 // 後端：src-tauri\src\h3.rs（h3_mode "board" 組節點圖）、server\api_h3.rs（/api/h3/*）、server\api_cloud.rs（雲端功能包、上傳素材、送圖收成品）。
 // 設計在 design\H3素材板_設計.md；舊範本 resources\h3\templates.json 收在「舊範本」下拉（由 E:\AI\minimax_h3\templates_lib\make_templates.py 產生）。
-import { $$, el, api, toast, store, fileB64 } from "./util.js";
+import { $$, el, api, toast, store, fileB64, galleryThumbUrl } from "./util.js";
 import { pickFromGallery, openLightboxRecord } from "./gallery.js";
 import { app } from "./state.js";
 import * as agent from "./agent.js";
@@ -1287,7 +1287,7 @@ function addOutRec(rec) {
   const box = F("h3Out");
   if (outs.length === 1) box.replaceChildren();
   box.prepend(el("div", { class: "h3-outcell" },
-    el("button", { type: "button", class: "h3-thumb", title: "打開", onclick: () => openLightboxRecord(rec, outs) }, el("img", { src: `/thumb/${rec.id}`, alt: "", loading: "lazy" })),
+    el("button", { type: "button", class: "h3-thumb", title: "打開", onclick: () => openLightboxRecord(rec, outs) }, el("img", { src: galleryThumbUrl(rec.id), alt: "", loading: "lazy" })),
     btn("接著拍", () => continueFrom(rec), "akey sm", "新的一支：從這支的結尾接著拍")));
 }
 

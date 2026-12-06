@@ -794,6 +794,48 @@ pub fn family_of(roots: &[PathBuf], name: &str) -> &'static str {
     resolve(roots, name).map(|p| detect(&p)).unwrap_or(OTHER)
 }
 
+/// 僅限遠端 ComfyUI 節點、且本機沒有同名檔案可讀檔頭時的檔名推測（盡量精準、寧缺勿濫）。
+pub fn family_from_name(name: &str) -> &'static str {
+    let b = name.replace('\\', "/").to_lowercase();
+    if b.contains("minimax") && (b.contains("image") || b.contains("mmimage")) {
+        MMIMG
+    } else if b.contains("moss") {
+        MOSS
+    } else if b.contains("qwen") && (b.contains("2.1") || b.contains("2_1") || b.contains("21") || b.contains("image_2") || b.contains("image-2")) {
+        QWEN21
+    } else if b.contains("krea2") || b.contains("krea_2") || b.contains("krea-2") || b.contains("krea 2") {
+        KREA2
+    } else if b.contains("anima") {
+        ANIMA
+    } else if b.contains("sdxl") || b.contains("pony") || b.contains("illustrious") || b.contains("noobai") || b.contains("animagine") {
+        SDXL
+    } else if b.contains("flux") {
+        FLUX
+    } else if b.contains("sd3") {
+        SD3
+    } else if b.contains("sd15") || b.contains("sd1.5") || b.contains("sd_1.5") {
+        SD15
+    } else {
+        OTHER
+    }
+}
+
+/// 遠端節點模型家族：本機剛好有同名檔時仍以檔頭為準，找不到才從遠端檔名推測
+pub fn family_of_remote(roots: &[PathBuf], name: &str) -> &'static str {
+    match family_of(roots, name) {
+        OTHER => family_from_name(name),
+        f => f,
+    }
+}
+
+/// 遠端節點 LoRA 家族：本機檔頭 → lora_meta base_model → 子資料夾／檔名推測
+pub fn lora_family_remote(roots: &[PathBuf], name: &str, meta: Option<&serde_json::Value>) -> &'static str {
+    match lora_family(roots, name, meta) {
+        OTHER => family_from_name(name),
+        f => f,
+    }
+}
+
 /// Civitai 寫的底模（baseModel，例如 "Anima"、"MOSS Image"）對到內建家族；
 /// "Qwen" 不寫 2.1 的是第一代 Qwen-Image，架構不同，不猜
 pub fn from_base_model(base: &str) -> Option<&'static str> {
@@ -2070,5 +2112,20 @@ mod tests {
         let h = read_header(Path::new(&f)).expect("讀不到檔頭");
         println!("{} 個權重，家族＝{}，影片＝{}，H3＝{}，LTX＝{}", h.keys.len(), classify_with(&h.keys, Some(&h.meta)), is_video_keys(&h.keys), is_h3_keys(&h.keys), is_ltx_keys(&h.keys));
         assert_eq!(classify_with(&h.keys, Some(&h.meta)), OTHER);
+    }
+
+    #[test]
+    fn family_from_name_for_remote_nodes() {
+        assert_eq!(family_from_name("anima-turbo-v1.1.safetensors"), ANIMA);
+        assert_eq!(family_from_name("moss/moss_image_sft_int8_convrot.safetensors"), MOSS);
+        assert_eq!(family_from_name("qwen_image_2.1_turbo_int8_convrot.safetensors"), QWEN21);
+        assert_eq!(family_from_name("minimax_h3_image_bf16.safetensors"), MMIMG);
+        assert_eq!(family_from_name("krea2_dev.safetensors"), KREA2);
+        assert_eq!(family_from_name("illustriousXL_v20.safetensors"), SDXL);
+        assert_eq!(family_from_name("flux1-dev.safetensors"), FLUX);
+        assert_eq!(family_from_name("mystery_model.safetensors"), OTHER);
+        // 遠端 LoRA 可從資料夾名稱推測家族
+        assert_eq!(lora_family_remote(&[], "moss\\char_a.safetensors", None), MOSS);
+        assert_eq!(lora_family_remote(&[], "custom_style.safetensors", None), OTHER);
     }
 }

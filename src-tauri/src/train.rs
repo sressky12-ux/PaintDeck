@@ -324,6 +324,9 @@ pub fn list(dir: &Path) -> Vec<Value> {
 
 /// 兩種引擎共用強度倍率、取整方式和步數說明，各自決定上下限與存檔間隔。
 fn training_steps(images: usize, level: &str, per: f64, unit: &str, lo: f64, hi: f64) -> (u64, String) {
+    if level == "smoke" {
+        return (100, "試跑模式：固定 100 步（先確認資料、模型與環境能跑通，不建議直接當成品）".into());
+    }
     let (mult, level_name) = match level {
         "light" => (0.6, "輕"),
         "full" => (1.5, "充分"),
@@ -353,7 +356,9 @@ pub fn auto_params(fam: &Fam, kind: &str, images: usize, level: &str) -> Value {
     let (lo, hi) = if fam.video { (1000.0, 8000.0) } else { (500.0, 6000.0) };
     let unit = if fam.video { "段" } else { "張" };
     let (steps, mut why) = training_steps(images, level, per, unit, lo, hi);
-    let epochs = if steps <= 1500 {
+    let epochs = if level == "smoke" {
+        1
+    } else if steps <= 1500 {
         5
     } else if steps <= 3000 {
         8
@@ -411,17 +416,24 @@ pub fn near_dupes(hashes: &[(String, u64)], max_bits: u32) -> Vec<(String, Strin
     out
 }
 
-/// 把一張原圖整理進專案資料夾：透明底鋪白、縮到約 100 萬像素（置中裁到 64 的倍數）、存成 NNNN.png。原圖不動。
+/// 把一張原圖整理進專案資料夾：先依 EXIF 轉正、透明底鋪白、縮到約 100 萬像素（置中裁到 64 的倍數）、存成 NNNN.png。
+/// 若原圖旁有同名 `.mask.png`，會套用同一方向與裁切一起存成 NNNN.mask.png。原圖不動。
 pub fn import_image(src: &Path, dst_dir: &Path, index: usize) -> Result<Value, String> {
+    use image::ImageDecoder;
     let open = || image::ImageReader::open(src).and_then(image::ImageReader::with_guessed_format).map_err(|e| format!("打不開：{e}"));
-    let (sw, sh) = open()?.into_dimensions().map_err(|_| "這個檔不是看得懂的圖片".to_string())?;
-    if sw == 0 || sh == 0 {
+    let mut dec = open()?.into_decoder().map_err(|_| "這個檔不是看得懂的圖片".to_string())?;
+    let (raw_w, raw_h) = dec.dimensions();
+    if raw_w == 0 || raw_h == 0 {
         return Err("這個檔不是看得懂的圖片".into());
     }
-    if u64::from(sw) * u64::from(sh) > MAX_SRC_PX {
-        return Err(format!("圖太大（{sw}×{sh}，超過 5000 萬像素），請先縮小再放進來"));
+    if u64::from(raw_w) * u64::from(raw_h) > MAX_SRC_PX {
+        return Err(format!("圖太大（{raw_w}×{raw_h}，超過 5000 萬像素），請先縮小再放進來"));
     }
-    let rgba = open()?.decode().map_err(|_| "這張圖解不開（檔案可能壞了）".to_string())?.to_rgba8();
+    let orient = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(dec).map_err(|_| "這張圖解不開（檔案可能壞了）".to_string())?;
+    decoded.apply_orientation(orient);
+    let (sw, sh) = (decoded.width(), decoded.height());
+    let rgba = decoded.to_rgba8();
     let mut rgb = image::RgbImage::new(sw, sh);
     for (o, p) in rgb.pixels_mut().zip(rgba.pixels()) {
         let a = u32::from(p.0[3]);
@@ -435,9 +447,39 @@ pub fn import_image(src: &Path, dst_dir: &Path, index: usize) -> Result<Value, S
     let img = image::DynamicImage::ImageRgb8(rgb);
     let img = if (rw, rh) == (sw, sh) { img } else { img.resize_exact(rw, rh, image::imageops::FilterType::CatmullRom) };
     let img = img.crop_imm((rw - tw) / 2, (rh - th) / 2, tw, th);
+    // 若原圖旁有同名 .mask.png，先驗證並處理完再一起存檔，避免遮罩失敗留下孤兒原圖
+    let mask_out = if let Some(stem) = src.file_stem().and_then(|s| s.to_str()) {
+        let sidecar = src.with_file_name(format!("{stem}.mask.png"));
+        if sidecar.is_file() {
+            let mut m = image::ImageReader::open(&sidecar)
+                .and_then(image::ImageReader::with_guessed_format)
+                .map_err(|e| format!("遮罩打不開：{e}"))?
+                .decode()
+                .map_err(|_| "遮罩圖解不開（檔案可能壞了）".to_string())?;
+            if orient != image::metadata::Orientation::NoTransforms && (m.width(), m.height()) == (raw_w, raw_h) {
+                m.apply_orientation(orient);
+            }
+            if (m.width(), m.height()) != (sw, sh) {
+                return Err(format!("遮罩尺寸（{}×{}）與轉正後的原圖（{sw}×{sh}）不符", m.width(), m.height()));
+            }
+            let m = if (rw, rh) == (sw, sh) { m } else { m.resize_exact(rw, rh, image::imageops::FilterType::CatmullRom) };
+            Some(m.crop_imm((rw - tw) / 2, (rh - th) / 2, tw, th))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     std::fs::create_dir_all(dst_dir).map_err(|e| format!("建不了資料夾：{e}"))?;
     let file = format!("{index:04}.png");
-    img.save(dst_dir.join(&file)).map_err(|e| format!("存不進去：{e}"))?;
+    let img_path = dst_dir.join(&file);
+    img.save(&img_path).map_err(|e| format!("存不進去：{e}"))?;
+    if let Some(m) = mask_out {
+        if let Err(e) = m.save(dst_dir.join(format!("{index:04}.mask.png"))) {
+            let _ = std::fs::remove_file(&img_path);
+            return Err(format!("遮罩存不進去：{e}"));
+        }
+    }
     Ok(json!({
         "file": file,
         "w": tw,
@@ -669,7 +711,7 @@ pub fn toolkit_config(p: &Value, fam: &Fam, data_dir: &str, out_dir: &str, model
     add(0, "---".into());
     add(0, "job: extension".into());
     add(0, "config:".into());
-    add(2, format!("name: {}", yq(lora_name(p))));
+    add(2, format!("name: {}", yq(&job_name(p))));
     add(2, "process:".into());
     add(4, "- type: \"sd_trainer\"".into());
     add(6, format!("training_folder: {}", yq(out_dir)));
@@ -679,6 +721,9 @@ pub fn toolkit_config(p: &Value, fam: &Fam, data_dir: &str, out_dir: &str, model
     add(8, "type: \"lora\"".into());
     add(8, format!("linear: {rank}"));
     add(8, format!("linear_alpha: {alpha}"));
+    if let Some(prev) = p.get("params").and_then(|x| x.get("pretrained_lora_path")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        add(8, format!("pretrained_lora_path: {}", yq(prev)));
+    }
     if !fam.ignore.is_empty() {
         add(8, "network_kwargs:".into());
         add(10, "ignore_if_contains:".into());
@@ -780,15 +825,44 @@ pub const HEAL_URL: &str = "https://huggingface.co/KBlueLeaf/MOSS-Image-heal/res
 pub const HEAL_SIZE: u64 = 5_413_698_934;
 pub const HEAL_SHA256: &str = "a844ae30c48792c42e19ac0d130691f373ee8d901d7c3868d9a82d881fd4b2c8";
 
+const KOHAKU_DEFAULT_SAVES: u64 = 4;
+
+pub(crate) fn kohaku_grad_acc(params: &Value) -> u64 {
+    kohaku_bounded_int(&params["grad_acc"], 1, 8)
+}
+
+pub(crate) fn kohaku_saves(params: &Value) -> u64 {
+    kohaku_bounded_int(&params["saves"], KOHAKU_DEFAULT_SAVES, 20)
+}
+
+fn kohaku_bounded_int(value: &Value, default: u64, max: u64) -> u64 {
+    value.as_u64().map(|n| n.clamp(1, max))
+        .or_else(|| value.as_i64().map(|_| 1))
+        .unwrap_or(default)
+}
+
+fn kohaku_save_every(steps: u64, saves: u64) -> u64 {
+    steps.div_ceil(saves).max(1)
+}
+
+pub(crate) fn kohaku_save_summary(steps: u64, saves: u64) -> String {
+    let every = kohaku_save_every(steps, saves);
+    // 引擎會在最後一步補存剩下不足一個間隔的步數。
+    format!("每 {every} 步存一版，共 {} 版", steps.div_ceil(every))
+}
+
 pub fn kohaku_auto_params(kind: &str, images: usize, level: &str) -> Value {
     let (steps, mut why) = training_steps(images, level, 16.0, "張", 400.0, 2000.0);
-    why.push_str(&format!("；每 {} 步存一版，共 4 版", steps.div_ceil(4)));
+    let saves = if level == "smoke" { 1 } else { KOHAKU_DEFAULT_SAVES };
+    why.push('；');
+    why.push_str(&kohaku_save_summary(steps, saves));
     if kind != "character" {
         why.push_str("（預設值還沒實測）");
     }
     json!({
-        "steps": steps, "saves": 4, "dim": 16, "alpha": 16, "lr": 0.0001,
-        "base": HEAL_FILE, "vram": "auto", "flip": kind != "character", "why": why,
+        "steps": steps, "saves": saves, "grad_acc": 1, "dim": 16, "alpha": 16, "lr": 0.0001,
+        "schedule": "cosine", "warmup": 50, "caption_mix": false,
+        "base": HEAL_FILE, "vram": "auto", "flip": kind != "character", "loss_mask": false, "why": why,
     })
 }
 
@@ -846,6 +920,14 @@ pub fn kohaku_configs(p: &Value, k: &KohakuPaths) -> (String, String) {
     let uint = |key: &str| params[key].as_u64().unwrap_or_else(|| defaults[key].as_u64().unwrap());
     let float = |key: &str| params[key].as_f64().unwrap_or_else(|| defaults[key].as_f64().unwrap());
     let steps = uint("steps");
+    let warmup = uint("warmup").min(steps.saturating_sub(1));
+    let schedule = if params["schedule"] == "constant" {
+        format!(r#"{{"mode": "constant", "warmup": {warmup}, "end": -1}}"#)
+    } else {
+        format!(r#"{{"mode": "cosine", "warmup": {warmup}, "end": -1, "min_value": 0.1}}"#)
+    };
+    let grad_acc = kohaku_grad_acc(params);
+    let save_every = kohaku_save_every(steps, kohaku_saves(params));
     let flip = params["flip"].as_bool().unwrap_or_else(|| defaults["flip"].as_bool().unwrap());
     let base = params["base"].as_str().unwrap_or(HEAL_FILE);
     let filename = base.rsplit(['/', '\\']).next().unwrap_or(base);
@@ -863,17 +945,20 @@ pub fn kohaku_configs(p: &Value, k: &KohakuPaths) -> (String, String) {
         train.push_str(&format!("use_config({})\n", py_str(&format!("{repo}/configs/moss/{layer}"))));
     }
     let weights = py_str(&k.weights_root);
+    let mask_source = if params["loss_mask"] == true { ", \"loss_mask\": True" } else { "" };
+    let caption_source = if params["caption_mix"] == true { ", \"caption_mix\": True" } else { "" };
     train.push_str(&format!(r#"
 WEIGHTS = {weights}
 TRANSFORMER = {transformer}
-DATASETS = [{{"source": "folder", "path": {data_dir}, "txt_as": "nl"}}]
+DATASETS = [{{"source": "folder", "path": {data_dir}, "txt_as": "nl"{mask_source}{caption_source}}}]
 CACHE_DIR = {cache_dir}
 FLIP = {flip}
 STEPS = {steps}
+GRAD_ACC = {grad_acc}
 DIM = {dim}
 ALPHA = {alpha:?}
 LR = {lr}
-SCHEDULE = {{"mode": "cosine", "warmup": 50, "end": -1, "min_value": 0.1}}
+SCHEDULE = {schedule}
 TIMESTEP_KWARGS = {{"mu": -1.09, "s": 0.95, "shift": 1.0, "cutoff": 0.95, "uniform_mix": 0.01}}
 PRESET = {{"target_name": [r"layers\.(?!22\.)\d+\.proj\.(q|k|v|o)$", r"layers\.(?!22\.)\d+\.proj\.(ffn_up_gate|ffn_down)$"]}}
 SAVE_EVERY = {save_every}
@@ -886,9 +971,14 @@ RUN_NAME = {run_name}
 "#,
         transformer = py_str(transformer), data_dir = py_str(&k.data_dir), cache_dir = py_str(&k.cache_dir),
         flip = if flip { "True" } else { "False" }, dim = uint("dim"), alpha = float("alpha"), lr = float("lr"),
-        // 無條件進位：450 步存 113、226、339，最後一步引擎自己補存，剛好 4 版（整除時也一樣）
-        save_every = steps.div_ceil(4).max(1), out_dir = py_str(&k.out_dir), run_name = py_str(&k.run_name),
+        out_dir = py_str(&k.out_dir), run_name = py_str(&k.run_name),
     ));
+    if params["loss_mask"] == true {
+        train.push_str("LOSS = \"masked_mse\"\n");
+    }
+    if params["caption_mix"] == true {
+        train.push_str("TEXT_DROP = 0.0\n");
+    }
     if !k.resume.is_empty() {
         train.push_str(&format!("RESUME = {}\n", py_str(&k.resume)));
     }
@@ -922,8 +1012,33 @@ pub fn kohaku_epoch_names(files: &[String]) -> Vec<(u32, u64, String)> {
     found.into_iter().enumerate().map(|(i, (step, file))| (i as u32 + 1, step, file.clone())).collect()
 }
 
-pub fn run_lora_name(name: &str, run_no: u32) -> String {
-    if run_no <= 1 { name.to_owned() } else { format!("{name}_r{run_no}") }
+/// 訓練機上這一輪的工作名稱（ai-toolkit 的 name＝輸出資料夾，KohakuMoss 的 run 資料夾也是這個格式）：專案代號＋輪次。
+/// 觸發詞相同的兩個專案、同一專案的兩輪各有自己的資料夾，ai-toolkit 不會把別人的存檔當成自己的接著煉。
+/// 沒有輪次的舊紀錄（升級前送出、還沒收完的遠端訓練）沿用觸發詞，才接得回去
+pub fn job_name(p: &Value) -> String {
+    match (p["id"].as_str().filter(|id| id_ok(id)), p["run"]["run_no"].as_u64()) {
+        (Some(id), Some(n)) => format!("{id}_r{n}"),
+        _ => lora_name(p).to_owned(),
+    }
+}
+
+/// 收回本機的 LoRA 名字（資料夾＋檔名前綴）：觸發詞_專案短碼_r輪次，例如 xkchr_97e4fa_r2。
+/// 觸發詞只管提示詞怎麼叫它；檔名帶專案和輪次，兩個專案用同一個觸發詞也不會互相覆蓋
+pub fn saved_lora_name(p: &Value, run_no: u32) -> String {
+    let trigger = lora_name(p);
+    match p["id"].as_str().filter(|id| id_ok(id)) {
+        Some(id) => format!("{trigger}_{}_r{}", &id[1..7], run_no.max(1)),
+        None => trigger.to_owned(),
+    }
+}
+
+/// LoRA 庫顯示的名字：專案名＋第幾輪＋第幾版
+pub fn epoch_title(p: &Value, n: u64) -> String {
+    let name = p["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| lora_name(p));
+    match p["run"]["run_no"].as_u64().filter(|r| *r > 1) {
+        Some(r) => format!("{name}（第 {r} 輪・第 {n} 版）"),
+        None => format!("{name}（第 {n} 版）"),
+    }
 }
 
 // ================================================================ 打標
@@ -931,6 +1046,69 @@ pub fn run_lora_name(name: &str, run_no: u32) -> String {
 fn quality_noise(tag: &str) -> bool {
     let t = norm(tag);
     QUALITY.contains(&t.as_str()) || t.starts_with("score ") || t.starts_with("year ")
+}
+
+/// 訓練開跑前的「實際生效摘要」（C1-9）：把引擎真正會用的重點設定白話列出來
+pub fn execution_summary(p: &Value, fam: &Fam, vram_gb: f64, engine: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if engine == "kohakumoss" {
+        let kp = &p["kohaku_params"];
+        let steps = kp["steps"].as_u64().unwrap_or(1000);
+        let saves = kohaku_saves(kp);
+        let grad_acc = kohaku_grad_acc(kp);
+        let dim = kp["dim"].as_u64().unwrap_or(16);
+        let alpha = kp["alpha"].as_f64().unwrap_or(dim as f64);
+        let lr = kp["lr"].as_f64().unwrap_or(1e-4);
+        let sched = kp["schedule"].as_str().unwrap_or("cosine");
+        let warmup = kp["warmup"].as_u64().unwrap_or(50);
+        out.push("引擎：KohakuMoss（只煉主模型，文字編碼器不參與）".into());
+        out.push(format!("步數：{steps} 步 × 累積 {grad_acc}、存 {saves} 版；Rank {dim} / Alpha {alpha}、學習率 {lr}（{sched}，預熱 {warmup} 步）"));
+        if kp["loss_mask"] == true {
+            out.push("遮罩訓練：開啟（masked_mse，會讀取同名 .mask.png）".into());
+        }
+        if kp["caption_mix"] == true {
+            out.push("多格式描述：開啟（讀取同名 .json，TEXT_DROP = 0）".into());
+        }
+    } else {
+        let steps = (pnum(p, "steps", 1000.0) as u64).max(1);
+        let epochs = (pnum(p, "epochs", 5.0) as u64).max(1);
+        let rank = pnum(p, "rank", f64::from(fam.rank)) as u64;
+        let alpha = pnum(p, "alpha", rank as f64) as u64;
+        let lr = pnum(p, "lr", fam.lr);
+        let optimizer = p.get("params").and_then(|x| x.get("optimizer")).and_then(Value::as_str).unwrap_or("adamw8bit");
+        let low_vram = vram_gb < fam.min_vram_gb * 1.5;
+        let samples = p.get("samples").and_then(Value::as_array).map(|a| a.iter().filter(|s| !s.as_str().unwrap_or("").trim().is_empty()).count()).unwrap_or(0);
+        out.push("引擎：ai-toolkit（只煉主模型，文字編碼器凍結；排程沿用引擎預設 constant）".into());
+        out.push(format!("步數：{steps} 步、每 {} 步存一版（共 {epochs} 版）；Rank {rank} / Alpha {alpha}、{optimizer}、學習率 {lr}", (steps / epochs).max(1)));
+        if low_vram || fam.quant.is_some() {
+            out.push(format!("省顯存：low_vram={}、量化={}", if low_vram { "開" } else { "關" }, if fam.quant.is_some() { "開（快取文字編碼）" } else { "關" }));
+        }
+        if let Some(prev) = p.get("params").and_then(|x| x.get("pretrained_lora_path")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(format!("追加訓練起點：{prev}（會以新一輪存檔，不覆蓋原 LoRA）"));
+        }
+        if samples > 0 {
+            out.push(format!("樣張：每 {} 步畫 {samples} 張（固定種子 42，略過第 0 步）", (steps / epochs).max(1)));
+        } else {
+            out.push("樣張：未填寫預覽提示詞，訓練中不會產出樣張".into());
+        }
+    }
+    out
+}
+
+/// 偵測圖片反推結果中的浮水印／簽名／文字類標籤（B-8），讓前端提醒使用者裁切或留意
+pub fn watermark_tags(general: &[(String, f64)]) -> Vec<String> {
+    const TEXT_TAGS: &[&str] = &["english text", "chinese text", "japanese text", "text", "speech bubble"];
+    let mut found = Vec::new();
+    for (tag, _) in general {
+        let n = norm(tag);
+        if crate::tagclean::NOISE.contains(&n.as_str()) || TEXT_TAGS.contains(&n.as_str()) {
+            let clean = tag.replace('\\', "");
+            if !found.contains(&clean) {
+                found.push(clean);
+            }
+        }
+    }
+    found
 }
 
 /// 反推結果 → 訓練用的 tag 描述（不含觸發詞）。general／character＝[(tag, 分數)]，分數高到低。
@@ -1126,6 +1304,8 @@ mod tests {
         assert_eq!(kohaku_auto_params("character", 51, "light")["steps"], 500);
         assert_eq!(kohaku_auto_params("character", 51, "std")["flip"], false);
         assert_eq!(kohaku_auto_params("style", 51, "std")["flip"], true);
+        assert_eq!(kohaku_auto_params("style", 51, "std")["grad_acc"], 1);
+        assert_eq!(kohaku_auto_params("style", 51, "std")["saves"], 4);
     }
 
     #[test]
@@ -1157,7 +1337,7 @@ mod tests {
         assert_eq!(layers, ["_base/base_lora", "algo/algo_lora", "data/data_folder_nl", "vram/vram_12g", "precision/precision_bf16"]
             .map(|suffix| format!(r#"use_config("F:\\AI 引擎\\repo/configs/moss/{suffix}.py")"#)));
         for line in [
-            "STEPS = 800", "SAVE_EVERY = 200", "DIM = 16", "ALPHA = 16.0", "FLIP = False",
+            "STEPS = 800", "GRAD_ACC = 1", "SAVE_EVERY = 200", "DIM = 16", "ALPHA = 16.0", "FLIP = False",
             r#"TIMESTEP_KWARGS = {"mu": -1.09, "s": 0.95, "shift": 1.0, "cutoff": 0.95, "uniform_mix": 0.01}"#,
             r#"PRESET = {"target_name": [r"layers\.(?!22\.)\d+\.proj\.(q|k|v|o)$", r"layers\.(?!22\.)\d+\.proj\.(ffn_up_gate|ffn_down)$"]}"#,
             r#"SCHEDULE = {"mode": "cosine", "warmup": 50, "end": -1, "min_value": 0.1}"#,
@@ -1223,6 +1403,59 @@ mod tests {
     }
 
     #[test]
+    fn kohaku_configs_apply_loss_mask() {
+        let k = kohaku_test_paths();
+        for (params, enabled) in [(json!({}), false), (json!({"loss_mask": false}), false), (json!({"loss_mask": true}), true)] {
+            let (_, cfg) = kohaku_configs(&json!({"kohaku_params": params}), &k);
+            assert_eq!(cfg.lines().any(|line| line == r#"LOSS = "masked_mse""#), enabled);
+            assert_eq!(cfg.contains(r#""loss_mask": True"#), enabled);
+        }
+    }
+
+    #[test]
+    fn kohaku_configs_apply_schedule_and_warmup() {
+        let k = kohaku_test_paths();
+        for (params, expected) in [
+            (json!({"schedule": "constant"}), r#"{"mode": "constant", "warmup": 50, "end": -1}"#),
+            (json!({"schedule": "constant", "warmup": 0}), r#"{"mode": "constant", "warmup": 0, "end": -1}"#),
+            (json!({"schedule": "constant", "steps": 3}), r#"{"mode": "constant", "warmup": 2, "end": -1}"#),
+            (json!({"schedule": "cosine", "warmup": 12}), r#"{"mode": "cosine", "warmup": 12, "end": -1, "min_value": 0.1}"#),
+        ] {
+            let (_, cfg) = kohaku_configs(&json!({"kohaku_params": params}), &k);
+            assert!(cfg.contains(&format!("SCHEDULE = {expected}\n")));
+        }
+    }
+
+    #[test]
+    fn kohaku_configs_enable_caption_mix_alongside_masks() {
+        let k = kohaku_test_paths();
+        let (_, default) = kohaku_configs(&json!({}), &k);
+        let (_, mixed) = kohaku_configs(&json!({
+            "kohaku_params": {"caption_mix": true, "loss_mask": true, "dim": 32, "alpha": 128, "lr": 0.0001},
+        }), &k);
+        assert!(!default.contains("caption_mix"));
+        assert!(!default.contains("TEXT_DROP"));
+        assert!(mixed.contains(r#""txt_as": "nl", "loss_mask": True, "caption_mix": True"#));
+        assert!(mixed.contains("DIM = 32\nALPHA = 128.0\nLR = 0.0001\n"));
+        assert!(mixed.contains("TEXT_DROP = 0.0\n"));
+    }
+
+    #[test]
+    fn kohaku_configs_apply_grad_acc_and_saves() {
+        let k = kohaku_test_paths();
+        for (grad_acc, saves, expected_acc, expected_every) in [
+            (2, 6, 2, 134),
+            (99, 99, 8, 40),
+            (0, -1, 1, 800),
+        ] {
+            let p = json!({"kohaku_params": {"steps": 800, "grad_acc": grad_acc, "saves": saves}});
+            let (_, cfg) = kohaku_configs(&p, &k);
+            assert!(cfg.contains(&format!("GRAD_ACC = {expected_acc}\n")));
+            assert!(cfg.contains(&format!("SAVE_EVERY = {expected_every}\n")));
+        }
+    }
+
+    #[test]
     fn kohaku_epochs_from_checkpoints_only() {
         let files = vec!["xk/checkpoints/step_00000400/export/xk-comfy.safetensors".into(),
                          "xk/checkpoints/step_00000200/export/xk-comfy.safetensors".into(),
@@ -1236,8 +1469,21 @@ mod tests {
 
     #[test]
     fn run_names() {
-        assert_eq!(run_lora_name("xk", 1), "xk");
-        assert_eq!(run_lora_name("xk", 3), "xk_r3");
+        // 同一個觸發詞的兩個專案（使用者回報 sub2／sub3）：訓練機資料夾、本機檔名都不能撞
+        let a = json!({"id": "t97e4fa0ef399", "name": "sub2", "trigger": "xk", "run": {"run_no": 1}});
+        let b = json!({"id": "t677f0b36c888", "name": "sub3", "trigger": "xk", "run": {"run_no": 1}});
+        assert_eq!(job_name(&a), "t97e4fa0ef399_r1");
+        assert_ne!(job_name(&a), job_name(&b));
+        assert_eq!(saved_lora_name(&a, 1), "xk_97e4fa_r1");
+        assert_eq!(saved_lora_name(&a, 3), "xk_97e4fa_r3");
+        assert_ne!(saved_lora_name(&a, 1), saved_lora_name(&b, 1));
+        // 沒有輪次的舊紀錄沿用觸發詞（接回升級前送出的遠端訓練）
+        assert_eq!(job_name(&json!({"id": "t97e4fa0ef399", "trigger": "xk", "run": {}})), "xk");
+        assert_eq!(epoch_title(&a, 2), "sub2（第 2 版）");
+        assert_eq!(epoch_title(&json!({"name": "sub2", "trigger": "xk", "run": {"run_no": 2}}), 4), "sub2（第 2 輪・第 4 版）");
+        // ai-toolkit 的 name 用工作名稱，不是觸發詞
+        let y = toolkit_config(&a, fam("sdxl").unwrap(), "d", "o", "m", 24.0);
+        assert!(y.lines().any(|l| l == "  name: \"t97e4fa0ef399_r1\""), "{y}");
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -1695,5 +1941,79 @@ mod tests {
             assert!(s.contains(expected), "{expected}");
         }
         assert!(!s.contains('\r'));
+    }
+
+    #[test]
+    fn import_image_applies_exif_orientation_and_mask() {
+        let dir = std::env::temp_dir().join(format!("anima_train_exif_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let mut raw_jpg = Vec::new();
+        let img = image::RgbImage::from_pixel(160, 80, image::Rgb([200, 100, 50]));
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut raw_jpg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let exif_segment: [u8; 36] = [
+            0xFF, 0xE1, 0x00, 0x22,
+            b'E', b'x', b'i', b'f', 0x00, 0x00,
+            b'M', b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+            0x00, 0x01,
+            0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let mut with_exif = Vec::with_capacity(raw_jpg.len() + exif_segment.len());
+        with_exif.extend_from_slice(&raw_jpg[..2]);
+        with_exif.extend_from_slice(&exif_segment);
+        with_exif.extend_from_slice(&raw_jpg[2..]);
+
+        let src_jpg = src_dir.join("photo.jpg");
+        std::fs::write(&src_jpg, &with_exif).unwrap();
+        image::GrayImage::from_pixel(160, 80, image::Luma([255])).save(src_dir.join("photo.mask.png")).unwrap();
+
+        let meta = import_image(&src_jpg, &dst_dir, 1).unwrap();
+        assert_eq!(meta["src_w"], 80);
+        assert_eq!(meta["src_h"], 160);
+        assert!(meta["h"].as_u64().unwrap() > meta["w"].as_u64().unwrap());
+        assert!(dst_dir.join("0001.mask.png").is_file());
+        let out_mask = image::open(dst_dir.join("0001.mask.png")).unwrap();
+        assert_eq!(u64::from(out_mask.width()), meta["w"].as_u64().unwrap());
+        assert_eq!(u64::from(out_mask.height()), meta["h"].as_u64().unwrap());
+
+        // 遮罩目的地無法寫入時，已存的原圖必須一併回滾清掉，不留孤兒檔
+        let blocked_dir = dir.join("blocked");
+        std::fs::create_dir_all(blocked_dir.join("0001.mask.png")).unwrap();
+        assert!(import_image(&src_jpg, &blocked_dir, 1).is_err());
+        assert!(!blocked_dir.join("0001.png").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smoke_level_pretrained_lora_and_watermark_tags() {
+        let f = fam("anima").unwrap();
+        let ap = auto_params(f, "style", 30, "smoke");
+        assert_eq!(ap["steps"], 100);
+        assert_eq!(ap["epochs"], 1);
+
+        let p = json!({
+            "id": "t1234567890ab",
+            "trigger": "mychar",
+            "params": {"steps": 500, "epochs": 2, "pretrained_lora_path": "F:/AI/prev.safetensors"},
+            "samples": ["mychar, standing"],
+        });
+        let cfg = toolkit_config(&p, f, "/data", "/out", "anima-base", 16.0);
+        assert_eq!(cfg.matches("pretrained_lora_path:").count(), 1);
+        assert!(cfg.contains(r#"pretrained_lora_path: "F:/AI/prev.safetensors""#));
+        let kp = kohaku_auto_params("style", 30, "smoke");
+        assert_eq!(kp["steps"], 100);
+        assert_eq!(kp["saves"], 1);
+        let sum = execution_summary(&p, f, 16.0, "toolkit");
+        assert!(sum.iter().any(|s| s.contains("追加訓練起點")));
+
+        let wm = watermark_tags(&[("1girl".into(), 0.9), ("watermark".into(), 0.8), ("english_text".into(), 0.7)]);
+        assert_eq!(wm, vec!["watermark", "english_text"]);
     }
 }

@@ -411,6 +411,13 @@ function paintPickFoot() {
   $("#lpAdd").disabled = !pickSel.size;
 }
 
+const activeLoraList = () => {
+  if (app.remoteModels?.loras && app.page === "gen") {
+    return app.remoteModels.loras.slice().sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (a.title || a.name).localeCompare(b.title || b.name));
+  }
+  return list;
+};
+
 function renderPicker() {
   const q = $("#lpQ").value.trim();
   const g = $("#lpGrid");
@@ -419,12 +426,15 @@ function renderPicker() {
   const asList = view.pick === "list";
   const hint = turboHint(pickFam, q);
   if (hint) g.append(el("div", { class: "empty-span muted pad" }, hint));
-  const fits = (x) => !pickFam || (typeof pickFam === "function" ? pickFam(x) : (x.family || "anima") === pickFam);
-  const usable = pickAll ? list : list.filter(fits);
+  const pool = activeLoraList();
+  const fits = (x) => !pickFam || (typeof pickFam === "function" ? pickFam(x) : (x.family || "anima") === pickFam || (!!app.remoteModels && app.page === "gen" && x.family === "other"));
+  const usable = pickAll ? pool : pool.filter(fits);
   if (!usable.length) {
-    const issue = !list.length && loraListIssue();
+    const issue = !pool.length && !(app.remoteModels && app.page === "gen") && loraListIssue();
     g.append(el("div", { class: "empty-span muted pad" },
-      issue || "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。",
+      issue || (app.remoteModels && app.page === "gen"
+        ? "這台遠端 ComfyUI 上沒有符合這個模型家族的 LoRA。"
+        : "還沒有這個模型能用的 LoRA。到「Civitai」分頁搜尋下載（記得選對基底模型）。"),
       issue && app.state ? el("button", { class: "akey sm", type: "button", onclick: () => app.refreshState() }, "重新整理清單") : null));
   }
   const matches = usable.filter((x) => match(x, q));

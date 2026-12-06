@@ -1,7 +1,7 @@
 // 漫畫台：選版型、每格寫景別／內容／台詞／狀聲詞 → MOSS-Image 一次畫完整頁和字（2026-10-20 起只剩這一條路；以前的 Anima＋Qwen 填字、Qwen 一次畫完拿掉了）
 // 後端在 src-tauri\src\comic.rs（版型、組提示詞）、server\api_comic.rs（背景工作）；websocket type=comic
 // 實測與模板：design\漫畫頁提示詞設計.md（不用 AI 改寫模型）
-import { api, el, toast, debounce, store, copyText } from "./util.js";
+import { api, el, toast, debounce, store, copyText, galleryThumbUrl } from "./util.js";
 import { openLightbox } from "./gallery.js";
 import * as gen from "./gen.js";
 import * as drawer from "./assetdrawer.js";
@@ -179,6 +179,7 @@ async function fillForm() {
   F("cmMood").value = P.mood || "";
   F("cmScript").value = P.script || "";
   F("cmCount").value = String(Math.min(4, P.count || 4));
+  sizeUi();
   layoutUi();
   await refreshSlots();
   ensurePanels();
@@ -433,6 +434,30 @@ function imgInfo() {
   F("cmImgInfo").textContent = t;
 }
 
+// ---------------------------------------------------------------- 頁面尺寸（作品的 size:[寬, 高]；沒給＝832×1248。後端 comic::page_size 會再檢查一次）
+const DEFAULT_SIZE = [832, 1248];
+const fit16 = (v) => Math.min(2048, Math.max(512, Math.round((+v || 0) / 16) * 16));
+
+function sizeUi() {
+  const [w, h] = Array.isArray(P?.size) && P.size.length === 2 ? P.size : DEFAULT_SIZE;
+  const sel = F("cmSize");
+  const preset = [...sel.options].some((o) => o.value === `${w}x${h}`);
+  sel.value = preset ? `${w}x${h}` : "custom";
+  F("cmSizeCustom").hidden = preset;
+  F("cmW").value = w;
+  F("cmH").value = h;
+}
+
+function readSize() {
+  if (!P) return;
+  const v = F("cmSize").value;
+  const size = v === "custom" ? [fit16(F("cmW").value), fit16(F("cmH").value)] : v.split("x").map(Number);
+  if (size[0] * size[1] > 2048 * 1536) return toast("太大了：寬×高的像素不能超過 2048×1536", "err");
+  P.size = size;
+  sizeUi();
+  changed();
+}
+
 function readForm() {
   if (!P) return;
   Object.assign(P, { trigger: F("cmTrigger").value, cast: F("cmCast").value, light: F("cmLight").value, mood: F("cmMood").value, script: F("cmScript").value, count: +F("cmCount").value });
@@ -455,7 +480,7 @@ const saveSoon = debounce(() => save(), 600);
 async function save() {
   if (!P) return true;
   const body = { id: P.id };
-  for (const k of ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras"]) body[k] = P[k];
+  for (const k of ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras", "size"]) body[k] = P[k];
   try { await api("/api/comic/project", { json: body }); return true; } catch (e) { toast("作品存檔失敗：" + e.message, "err"); return false; }
 }
 
@@ -484,7 +509,7 @@ function renderRuns() {
   for (const r of runs) {
     // r.flow "a"＝舊版 Anima 畫完再填字的紀錄（page 是沒字的整頁、fill 是填好字的）；其他＝MOSS 一次畫完（字在整頁裡）
     const pic = (id, label) => el("button", { type: "button", class: "cm-pic", title: `${label}（點一下看大圖）`, onclick: () => openRec(id) },
-      el("img", { src: `/thumb/${id}`, alt: label, loading: "lazy" }), el("span", { class: "cm-tag" }, label));
+      el("img", { src: galleryThumbUrl(id), alt: label, loading: "lazy" }), el("span", { class: "cm-tag" }, label));
     const canFix = r.flow !== "a" && (P.chars || []).some((c) => c.refs?.length);
     box.append(el("article", { class: "cm-run" },
       el("div", { class: "cm-pics" }, pic(r.page, r.flow === "a" ? "整頁" : "整頁（含字）"), r.fill ? pic(r.fill, "填好字") : null, r.fix ? pic(r.fix, "修好角色") : null),
@@ -521,7 +546,7 @@ function setRunning(on) {
   F("cmStop").hidden = !on;
   for (const id of ["cmRun", "cmNew", "cmDel", "cmRename", "cmProj", "cmExample", "cmImgUse", "cmImgAuto", "cmLoraAdd"]) F(id).disabled = on;
   // 畫的時候改了也不會影響這一輪（提示詞已經組好送出），乾脆鎖住免得以為有生效
-  for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript", "cmScriptGo", "cmCount"]) F(id).disabled = on;
+  for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript", "cmScriptGo", "cmCount", "cmSize", "cmW", "cmH"]) F(id).disabled = on;
   for (const box of ["cmPanels", "cmLayouts", "cmChars", "cmLoras"]) F(box).querySelectorAll("input, textarea, select, button").forEach((x) => (x.disabled = on));
   if (P?.layout === "custom") renderWire();
   bench?.refresh();
@@ -601,6 +626,12 @@ export function init() {
   // cmScript（劇情）也要聽：2026-11-10 以前漏了，只打劇情不動別的欄位就不會存，重開作品劇情是空的
   for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript"]) F(id).addEventListener("input", readForm);
   F("cmCount").addEventListener("change", readForm);
+  F("cmSize").addEventListener("change", () => {
+    // 選「自訂…」先打開寬高欄，從目前的尺寸開始改
+    if (F("cmSize").value === "custom") { F("cmSizeCustom").hidden = false; return; }
+    readSize();
+  });
+  for (const id of ["cmW", "cmH"]) F(id).addEventListener("change", readSize);
   F("cmImgUse").onclick = () => {
     const b = gen.baseParams();
     if (!b.model) return toast("生成頁還沒選模型", "err");

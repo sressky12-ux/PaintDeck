@@ -12,11 +12,16 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------- 狀態
-pub async fn state(State(app): State<Shared>) -> ApiResult {
-    let live = app.comfy.live();
+/// 查某一台 ComfyUI（主節點或遠端節點）的模型、LoRA、採樣器、調度器與家族對照表。
+/// is_remote=true 時，本機找不到的模型／LoRA 檔改從檔名與子資料夾推測家族，讓本機零模型也能純靠遠端節點生圖。
+pub(crate) async fn query_node_models(
+    app: &Shared,
+    c: &crate::comfy::Comfy,
+    online: bool,
+    is_remote: bool,
+) -> Result<Map<String, Value>, super::ApiError> {
     let mut models = Map::new();
-    if live.online {
-        let c = &app.comfy;
+    if online {
         let wanted = [
             ("unets", "UNETLoader", "unet_name"),
             ("ckpts", "CheckpointLoaderSimple", "ckpt_name"),
@@ -33,7 +38,9 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
                 }
                 Err(e) => {
                     let disconnected = matches!(e, crate::comfy::ComfyGetError::Transport(_));
-                    models.entry("error").or_insert_with(|| json!(crate::comfy::ComfyError::from(e).0));
+                    models
+                        .entry("error")
+                        .or_insert_with(|| json!(crate::comfy::ComfyError::from(e).0));
                     if disconnected {
                         break;
                     }
@@ -54,10 +61,24 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
     let meta = app.db.lora_meta()?;
     let p = &app.paths;
     let (unet_roots, lora_roots) = (p.unet_roots(), p.lora_roots());
+    let ufam = |n: &str| -> &'static str {
+        if is_remote {
+            families::family_of_remote(&unet_roots, n)
+        } else {
+            families::family_of(&unet_roots, n)
+        }
+    };
+    let lfam_of = |n: &str| -> &'static str {
+        if is_remote {
+            families::lora_family_remote(&lora_roots, n, meta.get(n))
+        } else {
+            families::lora_family(&lora_roots, n, meta.get(n))
+        }
+    };
     // SDXL 是整包 checkpoint（CheckpointLoaderSimple 的清單）：判得出 SDXL 的併進主模型清單，生成頁選單才列得到。
     // 其他 checkpoint（SAM3、SDPose、LTX 整包檔…）不列；外部資料夾同時算主模型資料夾的，同名只列一次
     for n in names("ckpts") {
-        if !unets.contains(&n) && families::family_of(&unet_roots, &n) == families::SDXL {
+        if !unets.contains(&n) && ufam(&n) == families::SDXL {
             unets.push(n);
         }
     }
@@ -65,19 +86,8 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
     if models.contains_key("unets") {
         models.insert("unets".into(), json!(unets));
     }
-    let lfam: HashMap<&str, &str> = loras_all
-        .iter()
-        .map(|n| {
-            (
-                n.as_str(),
-                families::lora_family(&lora_roots, n, meta.get(n)),
-            )
-        })
-        .collect();
-    let unet_family: Map<String, Value> = unets
-        .iter()
-        .map(|n| (n.clone(), json!(families::family_of(&unet_roots, n))))
-        .collect();
+    let lfam: HashMap<&str, &str> = loras_all.iter().map(|n| (n.as_str(), lfam_of(n))).collect();
+    let unet_family: Map<String, Value> = unets.iter().map(|n| (n.clone(), json!(ufam(n)))).collect();
     let turbo = |n: &str| graphs::is_turbo_lora(n) && lfam[n] == ANIMA;
     let covers = crate::lora_cover::load(&p.res);
     let loras: Vec<Value> = loras_all
@@ -89,16 +99,18 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
             if let Some(Value::Object(x)) = meta.get(n) {
                 m.extend(x.clone());
             }
-            if !m.get("preview").and_then(Value::as_str).is_some_and(|name| app.paths.previews.join(super::basename(name)).is_file()) {
+            if !m
+                .get("preview")
+                .and_then(Value::as_str)
+                .is_some_and(|name| app.paths.previews.join(super::basename(name)).is_file())
+            {
                 m.remove("preview");
                 if super::api_misc::local_lora_preview(&lora_roots, n).is_some() {
                     m.insert("local_preview".into(), json!(true));
                 } else if let Some((file, nsfw)) = covers.bundled(&p.res, n) {
-                    // 程式附的縮圖：網頁直接用 /api/loras/bundled-cover/<file>，不用連網抓
                     m.insert("cover_file".into(), json!(file));
                     m.insert("cover_nsfw".into(), json!(nsfw));
                 } else if !covers.sources(n, meta.get(n)).is_empty() {
-                    // 抓得到封面（lora_covers.json 或下載過的 versionId）：網頁打開 LoRA 庫時送 /api/loras/covers 去抓
                     m.insert("cover".into(), json!(true));
                     m.insert("cover_nsfw".into(), json!(covers.nsfw(n)));
                 }
@@ -116,28 +128,6 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
             json!({"name": n, "title": g("title"), "version": g("version")})
         })
         .collect();
-    // 加進來的外部模型資料夾，開著的 ComfyUI 還沒讀到（沒重開、或 ComfyUI 不是生圖站開的）：網頁在生成頁提醒
-    let pending = crate::model_dirs::pending_restart();
-    if !pending.is_empty() {
-        // 同一個資料夾只列一次（整包模型資料夾同時也算主模型資料夾，見 model_dirs::effective）
-        let mut seen: Vec<&std::path::Path> = vec![];
-        let mut list: Vec<Value> = vec![];
-        for d in &pending {
-            if seen.iter().any(|s| crate::model_dirs::same(s, &d.path)) {
-                continue;
-            }
-            seen.push(&d.path);
-            list.push(json!({"kind": d.kind, "label": crate::model_dirs::kind_label(&d.kind), "path": d.path.to_string_lossy()}));
-        }
-        models.insert("dirs_pending".into(), json!({"list": list, "can_restart": app.restart_comfy.get().is_some()}));
-    }
-    // 開站換了 ComfyUI 的元件（節點、流程檔）、ComfyUI 還沒重開：跟外部資料夾無關，要自己判斷
-    // （2026-11-10 以前寫在上面那個 if 裡，沒加外部資料夾的人永遠看不到「請重開 ComfyUI」）
-    let updated = crate::setup::updated();
-    if !updated.is_empty() {
-        models.insert("comfy_updated".into(), json!({"list": updated, "can_restart": app.restart_comfy.get().is_some()}));
-    }
-    // SDXL 的子標籤（Pony／Illustrious／NoobAI…，看檔頭 metadata，看不出來就不列）：網頁拿來換說明文字（Pony 要寫 score tag）
     let unet_sub: Map<String, Value> = unets
         .iter()
         .filter(|n| unet_family.get(n.as_str()).and_then(Value::as_str) == Some(families::SDXL))
@@ -156,8 +146,6 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
     );
     models.insert("loras".into(), json!(loras));
     models.insert("turbo_loras".into(), json!(turbo_loras));
-    // 匯入的生圖工作流組（生成頁模型選單最後面「⚙ 工作流：…」，值是 wf:<代號>）。modes＝它有哪些模式（模式鍵只亮這些）、
-    // family＝這台電腦偵測到的模型家族（LoRA 照它篩）
     let paths = p.clone();
     let flows: Vec<Value> = blocking(move || api_wf::list_sets(&paths))
         .await
@@ -169,6 +157,32 @@ pub async fn state(State(app): State<Shared>) -> ApiResult {
         })
         .collect();
     models.insert("image_workflows".into(), json!(flows));
+    Ok(models)
+}
+
+pub async fn state(State(app): State<Shared>) -> ApiResult {
+    let live = app.comfy.live();
+    let mut models = query_node_models(&app, &app.comfy, live.online, false).await?;
+    let p = &app.paths;
+    // 加進來的外部模型資料夾，開著的 ComfyUI 還沒讀到（沒重開、或 ComfyUI 不是生圖站開的）：網頁在生成頁提醒
+    let pending = crate::model_dirs::pending_restart();
+    if !pending.is_empty() {
+        let mut seen: Vec<&std::path::Path> = vec![];
+        let mut list: Vec<Value> = vec![];
+        for d in &pending {
+            if seen.iter().any(|s| crate::model_dirs::same(s, &d.path)) {
+                continue;
+            }
+            seen.push(&d.path);
+            list.push(json!({"kind": d.kind, "label": crate::model_dirs::kind_label(&d.kind), "path": d.path.to_string_lossy()}));
+        }
+        models.insert("dirs_pending".into(), json!({"list": list, "can_restart": app.restart_comfy.get().is_some()}));
+    }
+    // 開站換了 ComfyUI 的元件（節點、流程檔）、ComfyUI 還沒重開：跟外部資料夾無關，要自己判斷
+    let updated = crate::setup::updated();
+    if !updated.is_empty() {
+        models.insert("comfy_updated".into(), json!({"list": updated, "can_restart": app.restart_comfy.get().is_some()}));
+    }
     let s = settings::load(&p.settings);
     let presets: Vec<Value> = app.db.presets()?.into_iter().map(Value::Object).collect();
     ok(json!({
@@ -333,10 +347,19 @@ pub async fn set_settings(State(app): State<Shared>, Body(body): Body) -> ApiRes
             json!(py::float(v).ok_or_else(fmt)?.clamp(0.1, 1.5)),
         );
     }
-    for k in ["pe_close_after", "pe_think", "pe_zh"] {
+    for k in ["pe_close_after", "pe_think", "pe_zh", "mcp_trust_local"] {
         if let Some(v) = body.get(k) {
             s.insert(k.into(), json!(truthy(Some(v))));
         }
+    }
+    // 生圖助手免逐次確認的類別（api_agent.rs 讀）：字串陣列，例如 ["local_ops"]
+    if let Some(v) = body.get("agent_auto_allow") {
+        let a = v.as_array().filter(|a| a.len() <= 32).ok_or_else(fmt)?;
+        let items: Vec<&str> = a.iter().map(Value::as_str).collect::<Option<_>>().ok_or_else(fmt)?;
+        if items.iter().any(|x| x.is_empty() || x.chars().count() > 64) {
+            return Err(fmt());
+        }
+        s.insert("agent_auto_allow".into(), json!(items));
     }
     match body.get(settings::KEY) {
         None | Some(Value::Null) => {}
@@ -630,6 +653,10 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
         flow = Some(Flow::Video(video_wf::load(&video_wf::dir(&paths.data), &engine).map_err(bad)?));
         p.insert("video_engine".into(), json!(engine));
     }
+    let is_remote_node = p
+        .get("node")
+        .and_then(Value::as_str)
+        .is_some_and(|id| app.pool.is_remote(id));
     let model = p.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let fam: String;
     // 篩 LoRA 用的家族；None＝不篩（工作流組認不出家族）
@@ -656,12 +683,16 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
         flow = Some(Flow::Image { set, mode: mode.clone() });
         fam = "custom".to_string();
     } else {
-        if !video {
+        if !video && !is_remote_node {
             if let Some(e) = families::missing_model(&paths.unet_roots(), &model) {
                 return Err(bad(e));
             }
         }
-        fam = families::family_of(&paths.unet_roots(), &model).to_string();
+        fam = if is_remote_node {
+            families::family_of_remote(&paths.unet_roots(), &model).to_string()
+        } else {
+            families::family_of(&paths.unet_roots(), &model).to_string()
+        };
         lora_fam = Some(fam.clone());
         // 內建功能被使用者的工作流取代了（「取代內建功能」）：這個家族的這個模式有指定工作流組、而且組裡有這個模式
         if !video && flow.is_none() {
@@ -718,8 +749,12 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
         let fits = match &lora_fam {
             None => true,
             Some(f) => {
-                let lf = families::lora_family(&lora_roots, name, lora_meta.get(name));
-                lf == f || (from_set.is_some() && lf == families::OTHER)
+                let lf = if is_remote_node {
+                    families::lora_family_remote(&lora_roots, name, lora_meta.get(name))
+                } else {
+                    families::lora_family(&lora_roots, name, lora_meta.get(name))
+                };
+                lf == f || ((from_set.is_some() || is_remote_node) && lf == families::OTHER)
             }
         };
         if fits {

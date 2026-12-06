@@ -1,7 +1,7 @@
 // 生圖助手：用中文說想要什麼 → 助手寫提示詞、畫、看圖、挑毛病、再畫 → 交卷。
 // 後端在 src-tauri\src\server\api_agent.rs（對話、背景工作）、api_cloud.rs（雲端：RunPod／任何雲端主機 SSH／網址）；規則在 src-tauri\src\agent.rs。
 // websocket：type=agent（對話事件、進度）、agent_llm（模型載入／字數）、agent_lora（認識 LoRA）、agent_cloud（雲端狀態）
-import { api, el, toast, store, uploadFile, openModal, copyText } from "./util.js";
+import { api, el, toast, store, uploadFile, openModal, copyText, galleryThumbUrl } from "./util.js";
 import { openLightbox, pickFromGallery } from "./gallery.js";
 import * as gen from "./gen.js";
 import { mmprojFix } from "./pe.js";
@@ -360,6 +360,7 @@ function eventNodes(ev, prevResult) {
         args !== "{}" ? el("details", {}, el("summary", {}, "細節"), el("pre", {}, args)) : null,
         wait && !running ? el("div", { class: "row" },
           el("button", { class: "akey sm warn", type: "button", onclick: () => answer(true) }, "准"),
+          !ev.always ? el("button", { class: "akey sm", type: "button", onclick: () => answer(true, "session") }, "這次對話同類都准") : null,
           el("button", { class: "akey sm", type: "button", onclick: () => answer(false) }, "不准")) : null));
       break;
     }
@@ -453,7 +454,7 @@ function paintStrip() {
       el("div", { class: "ag-rnd" }, `R${e.round}`, el("small", {}, secs(e.secs))),
       ids.map((id) => el("button", { type: "button", class: "ag-slide" + (best.has(id) ? " best" : ""), title: best.has(id) ? "助手選中的" : "點開看大圖",
         "aria-label": `第 ${e.round} 輪 #${id}${best.has(id) ? "，助手選中" : ""}`, onclick: () => openImages(all, id) },
-        el("img", { src: `/thumb/${id}`, alt: "", loading: "lazy", style: `--ar:${w} / ${h}` }), el("span", {}, `#${id}`)))));
+        el("img", { src: galleryThumbUrl(id), alt: "", loading: "lazy", style: `--ar:${w} / ${h}` }), el("span", {}, `#${id}`)))));
   }
   if (!rows.length) box.append(el("div", { class: "ag-strip-empty" }, "每一輪畫好的圖會排在這裡，助手選中的會框起來。"));
   box.append(...rows);
@@ -531,10 +532,12 @@ async function say() {
   }
 }
 
-async function answer(yes) {
+async function answer(yes, scope = "") {
   if (!S || running) return;
   try {
-    await api("/api/agent/confirm", { json: { id: S.id, ok: yes } });
+    const body = { id: S.id, ok: yes };
+    if (scope) body.scope = scope;
+    await api("/api/agent/confirm", { json: body });
     phase = "render"; live = yes ? "照你准的去做…" : "換個方式想…"; liveLlm = "";
     setRunning(true);
     paintTranscript(true);
@@ -857,11 +860,19 @@ async function loadLoras() {
   setLearning(!!r.learning);
   const box = F("agLoraList");
   box.innerHTML = "";
+  const syncSel = () => {
+    const picked = [...box.querySelectorAll("input.ag-lora-ck:checked")].map((c) => c.value);
+    const btn = F("agLearnSel"), clr = F("agLoraSelNone");
+    if (btn) { btn.hidden = !picked.length; btn.textContent = `認識勾選的（${picked.length}）`; }
+    if (clr) clr.hidden = !picked.length;
+  };
   for (const l of list) {
     const name = l.title || String(l.name).replace(/^.*[\\/]/, "").replace(/\.safetensors$/i, "");
     const desc = l.desc_zh || l.desc;
+    const ck = l.pickable === false ? null : el("input", { type: "checkbox", class: "ag-lora-ck", value: l.name, "data-known": l.known ? "1" : "0", title: "勾選批量認識", onchange: syncSel });
     box.append(el("div", { class: "ag-lora" },
-      el("div", { class: "ph", style: l.preview ? `background-image:url(/lora_preview/${encodeURIComponent(l.preview)})` : "" }),
+      ck ? el("label", { style: "display:flex;align-items:center;gap:6px;cursor:pointer" }, ck, el("div", { class: "ph", style: l.preview ? `background-image:url(/lora_preview/${encodeURIComponent(l.preview)})` : "" }))
+         : el("div", { class: "ph", style: l.preview ? `background-image:url(/lora_preview/${encodeURIComponent(l.preview)})` : "" }),
       el("div", { style: "min-width:0" },
         el("div", { class: "nm", title: l.name }, (l.fav ? "★ " : "") + name),
         el("div", { class: "ds" + (desc && l.pickable !== false ? "" : " none"), title: l.desc || "" },
@@ -870,17 +881,19 @@ async function loadLoras() {
       l.pickable === false ? el("span") :
         el("button", { class: "icon", type: "button", title: l.known ? "重新認識這一個" : "只認識這一個", onclick: () => learn([l.name]) }, l.known ? "↻" : "▶")));
   }
+  syncSel();
 }
 
 function setLearning(on) {
   F("agLearn").disabled = on;
+  if (F("agLearnSel")) F("agLearnSel").disabled = on;
   F("agLearnStop").hidden = !on;
   F("agLoraBar").hidden = !on;
 }
 
 async function learn(names) {
   if (!S?.settings?.base) return toast("還沒選生圖模型：先按「用生成頁目前的設定」（決定是哪一家的 LoRA、試畫用什麼模型）", "err");
-  const body = { base: S.settings.base, brain: S.settings.brain === "35b" ? "35b" : "9b", probe: F("agProbe").checked };
+  const body = { base: S.settings.base, brain: S.settings.brain || "", probe: F("agProbe").checked };
   if (names) { body.names = names; body.redo = true; }
   try {
     const r = await api("/api/agent/loras/learn", { json: body });
@@ -1130,6 +1143,18 @@ export function init() {
     try { cloud = await api("/api/agent/cloud/idle", { json: { minutes: +e.target.value } }); paintCloud(); } catch (err) { toast(err.message, "err"); }
   };
   F("agLearn").onclick = () => learn(null);
+  if (F("agLearnSel")) F("agLearnSel").onclick = () => {
+    const picked = [...F("agLoraList").querySelectorAll("input.ag-lora-ck:checked")].map((c) => c.value);
+    if (picked.length) learn(picked);
+  };
+  if (F("agLoraSelAll")) F("agLoraSelAll").onclick = () => {
+    for (const c of F("agLoraList").querySelectorAll("input.ag-lora-ck")) c.checked = c.dataset.known !== "1";
+    F("agLoraList").querySelector("input.ag-lora-ck")?.dispatchEvent(new Event("change"));
+  };
+  if (F("agLoraSelNone")) F("agLoraSelNone").onclick = () => {
+    for (const c of F("agLoraList").querySelectorAll("input.ag-lora-ck")) c.checked = false;
+    F("agLoraList").querySelector("input.ag-lora-ck")?.dispatchEvent(new Event("change"));
+  };
   F("agLearnStop").onclick = async () => { try { await api("/api/agent/loras/stop", { json: {} }); } catch (e) { toast(e.message, "err"); } };
   // 雲端開著時每 30 秒更新一次（已開幾分鐘、花了多少）
   setInterval(() => { if (shown && !document.hidden && cloud?.pod) loadCloud(); }, 30000);

@@ -1,5 +1,5 @@
 // 任務面板：每個任務的狀態、進度百分比、預估剩餘時間；單獨取消、重試、重用參數；畫好時跳通知、提示音；分頁標題顯示進度
-import { $, el, api, toast, debounce, store, modeName, fmtSecs } from "./util.js";
+import { $, el, api, toast, debounce, store, modeName, fmtSecs, galleryThumbUrl } from "./util.js";
 import { app } from "./state.js";
 import { play } from "./sfx.js";
 import { downloadForJob } from "./diagnostics.js";
@@ -127,7 +127,7 @@ function notify(title, body, imgId, isErr = false) {
   if (!F("jobsNotify").checked || typeof Notification === "undefined" || Notification.permission !== "granted") return;
   if (!document.hidden && !isErr) return;  // 正在看網頁就不用跳
   try {
-    const n = new Notification(title, { body, icon: imgId ? `/thumb/${imgId}` : undefined, tag: "anima-done" });
+    const n = new Notification(title, { body, icon: imgId ? galleryThumbUrl(imgId) : undefined, tag: "anima-done" });
     n.onclick = () => { window.focus(); n.close(); };
   } catch { /* 部分瀏覽器要 service worker 才能跳 */ }
 }
@@ -208,7 +208,7 @@ function card(j, qpos) {
     el("div", { class: "job-prompt", title: s.prompt }, s.idea ? `💡 ${s.idea}` : s.prompt || "（沒有提示詞）"),
     j.status === "running" ? el("div", { class: "job-prog" }, el("div", { class: "bar" }, el("div")), el("span", { class: "sm muted job-eta" })) : null,
     j.error ? el("div", { class: "job-err" }, j.error) : null,
-    thumbs.length ? el("div", { class: "job-thumbs" }, thumbs.map((t) => el("img", { src: `/thumb/${t.id}`, alt: "", loading: "lazy", onclick: () => openImg(t.id) }))) : null,
+    thumbs.length ? el("div", { class: "job-thumbs" }, thumbs.map((t) => el("img", { src: galleryThumbUrl(t.id), alt: "", loading: "lazy", onclick: () => openImg(t.id) }))) : null,
     el("div", { class: "row gap wrap job-acts" },
       ["queued", "running"].includes(j.status) ? el("button", { class: "btn sm danger", onclick: () => cancel(j) }, "取消") : null,
       !["queued", "running"].includes(j.status) ? el("button", { class: "btn sm", title: "同樣的參數、同一個種子再跑一次", onclick: () => retry(j, false) }, j.status === "done" ? "再跑一次" : "重試") : null,

@@ -42,7 +42,7 @@ static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// 正在跑的背景工作：專案代號 → (種類 caption｜train, 取消鈕)。一個專案同時只有一個
 static JOBS: LazyLock<Mutex<HashMap<String, (&'static str, CancellationToken)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-const IMAGE_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+const IMAGE_EXT: [&str; 6] = ["png", "jpg", "jpeg", "webp", "jfif", "jpe"];
 const VIDEO_EXT: [&str; 4] = ["mp4", "mov", "webm", "mkv"];
 const MAX_IMPORT: usize = 3000;
 
@@ -173,12 +173,18 @@ fn view(app: &Shared, p: &Value) -> Value {
     let id = p["id"].as_str().unwrap_or("");
     let dir = pdir(app, id);
     let shown = shown_project(p,id);
+    let fam = train::fam(p["family"].as_str().unwrap_or(""));
+    let exec_summary = fam
+        // 本機顯存（gpu::detect 有快取）；偵測不到才當 12GB 估
+        .map(|f| train::execution_summary(p, f, Some(vram_gb()).filter(|g| *g > 0.0).unwrap_or(12.0), engine_of(p)))
+        .unwrap_or_default();
     json!({
         "project": shown,
         "report": train::dataset_report(images(p), p["kind"].as_str().unwrap_or("style")),
         "captions": captions(&dir, p),
         "running": job_kind(id),
-        "family": train::fam(p["family"].as_str().unwrap_or("")).map(fam_view),
+        "family": fam.map(fam_view),
+        "execution_summary": exec_summary,
     })
 }
 
@@ -264,6 +270,16 @@ fn merge_params(base: &mut Value, user: &Value) {
             base["resolution"] = json!(r);
         }
     }
+    if let Some(prev) = user.get("pretrained_lora_path").and_then(Value::as_str) {
+        let trimmed = prev.trim();
+        if trimmed.is_empty() {
+            if let Some(obj) = base.as_object_mut() {
+                obj.remove("pretrained_lora_path");
+            }
+        } else {
+            base["pretrained_lora_path"] = json!(trimmed);
+        }
+    }
     // 使用者動過步數或版數，那句算式就不準了
     if user.get("steps").is_some() || user.get("epochs").is_some() {
         let (steps, epochs) = (base["steps"].as_u64().unwrap_or(1), base["epochs"].as_u64().unwrap_or(1).max(1));
@@ -276,15 +292,39 @@ pub(super) fn kohaku_defaults(p: &Value, level: &str) -> Value {
 }
 
 fn merge_kohaku_params(auto: &mut Value, user: &Value) -> Result<(), String> {
+    let default_steps = auto["steps"].as_u64().unwrap();
+    let default_saves = train::kohaku_saves(auto);
     for (key, lo, hi) in [("steps", 1, 20000), ("dim", 1, 128)] {
         if let Some(value) = user[key].as_u64() {
             auto[key] = json!(value.clamp(lo, hi));
         }
     }
+    let default_grad_acc = train::kohaku_grad_acc(auto);
+    let grad_acc = if user.get("grad_acc").is_some_and(|v| !v.is_null()) {
+        train::kohaku_grad_acc(user)
+    } else {
+        default_grad_acc
+    };
+    auto["grad_acc"] = json!(grad_acc);
+    let saves = if user.get("saves").is_some_and(|v| !v.is_null()) {
+        train::kohaku_saves(user)
+    } else {
+        default_saves
+    };
+    auto["saves"] = json!(saves);
     for (key, lo, hi) in [("alpha", 1.0, 128.0), ("lr", 1e-6, 1e-2)] {
         if let Some(value) = user[key].as_f64() {
             auto[key] = json!(value.clamp(lo, hi));
         }
+    }
+    if let Some(schedule) = user["schedule"].as_str() {
+        if !matches!(schedule, "cosine" | "constant") {
+            return Err("不認得這個學習率排程".into());
+        }
+        auto["schedule"] = json!(schedule);
+    }
+    if let Some(warmup) = user["warmup"].as_u64() {
+        auto["warmup"] = json!(warmup.min(19999));
     }
     if let Some(base) = user["base"].as_str() {
         if base.contains(['/', '\\', ':']) || !base.to_ascii_lowercase().ends_with(".safetensors") {
@@ -300,6 +340,16 @@ fn merge_kohaku_params(auto: &mut Value, user: &Value) -> Result<(), String> {
     }
     if let Some(flip) = user["flip"].as_bool() {
         auto["flip"] = json!(flip);
+    }
+    if let Some(loss_mask) = user["loss_mask"].as_bool() {
+        auto["loss_mask"] = json!(loss_mask);
+    }
+    if let Some(caption_mix) = user["caption_mix"].as_bool() {
+        auto["caption_mix"] = json!(caption_mix);
+    }
+    let steps = auto["steps"].as_u64().unwrap();
+    if steps != default_steps || saves != default_saves || grad_acc != 1 {
+        auto["why"] = json!(format!("你自己設的：{steps} 步，{}", train::kohaku_save_summary(steps, saves)));
     }
     Ok(())
 }
@@ -346,7 +396,7 @@ pub async fn set(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body(b
                 p["trigger"] = json!(t);
             }
         }
-        if let Some(l) = b.get("level").and_then(Value::as_str).filter(|l| ["light", "std", "full"].contains(l)) {
+        if let Some(l) = b.get("level").and_then(Value::as_str).filter(|l| ["smoke", "light", "std", "full"].contains(l)) {
             p["level"] = json!(l);
         }
         if b.get("kohaku_params").is_some() || (b.get("level").is_some() && engine_of(p) == "kohakumoss") {
@@ -354,12 +404,7 @@ pub async fn set(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body(b
                 return Err("只有 KohakuMoss 專案能存這組參數".into());
             }
             let mut auto = kohaku_defaults(p, p["level"].as_str().unwrap_or("std"));
-            let steps = auto["steps"].clone();
             merge_kohaku_params(&mut auto, &b["kohaku_params"])?;
-            if auto["steps"] != steps {
-                let n = auto["steps"].as_u64().unwrap();
-                auto["why"] = json!(format!("你自己設的：{n} 步，每 {} 步存一版", n.div_ceil(4)));
-            }
             p["kohaku_params"] = auto;
         }
         if b.get("params").is_some() || (b.get("level").is_some() && engine_of(p) == "toolkit") {
@@ -399,16 +444,32 @@ fn ext_of(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
 }
 
-/// 把使用者給的路徑攤開：資料夾只看第一層、只收認得的副檔名，照檔名排
-fn expand(paths: &[PathBuf], video: bool) -> Vec<PathBuf> {
+/// 把使用者給的路徑攤開：資料夾只看第一層、只收認得的副檔名，照檔名排；同時統計資料夾裡被略過的不支援副檔名
+fn expand(paths: &[PathBuf], video: bool) -> (Vec<PathBuf>, HashMap<String, usize>) {
     let wanted = |p: &Path| {
         let e = ext_of(p);
-        IMAGE_EXT.contains(&e.as_str()) || (video && VIDEO_EXT.contains(&e.as_str()))
+        !is_mask_sidecar(p) && (IMAGE_EXT.contains(&e.as_str()) || (video && VIDEO_EXT.contains(&e.as_str())))
     };
     let mut out = Vec::new();
+    let mut skipped_exts: HashMap<String, usize> = HashMap::new();
     for p in paths {
         if p.is_dir() {
-            let mut inner: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.is_file() && wanted(f)).collect();
+            let mut inner = Vec::new();
+            for entry in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                let f = entry.path();
+                if !f.is_file() {
+                    continue;
+                }
+                if wanted(&f) {
+                    inner.push(f);
+                } else if !is_mask_sidecar(&f) {
+                    let e = ext_of(&f);
+                    // 忽略文字描述／設定／隱藏檔，只統計可能被誤以為是圖片的不支援格式
+                    if !matches!(e.as_str(), "" | "txt" | "json" | "md" | "ini" | "db" | "ds_store") {
+                        *skipped_exts.entry(format!(".{e}")).or_insert(0) += 1;
+                    }
+                }
+            }
             inner.sort();
             out.extend(inner);
         } else {
@@ -416,11 +477,18 @@ fn expand(paths: &[PathBuf], video: bool) -> Vec<PathBuf> {
         }
     }
     out.truncate(MAX_IMPORT);
-    out
+    (out, skipped_exts)
+}
+
+fn is_mask_sidecar(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".mask.png"))
 }
 
 /// 一個檔整理進專案：圖片走 train::import_image，影片（影片家族才收）原樣複製
 fn import_one(src: &Path, dst: &Path, index: usize, video: bool) -> Result<Value, String> {
+    if is_mask_sidecar(src) {
+        return Err("遮罩請放在專案圖片旁，檔名如 0001.mask.png".into());
+    }
     let ext = ext_of(src);
     if video && VIDEO_EXT.contains(&ext.as_str()) {
         let size = std::fs::metadata(src).map_err(|_| "找不到這個檔".to_string())?.len();
@@ -449,9 +517,12 @@ pub async fn images_add(State(app): State<Shared>, UrlPath(id): UrlPath<String>,
     let dir = pdir(&app, &id);
     // (來源, 顯示名, 用完要刪的暫存檔)
     let mut sources: Vec<(PathBuf, Option<String>, bool)> = Vec::new();
+    let mut skipped_exts: HashMap<String, usize> = HashMap::new();
     if let Some(a) = b.get("paths").and_then(Value::as_array) {
         let ps: Vec<PathBuf> = a.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
-        sources.extend(blocking(move || expand(&ps, video)).await.into_iter().map(|p| (p, None, false)));
+        let (found, exts) = blocking(move || expand(&ps, video)).await;
+        skipped_exts = exts;
+        sources.extend(found.into_iter().map(|p| (p, None, false)));
     }
     for gid in b.get("gallery_ids").and_then(Value::as_array).into_iter().flatten().filter_map(crate::py::int) {
         let r = app.db.image(gid)?.ok_or_else(|| not_found("找不到這個圖庫項目"))?;
@@ -465,7 +536,22 @@ pub async fn images_add(State(app): State<Shared>, UrlPath(id): UrlPath<String>,
         std::fs::write(&tmp, bytes).map_err(internal)?;
         sources.push((tmp, Some(name), true));
     }
+    let format_skipped = |exts: &HashMap<String, usize>| -> String {
+        let total_skipped: usize = exts.values().sum();
+        let mut pairs: Vec<(String, usize)> = exts.iter().map(|(k, c)| (k.clone(), *c)).collect();
+        pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let detail = pairs.iter().map(|(k, c)| format!("{k} ×{c}")).collect::<Vec<_>>().join("、");
+        format!("資料夾裡還有 {total_skipped} 個不支援格式沒放進來（{detail}），請先轉成 PNG 或 JPG")
+    };
     if sources.is_empty() {
+        if !skipped_exts.is_empty() {
+            let mut v = view(&app, &p0);
+            v["added"] = json!(0);
+            v["skipped"] = json!([]);
+            v["skipped_exts"] = json!(skipped_exts);
+            v["skipped_notice"] = json!(format_skipped(&skipped_exts));
+            return ok(v);
+        }
         return Err(bad("沒有給圖：paths（檔案或資料夾）、gallery_ids 或 file_name＋data_b64 擇一"));
     }
     let mut skipped = Vec::new();
@@ -511,6 +597,10 @@ pub async fn images_add(State(app): State<Shared>, UrlPath(id): UrlPath<String>,
     let mut v = view(&app, &p);
     v["added"] = json!(added);
     v["skipped"] = json!(skipped);
+    if !skipped_exts.is_empty() {
+        v["skipped_exts"] = json!(skipped_exts);
+        v["skipped_notice"] = json!(format_skipped(&skipped_exts));
+    }
     ok(v)
 }
 
@@ -670,7 +760,7 @@ pub async fn params(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Que
     let p = load(&app, &id)?;
     let f = fam_of(&p)?;
     let kind = p["kind"].as_str().unwrap_or("style");
-    let level = q.get("level").map(String::as_str).filter(|l| ["light", "std", "full"].contains(l)).unwrap_or_else(|| p["level"].as_str().unwrap_or("std"));
+    let level = q.get("level").map(String::as_str).filter(|l| ["smoke", "light", "std", "full"].contains(l)).unwrap_or_else(|| p["level"].as_str().unwrap_or("std"));
     if engine_of(&p) == "kohakumoss" {
         let dir = super::api_models::models_root(&app).join("diffusion_models");
         let (bases, gpu, gb) = blocking(move || {
@@ -742,41 +832,86 @@ pub async fn caption(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Bo
     tokio::spawn(async move {
         let (app, id) = (app2, id2);
         let mut failed: Vec<String> = Vec::new();
+        let mut watermarks: Vec<Value> = Vec::new();
         let mut stopped = false;
+        let mut succeeded = 0usize;
+        let mut consec_err = 0usize;
+        let mut aborted_left = 0usize;
         for (n, file) in todo.iter().enumerate() {
             if cancel.is_cancelled() {
                 stopped = true;
                 break;
             }
-            emit(&app, &id, "caption", "running", json!({"done": n, "total": total, "file": file}));
+            emit(&app, &id, "caption", "running", json!({"done": succeeded, "total": total, "file": file}));
             let path = dir.join("images").join(file);
-            let text: Result<String, String> = if tags {
+            let text: Result<(String, Vec<String>), String> = if tags {
                 let (tg, k) = (app.tagger.clone(), kind.clone());
-                blocking(move || tg.tag(&path, 0.35, 0.85).map(|v| train::tags_caption(&pairs(&v["general"]), &pairs(&v["character"]), &k))).await
+                blocking(move || {
+                    tg.tag(&path, 0.35, 0.85).map(|v| {
+                        let g = pairs(&v["general"]);
+                        let wm = train::watermark_tags(&g);
+                        (train::tags_caption(&g, &pairs(&v["character"]), &k), wm)
+                    })
+                })
+                .await
             } else {
-                sentence(&app, &id, &path, file, &kind, f.video, &cancel).await
+                sentence(&app, &id, &path, file, &kind, f.video, &cancel).await.map(|t| (t, Vec::new()))
             };
             match text {
-                Ok(t) if !t.trim().is_empty() => {
+                Ok((t, _)) if !tags && crate::brains::looks_refused(&t) => {
+                    consec_err += 1;
+                    failed.push(format!("{file}：模型拒絕描述（換一組看圖連線，或在 API 頁開「請求改寫」）"));
+                    if consec_err >= 3 && n + 1 < total {
+                        aborted_left = total - (n + 1);
+                        break;
+                    }
+                }
+                Ok((t, wm)) if !t.trim().is_empty() => {
+                    consec_err = 0;
+                    if !wm.is_empty() {
+                        watermarks.push(json!({"file": file, "tags": wm}));
+                    }
                     let _g = LOCK.lock().await;
                     if let Err(e) = write_caption(&dir, file, &train::with_trigger(&t, &trigger, tags)) {
                         failed.push(format!("{file}：{e}"));
+                    } else {
+                        succeeded += 1;
                     }
                 }
-                Ok(_) => failed.push(format!("{file}：寫出來是空的")),
+                Ok(_) => {
+                    consec_err += 1;
+                    failed.push(format!("{file}：寫出來是空的"));
+                    if consec_err >= 3 && n + 1 < total {
+                        aborted_left = total - (n + 1);
+                        break;
+                    }
+                }
                 Err(e) => {
+                    if cancel.is_cancelled() {
+                        stopped = true;
+                        break;
+                    }
+                    consec_err += 1;
                     failed.push(format!("{file}：{e}"));
-                    // 連第一張都失敗多半是模型沒準備好，不用整包試完
-                    if n == 0 {
+                    // 連第一張都失敗多半是模型沒準備好；中途連續 3 張服務端失敗也提早停手省額度
+                    if n == 0 || (consec_err >= 3 && n + 1 < total) {
+                        aborted_left = total.saturating_sub(n + 1);
                         break;
                     }
                 }
             }
         }
         job_end(&id);
-        let state = if stopped { "stopped" } else if failed.len() == total || (failed.len() == 1 && total > 1 && failed[0].starts_with(&todo[0])) { "error" } else { "done" };
-        let msg = if failed.is_empty() { String::new() } else { format!("有 {} 張沒寫成：{}", failed.len(), failed.iter().take(3).cloned().collect::<Vec<_>>().join("；")) };
-        emit(&app, &id, "caption", state, json!({"done": total - failed.len(), "total": total, "msg": msg}));
+        let state = if stopped { "stopped" } else if succeeded == 0 { "error" } else { "done" };
+        let mut msg = if failed.is_empty() { String::new() } else { format!("有 {} 張沒寫成：{}", failed.len(), failed.iter().take(3).cloned().collect::<Vec<_>>().join("；")) };
+        if aborted_left > 0 {
+            msg.push_str(&format!("（已提早停手，剩餘 {aborted_left} 張未處理以省額度）"));
+        }
+        if !watermarks.is_empty() {
+            let wm_note = format!("偵測到 {} 張含浮水印／簽名／文字標籤，建議裁切或勾掉", watermarks.len());
+            if msg.is_empty() { msg = wm_note; } else { msg.push_str(&format!("；{wm_note}")); }
+        }
+        emit(&app, &id, "caption", state, json!({"done": succeeded, "total": total, "msg": msg, "watermarks": watermarks}));
     });
     ok(json!({"ok": true, "total": total, "mode": if tags { "tags" } else { "sentence" }}))
 }
@@ -817,6 +952,35 @@ pub async fn stop(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kohaku_params_store_bounded_values_and_report_actual_saves() {
+        let mut params = train::kohaku_auto_params("character", 51, "std");
+        merge_kohaku_params(&mut params, &json!({"grad_acc": 9, "saves": 6})).unwrap();
+        assert_eq!(params["grad_acc"], 8);
+        assert_eq!(params["saves"], 6);
+        assert!(params["why"].as_str().unwrap().contains("每 134 步存一版，共 6 版"));
+
+        merge_kohaku_params(&mut params, &json!({"steps": 3, "grad_acc": -1, "saves": 99})).unwrap();
+        assert_eq!(params["grad_acc"], 1);
+        assert_eq!(params["saves"], 20);
+        assert!(params["why"].as_str().unwrap().contains("每 1 步存一版，共 3 版"));
+    }
+
+    #[test]
+    fn kohaku_params_store_schedule_and_caption_mix() {
+        let mut params = train::kohaku_auto_params("style", 30, "std");
+        assert_eq!(params["schedule"], "cosine");
+        assert_eq!(params["warmup"], 50);
+        assert_eq!(params["caption_mix"], false);
+        merge_kohaku_params(&mut params, &json!({
+            "schedule": "constant", "warmup": 0, "caption_mix": true,
+        })).unwrap();
+        assert_eq!(params["schedule"], "constant");
+        assert_eq!(params["warmup"], 0);
+        assert_eq!(params["caption_mix"], true);
+        assert!(merge_kohaku_params(&mut params, &json!({"schedule": "unknown"})).is_err());
+    }
 
     fn fake_project(tag: &str) -> (PathBuf, PathBuf, Value) {
         let root = std::env::temp_dir().join(format!("anima_train_rm_{tag}_{}", std::process::id()));
@@ -880,5 +1044,15 @@ mod tests {
         let p = train::new_project("測試", "character", "moss", "xk").unwrap();
         assert_eq!(engine_of(&p), "kohakumoss");
         assert_eq!(engine_of(&json!({"family":"anima","engine":"kohakumoss"})), "toolkit");
+    }
+
+    #[test]
+    fn merge_kohaku_params_keeps_smoke_default_saves_when_omitted() {
+        let mut auto = train::kohaku_auto_params("style", 20, "smoke");
+        merge_kohaku_params(&mut auto, &json!({})).unwrap();
+        assert_eq!(auto["steps"], 100);
+        assert_eq!(auto["saves"], 1);
+        merge_kohaku_params(&mut auto, &json!({"saves": 2})).unwrap();
+        assert_eq!(auto["saves"], 2);
     }
 }

@@ -219,6 +219,8 @@ pub fn with_think_budget(mut body: Value, budget: Option<i64>) -> Value {
 pub enum Delta {
     Reasoning(String),
     Content(String),
+    Refusal(String),
+    FinishReason(String),
     Timings(Value),
     Done,
 }
@@ -249,8 +251,14 @@ pub fn sse_delta(line: &str) -> Option<Delta> {
     if let Some(t) = text("reasoning_content") {
         return Some(Delta::Reasoning(t));
     }
+    if let Some(t) = text("refusal") {
+        return Some(Delta::Refusal(t));
+    }
     if let Some(t) = text("content") {
         return Some(Delta::Content(t));
+    }
+    if let Some(fr) = ch.get("finish_reason").and_then(Value::as_str).filter(|s| *s == "content_filter") {
+        return Some(Delta::FinishReason(fr.to_string()));
     }
     if truthy(j.get("timings")) {
         return Some(Delta::Timings(j["timings"].clone()));
@@ -659,9 +667,31 @@ pub fn api_body(model: &str, messages: &Value, temperature: f64, max_tokens: i64
     })
 }
 
-/// 助手要的 llama-server 種類：adult_vision 加上指定的腦袋（model_files 看 @ 後面選模型，不看設定頁的 pe_general）
+/// 生圖助手／認識 LoRA 鎖定單次請求的本機模型計畫：避免判斷 blind／NO_35B 與實際啟動 llama-server 之間重讀設定造成競態
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalAgentPlan {
+    pub kind: String,
+    pub model: PathBuf,
+    pub mmproj: Option<PathBuf>,
+    pub custom: bool,
+    pub blind: bool,
+}
+
+impl LocalAgentPlan {
+    pub fn model_name(&self) -> String {
+        file_name(&self.model)
+    }
+}
+
+/// 助手要的 llama-server 種類：vision＝true 用 adult_vision（看圖），false 用 adult（純文字，不檢查 mmproj）
+pub fn agent_kind_for(brain: &str, vision: bool) -> String {
+    let base = if vision { "adult_vision" } else { "adult" };
+    format!("{base}@{}", if brain == "35b" { "35b" } else { "9b" })
+}
+
+/// 助手要的 llama-server 種類（預設看圖版 adult_vision@9b／35b）
 pub fn agent_kind(brain: &str) -> String {
-    format!("adult_vision@{}", if brain == "35b" { "35b" } else { "9b" })
+    agent_kind_for(brain, true)
 }
 
 /// 圖檔 → OpenAI 格式的 image_url（JPEG data URL，長邊縮到 side）。給助手看結果用：JPEG 比 PNG 小很多，走雲端通道也快
@@ -1217,12 +1247,15 @@ impl Core {
             let big = |p: &PathBuf| is_big_brain(&file_name(p));
             let moe = chosen.clone().filter(big).or_else(|| pick(&|n| n.contains("qwen3.6") && is_moe(n)));
             // 9B：2026-10-29 擂台贏的 DavidAU Defiant Fable 有就優先，再來 Huihui abliterated，再來任何一顆 Qwen3.5（別人做的去審查版）
-            let q9 = chosen.clone().filter(|p| !big(p))
+            let q9 = chosen
+                .clone()
+                .filter(|p| !big(p))
                 .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("defiant-fable")))
                 .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("abliterated")))
                 .or_else(|| pick(&|n| n.contains("qwen3.5") && !is_big_brain(n)));
             let found = match (brain, &chosen) {
-                // 助手指定 9b／35b 腦袋：照那一類挑（指定的檔剛好是那一類就用它）
+                // 共用入口（H3／拍攝單／預演等）維持依 9b／35b 類別挑選，避免設定頁純文字自製檔誤殺其他功能；
+                // 生圖助手與認識 LoRA 的自訂 GGUF 優先覆蓋＋blind 降級統一走 Core::resolve_local_agent
                 (Some(b), _) => if b == "9b" { q9.or(moe) } else { moe.or(q9) },
                 (None, Some(c)) => Some(c.clone()),
                 (None, None) => if pref == "9b" { q9.or(moe) } else { moe.or(q9) },
@@ -1333,10 +1366,68 @@ impl Core {
             .collect()
     }
 
-    /// 設定頁「通用模型」：auto／35b／9b
+    /// 設定頁「通用模型」：auto／35b／9b，或 LLM 資料夾裡某個 .gguf 檔名
     pub fn set_general(&self, pref: &str) {
         if let Ok(mut g) = self.general.lock() {
             *g = pref.to_string();
+        }
+    }
+
+    /// 生圖助手／認識 LoRA 專用的原子本機模型解析（單次快照 pref，整輪鎖定 model 與 mmproj，無 TOCTOU 競態）。
+    /// - 設定頁明確指定了實際存在的自製 .gguf：無條件優先使用該檔（不依 9B／35B 大小分類過濾）；若 want_vision=true 但缺對應 mmproj，自動降級為 blind（純文字＋反推驗收）。
+    /// - 未指定自製檔（auto／9b／35b 或指定檔已刪除）：照 brain（9b／35b）挑選內建模型；want_vision=true 時缺 mmproj 照舊報錯，絕不靜默吞掉內建缺檔。
+    pub fn resolve_local_agent(
+        &self,
+        pref: &str,
+        brain: &str,
+        want_vision: bool,
+    ) -> Result<LocalAgentPlan, PeError> {
+        let dir = self.models.display();
+        let (mmprojs, files) = self.general_files();
+        let pick = |want: &dyn Fn(&str) -> bool| files.iter().find(|p| want(&file_name(p).to_lowercase())).cloned();
+        let chosen = (!matches!(pref, "" | "auto" | "9b" | "35b"))
+            .then(|| files.iter().find(|p| file_name(p).eq_ignore_ascii_case(pref)).cloned())
+            .flatten();
+        if let Some(c) = chosen {
+            let mm = if want_vision { pair_mmproj(&c, &mmprojs) } else { None };
+            let blind = want_vision && mm.is_none();
+            let vision = mm.is_some();
+            return Ok(LocalAgentPlan {
+                kind: agent_kind_for(brain, vision),
+                model: c,
+                mmproj: mm,
+                custom: true,
+                blind,
+            });
+        }
+        let moe = pick(&|n| n.contains("qwen3.6") && is_moe(n));
+        let q9 = pick(&|n| n.contains("qwen3.5") && n.contains("defiant-fable"))
+            .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("abliterated")))
+            .or_else(|| pick(&|n| n.contains("qwen3.5") && !is_big_brain(n)));
+        let found = if brain == "9b" { q9.or(moe) } else { moe.or(q9) };
+        let model = found.ok_or_else(|| {
+            PeError(format!(
+                "找不到 AI 改寫用的通用模型（Qwen3.5-9B-The-Defiant-Fable*.gguf 或 Qwen3.6-35B-A3B*.gguf，放在 {dir}）。到「安裝與修復」勾「AI 改寫、生圖助手」會下載 9B；以前的官方 PE 改寫模型已經不再支援"
+            ))
+        })?;
+        if !want_vision {
+            return Ok(LocalAgentPlan {
+                kind: agent_kind_for(brain, false),
+                model,
+                mmproj: None,
+                custom: false,
+                blind: false,
+            });
+        }
+        match pair_mmproj(&model, &mmprojs) {
+            Some(mm) => Ok(LocalAgentPlan {
+                kind: agent_kind_for(brain, true),
+                model,
+                mmproj: Some(mm),
+                custom: false,
+                blind: false,
+            }),
+            None => err(self.mmproj_missing_msg(&model, &mmproj_family(&model))),
         }
     }
 
@@ -1636,6 +1727,29 @@ impl Core {
         !pids.is_empty()
     }
 
+    /// 產生 llama-server 重用比對鍵：納入完整模型路徑與 mmproj 路徑，確保換目錄同名 GGUF 或補上新 mmproj 一定重啟生效
+    pub fn ensure_key(kind: &str, ngl: i64, model: &Path, mmproj: Option<&Path>) -> Value {
+        let ctx = if kind.starts_with("adult_vision@") || kind.starts_with("adult@") {
+            AGENT_CTX
+        } else {
+            CTX
+        };
+        let norm = |p: &Path| {
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        };
+        json!({
+            "kind": kind,
+            "ngl": ngl,
+            "model": file_name(model),
+            "model_path": norm(model),
+            "mmproj_path": mmproj.map(norm).unwrap_or_default(),
+            "ctx": ctx,
+        })
+    }
+
     /// 確保 llama-server 跑著對的模型（kind＝t2i／i2i）和對的 GPU 層數。已經在跑就直接用；不對就重開。
     /// before_start(ngl, 第幾次)：真的要啟動前呼叫（生圖站用來叫 ComfyUI 釋放顯存、等它放完）。
     /// 第一次因為顯存不夠失敗，會用「第 1 次」再叫一次（等久一點）重試一次。回傳 (是否新啟動, 載入秒數)
@@ -1647,10 +1761,23 @@ impl Core {
         timeout: Duration,
     ) -> Result<(bool, f64), PeError> {
         let (model, mmproj) = self.model_files(kind, None)?;
-        let model_name = file_name(&model);
+        self.ensure_resolved(kind, &model, mmproj.as_deref(), ngl, before_start, timeout)
+    }
+
+    /// 以已鎖定的 (model, mmproj) 路徑啟動或重用 llama-server，避免跨步驟重讀設定造成競態
+    pub fn ensure_resolved(
+        &self,
+        kind: &str,
+        model: &Path,
+        mmproj: Option<&Path>,
+        ngl: i64,
+        before_start: impl Fn(i64, u32),
+        timeout: Duration,
+    ) -> Result<(bool, f64), PeError> {
+        let model_name = file_name(model);
         crate::diagnostics::snapshot("llm_model_requested", &json!({"kind":kind,"gpu_layers_requested":ngl,"model":model,"mmproj":mmproj,"loaded_confirmed":false}));
-        let ctx = if kind.starts_with("adult_vision@") { AGENT_CTX } else { CTX };
-        let want = json!({"kind": kind, "ngl": ngl, "model": model_name, "ctx": ctx});
+        let ctx = if kind.starts_with("adult_vision@") || kind.starts_with("adult@") { AGENT_CTX } else { CTX };
+        let want = Self::ensure_key(kind, ngl, model, mmproj);
         let _g = win::FileLock::acquire(&self.lock, Duration::from_secs(180))?;
         let mut s = self.read_state();
         let same = !s.is_empty()
@@ -2632,7 +2759,20 @@ impl Service {
     /// 生圖助手本機這顆腦袋實際會載入的模型檔名（找不到模型就是 None，之後載入時會報錯）
     pub fn agent_model(&self, brain: &str) -> Option<String> {
         let core = self.core.as_ref()?;
+        core.set_general(self.opt("pe_general").as_str().unwrap_or("auto"));
         core.model_files(&agent_kind(brain), None).ok().map(|(m, _)| file_name(&m))
+    }
+
+    /// 生圖助手／認識 LoRA 專用的原子本機模型解析（一次快照 pe_general 並鎖定 model／mmproj／blind）
+    pub fn resolve_local_agent(&self, brain: &str, want_vision: bool) -> Result<LocalAgentPlan, String> {
+        let core = self
+            .core
+            .as_ref()
+            .ok_or_else(|| self.error.clone().unwrap_or_else(|| "AI 改寫沒裝好".into()))?;
+        let pref = self.opt("pe_general");
+        let pref = pref.as_str().unwrap_or("auto");
+        core.set_general(pref);
+        core.resolve_local_agent(pref, brain, want_vision).map_err(|e| e.0)
     }
 
     /// 「下載讀圖檔」按鈕：見 Core::mmproj_download。brain＝9b／35b（不給就照設定頁的通用模型）
@@ -2975,6 +3115,7 @@ impl Service {
         let mut stream = r.bytes_stream();
         let mut buf: Vec<u8> = vec![];
         let mut finished = false;
+        let (mut refusal, mut finish_reason) = (String::new(), String::new());
         // 上次檢查鬼打牆時的長度：每多 256 個位元組看一次
         let mut seen = (0, 0);
         while !finished {
@@ -3000,7 +3141,21 @@ impl Service {
             }
             for raw in lines {
                 em.check()?;
-                match sse_delta(strip(&String::from_utf8_lossy(&raw))) {
+                let raw_s = String::from_utf8_lossy(&raw);
+                let sline = strip(&raw_s);
+                if let Some(data) = sline.strip_prefix("data:").map(strip).filter(|d| *d != "[DONE]") {
+                    if let Ok(j) = serde_json::from_str::<Value>(data) {
+                        if let Some(ch) = j.get("choices").and_then(Value::as_array).and_then(|a| a.first()) {
+                            if let Some(r) = ch.get("delta").and_then(|d| d.get("refusal")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                refusal.push_str(r);
+                            }
+                            if let Some(fr) = ch.get("finish_reason").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                finish_reason = fr.to_string();
+                            }
+                        }
+                    }
+                }
+                match sse_delta(sline) {
                     Some(Delta::Content(t)) => {
                         content.push_str(&t);
                         em.emit(if zh { "zh_delta" } else { "content" }, json!({"text": t}))
@@ -3012,6 +3167,7 @@ impl Service {
                             em.emit("reasoning", json!({"text": t})).await?;
                         }
                     }
+                    Some(Delta::Refusal(_) | Delta::FinishReason(_)) => {}
                     Some(Delta::Timings(v)) => timings = v,
                     Some(Delta::Done) => {
                         finished = true;
@@ -3031,7 +3187,10 @@ impl Service {
                 }
             }
         }
-        crate::diagnostics::snapshot("llm_response", &json!({"content":content,"timings":timings,"visible_reasoning_chars":reasoning.chars().count()}));
+        crate::diagnostics::snapshot("llm_response", &json!({"content":content,"timings":timings,"finish_reason":finish_reason,"visible_reasoning_chars":reasoning.chars().count()}));
+        if !refusal.trim().is_empty() || finish_reason == "content_filter" {
+            return Err(Fail::Error(format!("模型拒絕回覆（{}）", if !refusal.trim().is_empty() { refusal.trim() } else { "content_filter" })));
+        }
         Ok((content, reasoning, timings))
     }
 
@@ -3064,6 +3223,17 @@ impl Service {
         ngl: i64,
         em: &Emitter,
     ) -> Result<f64, Fail> {
+        self.ensure_with_files(core, kind, None, ngl, em).await
+    }
+
+    async fn ensure_with_files(
+        &self,
+        core: &Arc<Core>,
+        kind: &str,
+        resolved: Option<(&Path, Option<&Path>)>,
+        ngl: i64,
+        em: &Emitter,
+    ) -> Result<f64, Fail> {
         // 這次改寫走外接 API／雲端：不用載本機模型
         if via().is_some_and(|v| v.remote.is_some()) {
             return Ok(0.0);
@@ -3083,12 +3253,23 @@ impl Service {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
+        let (model_path, mmproj_path) = match resolved {
+            Some((m, mm)) => (m.to_path_buf(), mm.map(Path::to_path_buf)),
+            None => {
+                let (c, k) = (core.clone(), kind.to_string());
+                run_blocking(move || c.model_files(&k, None)).await?
+            }
+        };
         let c = core.clone();
-        let (k2, same) = (kind.to_string(), ngl);
+        let want_key = Core::ensure_key(kind, ngl, &model_path, mmproj_path.as_deref());
         let ready = run_blocking(move || {
             let st = c.read_state();
-            st.get("kind").and_then(Value::as_str) == Some(&k2)
-                && st.get("ngl").and_then(py::int) == Some(same)
+            !st.is_empty()
+                && want_key
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .all(|(k, v)| st.get(k) == Some(v))
                 && c.health(Duration::from_millis(1500))
         })
         .await;
@@ -3108,12 +3289,10 @@ impl Service {
         }
         // 這顆模型大概要多少顯存：ComfyUI 放出這麼多就不用再等
         let need = {
-            let (c, k) = (core.clone(), kind.to_string());
+            let (m, mm) = (model_path.clone(), mmproj_path.clone());
             run_blocking(move || {
-                c.model_files(&k, None).map_or(0, |(m, mm)| {
-                    let size = |p: &Path| std::fs::metadata(p).map_or(0, |x| x.len());
-                    vram_need(size(&m), mm.as_deref().map_or(0, size), is_moe(&file_name(&m)), ngl)
-                })
+                let size = |p: &Path| std::fs::metadata(p).map_or(0, |x| x.len());
+                vram_need(size(&m), mm.as_deref().map_or(0, size), is_moe(&file_name(&m)), ngl)
             })
             .await
         };
@@ -3161,9 +3340,17 @@ impl Service {
             };
             crate::diagnostics::event("comfy_vram_wait", json!({"attempt": attempt, "result": why, "need": need, "seconds": t0.elapsed().as_secs_f64()}));
         };
-        let (started, load) =
-            run_blocking(move || c.ensure(&kind, ngl, free_comfy, Duration::from_secs(180)))
-                .await?;
+        let (started, load) = run_blocking(move || {
+            c.ensure_resolved(
+                &kind,
+                &model_path,
+                mmproj_path.as_deref(),
+                ngl,
+                free_comfy,
+                Duration::from_secs(180),
+            )
+        })
+        .await?;
         if started {
             self.push_status();
         }
@@ -4051,10 +4238,7 @@ impl Service {
         .await
     }
 
-    /// 生圖助手用：一次多輪對話。messages 已經組好（圖片是 data URL，見 image_url_jpeg）。
-    /// brain＝9b／35b：本機用哪一顆（不看設定頁的 pe_general）；remote＝雲端 llama-server 網址（SSH 通道），有給就不碰本機的。
-    /// think＝思考預算（None＝不想、-1＝不限，見 with_think_budget）。
-    /// 進度用 hub 送 {"type":"agent_llm", rid, msg}；取消走 cancel(rid)。回傳 (內容, 思考)
+    /// 共用對話入口（H3／拍攝單／預演等使用）：維持原 9b／35b 挑選規則，不受生圖助手自訂 GGUF 覆蓋牽連
     #[allow(clippy::too_many_arguments)]
     pub async fn agent_chat(
         self: &Arc<Self>,
@@ -4067,6 +4251,24 @@ impl Service {
         remote: Option<&Remote>,
         preset: Option<&crate::brains::Preset>,
         format_note: Option<&str>,
+    ) -> Result<(String, String), String> {
+        self.agent_chat_with_plan(rid, messages, max_tokens, temperature, think, brain, remote, preset, format_note, None).await
+    }
+
+    /// 生圖助手／認識 LoRA 專用：本機模式傳入該輪鎖定的 `LocalAgentPlan`，整輪沿用同一組 (kind, model, mmproj) 零競態
+    #[allow(clippy::too_many_arguments)]
+    pub async fn agent_chat_with_plan(
+        self: &Arc<Self>,
+        rid: &str,
+        messages: &Value,
+        max_tokens: i64,
+        temperature: f64,
+        think: Option<i64>,
+        brain: &str,
+        remote: Option<&Remote>,
+        preset: Option<&crate::brains::Preset>,
+        format_note: Option<&str>,
+        plan: Option<&LocalAgentPlan>,
     ) -> Result<(String, String), String> {
         // 指令預設（API 頁）：第一則 system 當內建指令，前後照預設加段、格式提醒、最後加預填；取樣參數有填的蓋過去
         let assembled = crate::brains::apply(preset, messages, format_note);
@@ -4113,10 +4315,24 @@ impl Service {
                     self.chat_at(&r.base, r.key.as_deref(), &b, &em, false).await
                 }
                 None => {
-                    let kind = agent_kind(brain);
-                    let model_name = file_name(&core.model_files(&kind, None)?.0);
+                    let (kind, model_path, mmproj_path) = match plan {
+                        Some(p) => (p.kind.clone(), p.model.clone(), p.mmproj.clone()),
+                        None => {
+                            let k = agent_kind(brain);
+                            let (m, mm) = core.model_files(&k, None)?;
+                            (k, m, mm)
+                        }
+                    };
+                    let model_name = file_name(&model_path);
                     let _g = self.acquire(&em).await?;
-                    self.ensure(&core, &kind, self.ngl(), &em).await?;
+                    self.ensure_with_files(
+                        &core,
+                        &kind,
+                        Some((&model_path, mmproj_path.as_deref())),
+                        self.ngl(),
+                        &em,
+                    )
+                    .await?;
                     em.emit("status", json!({"phase": "generating", "msg": busy})).await?;
                     core.set_busy(1);
                     let mut b = body(&model_name);
@@ -4464,13 +4680,89 @@ mod tests {
         assert!(e.contains("gemma") && e.contains("mmproj"), "{e}");
         put("mmproj-gemma-3-12b-it-f16.gguf");
         assert_eq!(file_name(&core.model_files("adult_vision", None).unwrap().1.unwrap()), "mmproj-gemma-3-12b-it-f16.gguf");
-        // 助手指定 35B 腦袋：指定的檔不是那一類，就用那一類的；指定 9B：指定的檔算 9B 那類，用它
+        // 共用 model_files 帶 @brain（給 H3／拍攝單／預演等）仍依大小分類挑選，不被設定頁純文字自製檔誤傷
         assert_eq!(file_name(&core.model_files("adult@35b", None).unwrap().0), "Qwen3.6-35B-A3B-heretic.gguf");
         assert_eq!(file_name(&core.model_files("adult@9b", None).unwrap().0), "gemma-3-12b-it-abliterated-Q4_K_M.gguf");
-        // 指定的檔不見了：照自動挑，不會整個壞掉
+        // 指定的檔不見了：照自動／助手腦袋挑內建，不會整個壞掉
         core.set_general("deleted-model.gguf");
         assert_eq!(file_name(&core.model_files("adult", None).unwrap().0), "Qwen3.6-35B-A3B-heretic.gguf");
+        assert_eq!(file_name(&core.model_files("adult@9b", None).unwrap().0), "Qwen3.5-9B-heretic-v2-Q4_K_M.gguf");
+        assert_eq!(file_name(&core.model_files("adult@35b", None).unwrap().0), "Qwen3.6-35B-A3B-heretic.gguf");
         assert!(is_big_brain("Llama-3.3-70B-Q4.gguf") && is_big_brain("Qwen3-30B-A3B.gguf") && !is_big_brain("Qwen3.5-9B-Q4.gguf"));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 生圖助手原子本機模型解析（resolve_local_agent）與共用入口隔離、重用鍵驗證：
+    /// 1. 32B/A3B 自製檔在 brain="9b" 一樣命中（有對應 mmproj → 不是 blind）
+    /// 2. 無參數標記的自製純文字檔在 brain="35b" 一樣命中：want_vision=true 降級 blind=true + adult@35b；want_vision=false 不觸發 blind
+    /// 3. 共用 model_files("adult_vision@35b") 給 H3／拍攝單／預演用時，不被純文字自製檔牽連報缺 mmproj
+    /// 4. 指定不存在檔名或 auto／9b／35b 退回內建：want_vision=true 缺 mmproj 必報錯；want_vision=false（只寫詞無圖）可用純文字
+    /// 5. ensure_key 比對完整模型路徑與 mmproj 路徑（換目錄同名檔或補新 mmproj 都會觸發重啟）
+    #[test]
+    fn custom_general_overrides_agent_brain_and_blind_fallback() {
+        let base = std::env::temp_dir().join(format!("anima_pe_custom_agent_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let core = Core::with_dirs(&base, &base, &base);
+        let put = |n: &str| std::fs::write(base.join(n), b"test").unwrap();
+        put("Qwen3.5-9B-The-Defiant-Fable-Q4_K_M.gguf");
+        put("Qwen3.6-35B-A3B-heretic.gguf");
+        put("mmproj-Qwen3.6-35B-A3B-F16.gguf");
+        put("MyPrompt-32B-A3B-Q4_K_M.gguf");
+        put("mmproj-MyPrompt-32B-F16.gguf");
+        put("custom-writer.gguf");
+
+        // 1. 指定 32B/A3B 自製檔：生圖助手 brain="9b" 一樣命中（有對應 mmproj → blind=false）
+        let p1 = core.resolve_local_agent("MyPrompt-32B-A3B-Q4_K_M.gguf", "9b", true).unwrap();
+        assert_eq!(p1.model_name(), "MyPrompt-32B-A3B-Q4_K_M.gguf");
+        assert_eq!(file_name(p1.mmproj.as_ref().unwrap()), "mmproj-MyPrompt-32B-F16.gguf");
+        assert_eq!((p1.kind.as_str(), p1.custom, p1.blind), ("adult_vision@9b", true, false));
+
+        // 2. 指定無參數標記的自製純文字檔：brain="35b" 一樣命中
+        let p2v = core.resolve_local_agent("custom-writer.gguf", "35b", true).unwrap();
+        assert_eq!(p2v.model_name(), "custom-writer.gguf");
+        assert_eq!(p2v.mmproj, None);
+        assert_eq!((p2v.kind.as_str(), p2v.custom, p2v.blind), ("adult@35b", true, true));
+        // 只寫詞且無附圖（want_vision=false）：一樣用自製純文字檔，但不算降級（blind=false）
+        let p2t = core.resolve_local_agent("custom-writer.gguf", "35b", false).unwrap();
+        assert_eq!(p2t.model_name(), "custom-writer.gguf");
+        assert_eq!((p2t.kind.as_str(), p2t.custom, p2t.blind), ("adult@35b", true, false));
+
+        // 3. 共用入口隔離：設定頁選純文字自製檔時，H3／拍攝單／預演明選 35B 仍走內建 35B＋mmproj，不報缺 mmproj
+        core.set_general("custom-writer.gguf");
+        let (shared_m, shared_mm) = core.model_files("adult_vision@35b", None).unwrap();
+        assert_eq!(file_name(&shared_m), "Qwen3.6-35B-A3B-heretic.gguf");
+        assert_eq!(file_name(&shared_mm.unwrap()), "mmproj-Qwen3.6-35B-A3B-F16.gguf");
+
+        // 4. 指定不存在檔名或 auto／9b／35b 退回內建：9B 缺 mmproj 時 want_vision=true 必報錯，want_vision=false 可純文字
+        for pref in ["not-found-custom.gguf", "auto", "9b", "35b"] {
+            assert!(core.resolve_local_agent(pref, "9b", true).is_err(), "內建 9B 缺 mmproj 不可靜默降級（pref={pref}）");
+            let t9 = core.resolve_local_agent(pref, "9b", false).unwrap();
+            assert_eq!(t9.model_name(), "Qwen3.5-9B-The-Defiant-Fable-Q4_K_M.gguf");
+            assert_eq!((t9.kind.as_str(), t9.custom, t9.blind), ("adult@9b", false, false));
+            let v35 = core.resolve_local_agent(pref, "35b", true).unwrap();
+            assert_eq!(v35.model_name(), "Qwen3.6-35B-A3B-heretic.gguf");
+            assert_eq!((v35.custom, v35.blind), (false, false));
+        }
+
+        // 5. ensure_key 比對完整路徑與 mmproj，以及 ctx（adult=16K, adult@*=32K, adult_vision@*=32K）
+        let k_rewrite = Core::ensure_key("adult", 99, &base.join("custom-writer.gguf"), None);
+        let k_agent_t = Core::ensure_key("adult@9b", 99, &base.join("custom-writer.gguf"), None);
+        let k_agent_v1 = Core::ensure_key("adult_vision@9b", 99, &base.join("MyPrompt-32B-A3B-Q4_K_M.gguf"), Some(&base.join("mmproj-MyPrompt-32B-F16.gguf")));
+        let k_agent_v2 = Core::ensure_key("adult_vision@9b", 99, &base.join("MyPrompt-32B-A3B-Q4_K_M.gguf"), Some(&base.join("mmproj-Qwen3.6-35B-A3B-F16.gguf")));
+        assert_eq!(k_rewrite["ctx"], CTX);
+        assert_eq!(k_agent_t["ctx"], AGENT_CTX);
+        assert_eq!(k_agent_v1["ctx"], AGENT_CTX);
+        assert_ne!(k_rewrite, k_agent_t);
+        assert_ne!(k_agent_v1, k_agent_v2, "更換 mmproj 必須讓重用鍵不同以觸發重啟");
+        let dir2 = base.join("alt");
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir2.join("custom-writer.gguf"), b"test2").unwrap();
+        assert_ne!(
+            Core::ensure_key("adult@9b", 99, &base.join("custom-writer.gguf"), None),
+            Core::ensure_key("adult@9b", 99, &dir2.join("custom-writer.gguf"), None),
+            "不同資料夾同名模型必須讓重用鍵不同"
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 

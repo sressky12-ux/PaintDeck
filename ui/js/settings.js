@@ -83,6 +83,19 @@ export function init() {
     try { await api("/api/settings", { json: { blur_nsfw: $("#setBlur").checked } }); await app.refreshState(); }
     catch (e) { $("#setBlur").checked = !$("#setBlur").checked; toast("儲存失敗：" + e.message, "err"); }
   };
+  if ($("#setMcpTrustLocal")) {
+    $("#setMcpTrustLocal").onchange = async () => {
+      try { await api("/api/settings", { json: { mcp_trust_local: $("#setMcpTrustLocal").checked } }); await app.refreshState(); }
+      catch (e) { $("#setMcpTrustLocal").checked = !$("#setMcpTrustLocal").checked; toast("儲存失敗：" + e.message, "err"); }
+    };
+  }
+  if ($("#setAgentAutoAllow")) {
+    $("#setAgentAutoAllow").onchange = async () => {
+      const val = $("#setAgentAutoAllow").checked ? ["local_ops"] : [];
+      try { await api("/api/settings", { json: { agent_auto_allow: val } }); await app.refreshState(); }
+      catch (e) { $("#setAgentAutoAllow").checked = !$("#setAgentAutoAllow").checked; toast("儲存失敗：" + e.message, "err"); }
+    };
+  }
   $("#setNegSave").onclick = async () => {
     try { await api("/api/settings", { json: { negative: $("#setNeg").value } }); await app.refreshState(); toast("已儲存", "ok"); }
     catch (e) { toast("儲存失敗：" + e.message, "err"); }
@@ -370,6 +383,8 @@ export function onState(st) {
   const s = st.settings || {};
   $("#setKeyState").textContent = s.has_civitai_key ? "目前狀態：已設定 API key（要更換就貼上新的再按儲存，留空儲存＝清除）" : "目前狀態：未設定";
   $("#setBlur").checked = !!s.blur_nsfw;
+  if ($("#setMcpTrustLocal")) $("#setMcpTrustLocal").checked = !!s.mcp_trust_local;
+  if ($("#setAgentAutoAllow")) $("#setAgentAutoAllow").checked = Array.isArray(s.agent_auto_allow) && s.agent_auto_allow.includes("local_ops");
   if (document.activeElement !== $("#setNeg")) $("#setNeg").value = s.negative || "";
   if (!$("#setPe").contains(document.activeElement)) {
     $("#setPeMode").value = s.pe_mode || "gpu";

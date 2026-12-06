@@ -1,10 +1,10 @@
 // 共用拍攝版本面板：預覽、查配方與採用都是本地版本操作，不提交生成。
-import { el } from "./util.js";
+import { el, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { openTakeCompare } from "./take-compare.js";
 
 export const pendingTake = (seg) => (seg?.takes || []).find((t) => t.id === seg?.pending_take) || null;
 
-export function renderTakePanel({ seg, disabled = false, onSelect, media = (t) => t.result?.video_id ? { src: `/img/${t.result.video_id}`, poster: `/thumb/${t.result.video_id}` } : null }) {
+export function renderTakePanel({ seg, disabled = false, onSelect, media = (t) => t.result?.video_id ? { src: galleryImgUrl(t.result.video_id), poster: galleryThumbUrl(t.result.video_id) } : null }) {
   const takes = seg?.takes || [];
   if (!takes.length) return null;
   const selected = seg.selected_take;

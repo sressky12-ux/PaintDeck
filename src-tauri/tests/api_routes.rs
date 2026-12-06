@@ -494,6 +494,15 @@ async fn video_workflow_import_select_delete() {
     let st: Value = reqwest::get(format!("{base}/api/state")).await.unwrap().json().await.unwrap();
     assert_eq!(st["settings"]["video_engine"], id.as_str());
 
+    // 設定頁的兩個免確認開關要真的存得進去（26.1206.2 以前被白名單丟掉、回 200 卻沒存）
+    let (code, _) = post(&base, "/api/settings", json!({"mcp_trust_local": true, "agent_auto_allow": ["local_ops"]})).await;
+    assert_eq!(code, 200);
+    let st: Value = reqwest::get(format!("{base}/api/state")).await.unwrap().json().await.unwrap();
+    assert_eq!(st["settings"]["mcp_trust_local"], true);
+    assert_eq!(st["settings"]["agent_auto_allow"], json!(["local_ops"]));
+    let (code, _) = post(&base, "/api/settings", json!({"agent_auto_allow": "local_ops"})).await;
+    assert_eq!(code, 400);
+
     let r = reqwest::Client::new()
         .delete(format!("{base}/api/video/workflows/{}", urlencode(&id)))
         .send()
@@ -1162,4 +1171,167 @@ fn urlenc(s: &str) -> String {
     s.bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
+}
+
+#[tokio::test]
+async fn gallery_img_and_thumb_avoid_stale_cache_after_reinstall() {
+    let (base, root) = import_station("gallery_cache_epoch").await;
+    // 首頁應注入資料庫世代碼，讓前端 URL 自動繞開舊安裝殘留的 WebView2 磁碟快取
+    let html = reqwest::get(format!("{base}/")).await.unwrap().text().await.unwrap();
+    assert!(html.contains("name=\"anima-db-epoch\""), "index.html 缺少 anima-db-epoch meta");
+
+    // 模擬重裝後舊資料夾殘留的 thumbs/1.webp，新 DB 的 id=1 不該命中這份舊縮圖
+    let legacy_thumb = root.join("data/thumbs/1.webp");
+    std::fs::create_dir_all(legacy_thumb.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_thumb, b"stale-old-thumb").unwrap();
+
+    let first = import_png(160, None);
+    let (code, r) = import_multipart(&base, IMPORT_UPLOAD, &[("fresh.png", &first)]).await;
+    assert_eq!(code, 200, "{r}");
+    let id = r["imported"][0]["id"].as_i64().unwrap();
+    assert_eq!(id, 1);
+
+    let client = reqwest::Client::new();
+    // /img/1 改為 no-cache + ETag，且 If-None-Match 命中回 304
+    let img_res = client.get(format!("{base}/img/{id}")).send().await.unwrap();
+    assert_eq!(img_res.status(), 200);
+    assert_eq!(img_res.headers().get("cache-control").unwrap(), "no-cache");
+    let img_etag = img_res.headers().get("etag").unwrap().to_str().unwrap().to_string();
+    assert_eq!(img_res.bytes().await.unwrap().as_ref(), first.as_slice());
+
+    let img_304 = client
+        .get(format!("{base}/img/{id}"))
+        .header("if-none-match", &img_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(img_304.status(), 304);
+
+    // /thumb/1 必須產出新世代縮圖，絕不回傳舊殘留的 stale-old-thumb
+    let th_res = client.get(format!("{base}/thumb/{id}")).send().await.unwrap();
+    assert_eq!(th_res.status(), 200);
+    assert_eq!(th_res.headers().get("cache-control").unwrap(), "no-cache");
+    let th_etag = th_res.headers().get("etag").unwrap().to_str().unwrap().to_string();
+    let th_bytes = th_res.bytes().await.unwrap();
+    assert_ne!(th_bytes.as_ref(), b"stale-old-thumb");
+    assert!(th_bytes.starts_with(b"RIFF"), "縮圖應為有效 WebP");
+
+    let th_304 = client
+        .get(format!("{base}/thumb/{id}"))
+        .header("if-none-match", &th_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(th_304.status(), 304);
+
+    // 若原圖內容與修改時間更新，縮圖應自動重建並回傳新 ETag（不會回 304）
+    let row = import_get(&base, &format!("/api/image/{id}")).await;
+    let file_path = root
+        .join("comfy/output")
+        .join(row["subfolder"].as_str().unwrap())
+        .join(row["filename"].as_str().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let updated = import_png(220, None);
+    std::fs::write(&file_path, &updated).unwrap();
+
+    let th_fresh = client
+        .get(format!("{base}/thumb/{id}"))
+        .header("if-none-match", &th_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(th_fresh.status(), 200);
+    let th_etag2 = th_fresh.headers().get("etag").unwrap().to_str().unwrap().to_string();
+    assert_ne!(th_etag2, th_etag);
+}
+
+#[tokio::test]
+async fn remote_node_ssh_config_and_remote_models_listing() {
+    // 起一台假遠端 ComfyUI，提供本機沒有的模型與 LoRA 清單（測試 P2 遠端模型查詢與檔名家族推斷）
+    let fake_remote = axum::Router::new()
+        .route(
+            "/object_info/{node}",
+            axum::routing::get(|axum::extract::Path(node): axum::extract::Path<String>| async move {
+                let body = match node.as_str() {
+                    "UNETLoader" => json!({"UNETLoader": {"input": {"required": {"unet_name": [["moss/moss_image_sft_int8_convrot.safetensors", "qwen_image_2.1_turbo_int8_convrot.safetensors"]]}}}}),
+                    "CheckpointLoaderSimple" => json!({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["illustriousXL_v20.safetensors"]]}}}}),
+                    "LoraLoaderModelOnly" => json!({"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["moss/remote_char.safetensors", "custom_remote.safetensors"]]}}}}),
+                    "UpscaleModelLoader" => json!({"UpscaleModelLoader": {"input": {"required": {"model_name": [["4x-AnimeSharp.safetensors"]]}}}}),
+                    "KSampler" => json!({"KSampler": {"input": {"required": {"sampler_name": [["euler"]], "scheduler": [["simple", "sgm_uniform"]]}}}}),
+                    "CLIPLoader" => json!({"CLIPLoader": {"input": {"required": {"clip_name": [["qwen_3_4b.safetensors"]]}}}}),
+                    _ => json!({}),
+                };
+                axum::Json(body)
+            }),
+        )
+        .route("/system_stats", axum::routing::get(|| async {
+            axum::Json(json!({"system": {"comfyui_version": "0.9.9", "ram_total": 68719476736u64}, "devices": [{"name": "RTX 4090", "vram_total": 25769803776u64}]}))
+        }))
+        .route("/queue", axum::routing::get(|| async { axum::Json(json!({"queue_running": [], "queue_pending": []})) }))
+        .route("/ws", axum::routing::get(|ws: axum::extract::ws::WebSocketUpgrade| async move {
+            ws.on_upgrade(|mut sock| async move {
+                while sock.recv().await.is_some() {}
+            })
+        }));
+    let rl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote_url = format!("http://{}", rl.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(rl, fake_remote).await.unwrap() });
+
+    let (base, _root) = import_station("remote_ssh_and_models").await;
+    // 1. 儲存一台 SSH 遠端（未啟用，不真的 spawn ssh）與一台 URL 遠端（指向假遠端 ComfyUI）
+    let (code, saved) = post(
+        &base,
+        "/api/nodes",
+        json!({
+            "nodes": [
+                {"kind": "remote", "mode": "ssh", "name": "AutoDL 4090", "enabled": false,
+                 "ssh": {"host": "i-2.gpushare.com", "port": 46623, "user": "root", "remote_port": 8188}},
+                {"kind": "remote", "mode": "url", "name": "遠端機", "url": remote_url, "enabled": true}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(code, 200, "{saved}");
+
+    let (code, ov) = get_json(&base, "/api/nodes").await;
+    assert_eq!(code, 200, "{ov}");
+    let nodes = ov["nodes"].as_array().unwrap();
+    let ssh_row = nodes.iter().find(|n| n["name"] == "AutoDL 4090").unwrap();
+    assert_eq!(ssh_row["mode"], "ssh");
+    assert_eq!(ssh_row["ssh"]["port"], 46623);
+    let url_row = nodes.iter().find(|n| n["name"] == "遠端機").unwrap();
+    let rid = url_row["id"].as_str().unwrap().to_string();
+
+    // 2. 注入字元的 SSH 測試必須被 400 擋下
+    let (code, err) = post(
+        &base,
+        "/api/nodes/test",
+        json!({"mode": "ssh", "ssh": {"host": "-oProxyCommand=calc", "port": 22, "user": "root", "remote_port": 8188}}),
+    )
+    .await;
+    assert_eq!(code, 400, "{err}");
+
+    // 3. 測網址模式探針（假遠端 ComfyUI）
+    let (code, probe) = post(&base, "/api/nodes/test", json!({"mode": "url", "url": remote_url})).await;
+    assert_eq!(code, 200, "{probe}");
+    assert_eq!(probe["gpu"], "RTX 4090");
+
+    // 4. 等遠端節點 WS 連上線（最多 3 秒），硬驗 GET /api/nodes/{id}/models 回傳 200 與遠端家族推斷
+    let mut got = None;
+    for _ in 0..30 {
+        let (code, resp) = get_json(&base, &format!("/api/nodes/{rid}/models")).await;
+        if code == 200 {
+            got = Some(resp);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let resp = got.expect("遠端節點應透過假 /ws 上線並回傳 200");
+    assert_eq!(resp["remote"], true);
+    assert_eq!(resp["models"]["unet_family"]["moss/moss_image_sft_int8_convrot.safetensors"], "moss");
+    assert_eq!(resp["models"]["unet_family"]["qwen_image_2.1_turbo_int8_convrot.safetensors"], "qwen21");
+    assert_eq!(resp["models"]["unet_family"]["illustriousXL_v20.safetensors"], "sdxl");
+    let loras = resp["models"]["loras"].as_array().unwrap();
+    assert_eq!(loras.iter().find(|l| l["name"] == "moss/remote_char.safetensors").unwrap()["family"], "moss");
+    assert_eq!(loras.iter().find(|l| l["name"] == "custom_remote.safetensors").unwrap()["family"], "other");
 }

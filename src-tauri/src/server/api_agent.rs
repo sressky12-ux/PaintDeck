@@ -27,6 +27,8 @@ use tokio_util::sync::CancellationToken;
 const NO_35B: &str = "腦袋選了 35B，但";
 /// 外接 API 的模型看不到圖（同一段對話只講一次）
 const NO_VISION: &str = "這個 API 模型看不到圖：";
+/// 本機自訂模型沒有讀圖檔（同一段對話只講一次）
+const NO_LOCAL_VISION: &str = "自訂模型沒有讀圖檔（mmproj），改用純文字＋反推驗收模式：";
 
 pub struct Agent {
     pub store: Store,
@@ -152,12 +154,17 @@ pub async fn base_model(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 
 fn merge_settings(s: &mut Value, patch: &Value) {
     let mut cur = s["settings"].as_object().cloned().unwrap_or_default();
+    // 「這次對話同類都准」只能由 confirm 寫入：網頁送來的不收，改其他設定時也不能洗掉
+    let allowed = cur.get("allowed").cloned();
     if let Some(p) = patch.as_object() {
         for (k, v) in p {
             cur.insert(k.clone(), v.clone());
         }
     }
     s["settings"] = ag::clean_settings(&Value::Object(cur));
+    if let Some(a) = allowed.filter(Value::is_array) {
+        s["settings"]["allowed"] = a;
+    }
 }
 
 pub async fn session_delete(State(app): State<Shared>, Body(b): Body) -> ApiResult {
@@ -280,10 +287,28 @@ fn start_with(app: &Shared, id: &str, pending: Option<Value>) -> Result<(), ApiE
     let (app, id) = (app.clone(), id.to_string());
     crate::diagnostics::spawn(async move {
         let r = match pending {
-            Some(c) => match run_tool(&app, &id, &tx(&c["tool"]), &c["args"], &token).await {
-                Ok(()) => run(&app, &id, &token).await,
-                Err(e) => Err(e),
-            },
+            Some(c) => {
+                let tool = tx(&c["tool"]);
+                let args = c["args"].clone();
+                let fp = format!("{tool}|{}", serde_json::to_string(&args).unwrap_or_default());
+                let prev_same_fail = load(&app, &id).ok().and_then(|s| s["events"].as_array().cloned()).unwrap_or_default()
+                    .iter().rev().find(|e| ag::ev_kind(e) == "tool")
+                    .is_some_and(|e| e["ok"] == false && format!("{}|{}", tx(&e["tool"]), serde_json::to_string(&e["args"]).unwrap_or_default()) == fp);
+                match run_tool(&app, &id, &tool, &args, &token).await {
+                    Ok(()) => {
+                        let still_fail = prev_same_fail && load(&app, &id).ok()
+                            .and_then(|s| s["events"].as_array().and_then(|a| a.last()).cloned())
+                            .is_some_and(|e| ag::ev_kind(&e) == "tool" && e["ok"] == false);
+                        if still_fail {
+                            note(&app, &id, "同一個操作連續失敗 2 次，先停下來把狀況交給你決定").await;
+                            Ok(())
+                        } else {
+                            run(&app, &id, &token).await
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             None => run(&app, &id, &token).await,
         };
         app.agent.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -334,7 +359,22 @@ pub async fn confirm(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         start(&app, &id)?;
         return ok(json!({"ok": true}));
     }
-    update(&app, &id, |s| s["events"][k]["state"] = json!("yes")).await?;
+    let scope = tx(&b["scope"]);
+    let why = tx(&events[k]["why"]);
+    let call_tool = tx(&events[k]["call"]["tool"]);
+    let call_args = events[k]["call"]["args"].clone();
+    update(&app, &id, |s| {
+        s["events"][k]["state"] = json!("yes");
+        if scope == "session" && !why.is_empty() && !at::is_always_confirm(&call_tool, &call_args, &why) {
+            let allowed = s["settings"].as_object_mut().map(|m| m.entry("allowed").or_insert_with(|| json!([])));
+            if let Some(arr) = allowed.and_then(Value::as_array_mut) {
+                if !arr.iter().any(|v| v.as_str() == Some(why.as_str())) {
+                    arr.push(json!(why));
+                }
+            }
+        }
+    })
+    .await?;
     start_with(&app, &id, Some(events[k]["call"].clone()))?;
     ok(json!({"ok": true}))
 }
@@ -373,7 +413,7 @@ async fn run_tool(app: &Shared, id: &str, tool: &str, args: &Value, token: &Canc
         }
         Err(e) if token.is_cancelled() => return Err(e),
         Err(e) => {
-            push(app, id, json!({"kind": "tool", "tool": tool, "ok": false, "text": e, "zh": format!("{zh}失敗：{e}")})).await?;
+            push(app, id, json!({"kind": "tool", "tool": tool, "args": args, "ok": false, "text": e, "zh": format!("{zh}失敗：{e}")})).await?;
         }
     }
     Ok(())
@@ -684,13 +724,22 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         if let Some(h) = hint.filter(|h| !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]) == *h)) {
             note(app, id, h).await;
         }
+        let uall = ag::user_images(&events);
+        let want_vision = !words || !uall.is_empty();
         // 外接 API：第一次用這個模型先試它看不看得到圖（結果記著，換模型才重試）；看不到就用反推的 tag 代替
-        let blind = match &sel {
+        // 本機：單次原子解析並鎖定本輪 LocalAgentPlan（整輪共用同一組 model／mmproj，無跨步驟競態；自製 GGUF 缺 mmproj 降級 blind，內建缺 mmproj 維持報錯）
+        let (blind, local_plan) = match &sel {
             Brain::Api { profile_id, .. } => {
                 let p = app.brains.profiles.get(profile_id).ok_or(crate::brains::NO_API)?;
-                !super::api_llm::vision(app, &p).await?
+                (!super::api_llm::vision(app, &p).await?, None)
             }
-            _ => false,
+            Brain::Local(b) => {
+                let a = app.clone();
+                let b2 = b.clone();
+                let plan = blocking(move || a.pe.resolve_local_agent(&b2, want_vision)).await?;
+                (plan.blind, Some(plan))
+            }
+            Brain::Cloud => (false, None),
         };
         let brain = match &sel {
             Brain::Local(m) => m.clone(),
@@ -698,9 +747,25 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             Brain::Api { .. } => "api".to_string(),
         };
         let system = if blind { format!("{system}\n\n{}", ag::BLIND_NOTE) } else { system };
-        if blind && !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]).starts_with(NO_VISION)) {
-            let how = if app.tagger.available() { "畫完改用反推模型讀 tag 來驗收，數量、左右手這類細節看不出來。" } else { "反推模型也還沒下載，所以這次不會看圖驗收；到「反推」頁下載後就能用。" };
-            note(app, id, format!("{NO_VISION}{how}")).await;
+        if blind {
+            let how = if words {
+                if app.tagger.available() {
+                    "附圖已改由反推模型轉成文字標籤供寫詞參考，構圖與細節無法直接看圖。"
+                } else {
+                    "反推模型也還沒下載，這次只寫詞會略過附圖；到「反推」頁下載後即可轉標籤參考。"
+                }
+            } else if app.tagger.available() {
+                "畫完改用反推模型讀 tag 來驗收，數量、左右手這類細節看不出來。"
+            } else {
+                "反推模型也還沒下載，所以這次不會看圖驗收；到「反推」頁下載後就能用。"
+            };
+            if let Some(ref p) = local_plan {
+                if (!words || !uall.is_empty()) && !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]).starts_with(NO_LOCAL_VISION)) {
+                    note(app, id, format!("{NO_LOCAL_VISION}目前使用 {}。{how}", p.model_name())).await;
+                }
+            } else if (!words || !uall.is_empty()) && !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]).starts_with(NO_VISION)) {
+                note(app, id, format!("{NO_VISION}{how}")).await;
+            }
         }
         let (rounds, count) = (st["rounds"].as_i64().unwrap_or(3), st["count"].as_i64().unwrap_or(2));
         let left = ag::rounds_left(&events, rounds, truthy(st.get("auto")));
@@ -712,7 +777,6 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         let last = ag::last_generate(&events).cloned();
         let think = ag::think_level(&st["think"]);
         // 使用者附的圖：模型看得到最新幾張；本機的 Qwen 2.1（多圖參考）／Anima、MOSS（圖生圖一張）還能把圖餵給生圖模型（雲端只畫文字）
-        let uall = ag::user_images(&events);
         let uids: Vec<i64> = uall.iter().filter_map(|i| i["n"].as_i64()).collect();
         // 附了圖卻沒用 refs：只在這個請求的第一輪提醒（它說只是參考，之後就不再囉嗦）
         let req_imgs = if ag::rounds_used(&events) == 0 { ag::request_user_images(&events) } else { vec![] };
@@ -730,12 +794,15 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             Brain::Api { remote, .. } => Some(remote),
             Brain::Local(_) => None,
         };
-        // 選了 35B 但機器上只有 9B：model_files 會默默用 9B，這裡講出來（同一段對話只講一次）
-        if remote.is_none() && !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]).starts_with(NO_35B)) {
-            let a = app.clone();
-            let b = brain.clone();
-            if let Some(m) = blocking(move || a.pe.agent_model(&b)).await.filter(|m| crate::pe::brain_fell_back(&brain, m)) {
-                note(app, id, format!("{NO_35B}這台電腦找不到 Qwen3.6-35B-A3B 的模型檔，這次實際用的是 {m}（9B）。要用 35B 得先下載它的 gguf 和 mmproj。")).await;
+        // 選了 35B 但機器上只有 9B：直接照本輪鎖定的 local_plan 判斷（自訂 GGUF 不誤報，只寫詞純文字也一致）
+        if let Some(ref p) = local_plan {
+            let m = p.model_name();
+            if !p.custom
+                && crate::pe::brain_fell_back(&brain, &m)
+                && !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]).starts_with(NO_35B))
+            {
+                let need = if want_vision { "它的 gguf 和 mmproj" } else { "它的 gguf" };
+                note(app, id, format!("{NO_35B}這台電腦找不到 Qwen3.6-35B-A3B 的模型檔，這次實際用的是 {m}（9B）。要用 35B 得先下載{need}。")).await;
             }
         }
         // 只寫詞：照挑好的那份寫法寫一張提示詞卡就停（不畫圖、不叫工具）
@@ -752,7 +819,10 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 gtext += "\n\n";
                 gtext += &picked;
             }
-            let system = ag::prompt_system(&app.pe.agent_text("agent_prompt"), &gtext, guide, family);
+            let mut system = ag::prompt_system(&app.pe.agent_text("agent_prompt"), &gtext, guide, family);
+            if blind && !uall.is_empty() {
+                system.push_str("\n\nNote: This model cannot view images directly; any attached user images have been converted to text tags when available (or omitted if the tagger is unavailable).");
+            }
             let mut msgs = ag::build_prompt_messages(&system, &events, &uparts);
             if let Some(a) = msgs.as_array_mut() {
                 a.extend(extra.iter().cloned());
@@ -762,7 +832,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             app.agent.cloud.touch();
             let (content, reasoning) = app
                 .pe
-                .agent_chat(&rid(id), &msgs, ag::think_max_tokens(think), 0.7, ag::think_budget(think), &brain, remote.as_ref(), preset.as_ref(), Some(crate::brains::FORMAT_AGENT_PROMPT))
+                .agent_chat_with_plan(&rid(id), &msgs, ag::think_max_tokens(think), 0.7, ag::think_budget(think), &brain, remote.as_ref(), preset.as_ref(), Some(crate::brains::FORMAT_AGENT_PROMPT), local_plan.as_ref())
                 .await?;
             app.agent.cloud.touch();
             let secs = t0.elapsed().as_secs_f64();
@@ -804,7 +874,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         app.agent.cloud.touch();
         let (content, reasoning) = app
             .pe
-            .agent_chat(&rid(id), &msgs, ag::think_max_tokens(think), 0.7, ag::think_budget(think), &brain, remote.as_ref(), preset.as_ref(), Some(crate::brains::FORMAT_AGENT))
+            .agent_chat_with_plan(&rid(id), &msgs, ag::think_max_tokens(think), 0.7, ag::think_budget(think), &brain, remote.as_ref(), preset.as_ref(), Some(crate::brains::FORMAT_AGENT), local_plan.as_ref())
             .await?;
         app.agent.cloud.touch();
         let secs = t0.elapsed().as_secs_f64();
@@ -944,11 +1014,38 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 let why = action.get("confirm").map(tx);
                 push(app, id, json!({"kind": "act", "action": action, "secs": secs, "thought": thought})).await?;
                 if let Some(why) = why {
-                    // 花錢、刪東西、改設定：停下來等使用者在助手視窗按准（POST /api/agent/confirm）
-                    push(app, id, json!({"kind": "confirm", "call": {"tool": tool, "args": args}, "why": why, "state": "wait"})).await?;
-                    return Ok(());
+                    let always = at::is_always_confirm(&tool, &args, &why);
+                    let session_ok = !always
+                        && st["allowed"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(why.as_str())));
+                    let global_ok = !always && {
+                        let gs = crate::settings::load(&app.paths.settings);
+                        gs.get("agent_auto_allow").and_then(Value::as_array).is_some_and(|a| {
+                            a.iter().any(|v| matches!(v.as_str(), Some("local_ops") | Some("*")) || v.as_str() == Some(why.as_str()))
+                        })
+                    };
+                    if session_ok || global_ok {
+                        note(app, id, format!("已依授權自動放行：{why}")).await;
+                    } else {
+                        // 花錢、刪東西、或尚未授權的設定變動：停下來等使用者按准（POST /api/agent/confirm）
+                        push(app, id, json!({"kind": "confirm", "call": {"tool": tool, "args": args}, "why": why, "always": always, "state": "wait"})).await?;
+                        return Ok(());
+                    }
                 }
+                // C1-5：同一個 (tool, args) 連續失敗 2 次就停下來回報，不燒光額度
+                let fp = format!("{tool}|{}", serde_json::to_string(&args).unwrap_or_default());
+                let prev_same_fail = events.iter().rev().find(|e| ag::ev_kind(e) == "tool").is_some_and(|e| {
+                    e["ok"] == false && format!("{}|{}", tx(&e["tool"]), serde_json::to_string(&e["args"]).unwrap_or_default()) == fp
+                });
                 run_tool(app, id, &tool, &args, token).await?;
+                if prev_same_fail {
+                    if let Ok(after) = load(app, id) {
+                        let still_fail = after["events"].as_array().and_then(|a| a.last()).is_some_and(|e| ag::ev_kind(e) == "tool" && e["ok"] == false);
+                        if still_fail {
+                            note(app, id, "同一個操作連續失敗 2 次，先停下來把狀況交給你決定").await;
+                            return Ok(());
+                        }
+                    }
+                }
             }
             _ => {
                 // finish／reply：交卷或回話，等使用者下一句
@@ -1063,12 +1160,23 @@ pub async fn learn(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         *g = Some(t.clone());
         t
     };
-    let brain = if b["brain"] == "35b" { "35b" } else { "9b" }.to_string();
+    let raw_brain = tx(&b["brain"]);
+    let (sel, preset, _hint) = app.brains.resolve("agent", &raw_brain).map_err(bad)?;
+    let brain = match &sel {
+        Brain::Local(m) => m.clone(),
+        Brain::Cloud => "cloud".to_string(),
+        Brain::Api { .. } => "api".to_string(),
+    };
+    let (remote, api_profile_id) = match sel {
+        Brain::Cloud => (Some(app.agent.cloud.endpoints().ok_or_else(|| bad("雲端斷線了：到「雲端」那裡看狀態"))?.remote()), None),
+        Brain::Api { profile_id, remote, .. } => (Some(remote), Some(profile_id)),
+        Brain::Local(_) => (None, None),
+    };
     let probe = b.get("probe").map(|v| truthy(Some(v))).unwrap_or(true);
     let total = targets.len();
     let a = app.clone();
     crate::diagnostics::spawn(async move {
-        let r = learn_run(&a, targets, meta, base, family, &brain, probe, &token).await;
+        let r = learn_run(&a, targets, meta, base, family, &brain, remote, preset, api_profile_id, probe, &token).await;
         *a.agent.learn.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match r {
             Ok(n) => emit_learn(&a, "end", format!("認識了 {n} 個 LoRA"), n, total),
@@ -1102,11 +1210,30 @@ async fn learn_run(
     base: Map<String, Value>,
     family: &'static str,
     brain: &str,
+    remote: Option<crate::pe::Remote>,
+    preset: Option<crate::brains::Preset>,
+    api_profile_id: Option<String>,
     probe: bool,
     token: &CancellationToken,
 ) -> Result<usize, String> {
+    let (blind, local_plan) = if let Some(ref pid) = api_profile_id {
+        let p = app.brains.profiles.get(pid).ok_or(crate::brains::NO_API)?;
+        (!super::api_llm::vision(app, &p).await?, None)
+    } else if remote.is_none() {
+        let a = app.clone();
+        let b2 = brain.to_string();
+        let plan = blocking(move || a.pe.resolve_local_agent(&b2, probe)).await?;
+        (plan.blind, Some(plan))
+    } else {
+        (false, None)
+    };
+    let want_probe = probe;
+    let probe = probe && !blind;
     let total = targets.len();
     let mut done = 0usize;
+    if want_probe && !probe {
+        emit_learn(app, "progress", "目前模型不支援看圖（無 mmproj／無視覺），跳過試畫改由文字線索整理…", 0, total);
+    }
     // 每個 LoRA 的線索（檔頭、備註、Civitai 標籤）
     let roots = app.paths.lora_roots();
     let t2 = targets.clone();
@@ -1134,7 +1261,7 @@ async fn learn_run(
         emit_learn(app, "progress", format!("讀線索：{}", l.stem()), done, total);
         let msgs = json!([{"role": "system", "content": ag::SYSTEM_LORA_META},
                           {"role": "user", "content": ag::lora_clues_text(l, &note_of(l), &tags_of(l), c)}]);
-        let (r, _) = app.pe.agent_chat("agent-learn", &msgs, 500, 0.3, None, brain, None, None, None).await?;
+        let (r, _) = app.pe.agent_chat_with_plan("agent-learn", &msgs, 500, 0.3, None, brain, remote.as_ref(), preset.as_ref(), None, local_plan.as_ref()).await?;
         match ag::parse_lora_desc(&r, "meta") {
             Some(d) => save_desc(app, &l.name, d, None)?,
             None => eprintln!("認識 LoRA {}：讀不出說明：{}", l.name, r.chars().take(200).collect::<String>()),
@@ -1160,18 +1287,55 @@ async fn learn_run(
         q.insert("idea".into(), json!(idea));
         q
     };
-    let p0 = ag::probe_prompt(family);
-    emit_learn(app, "progress", format!("試畫：不掛 LoRA 的對照圖＋{} 張", by_probe.len()), done, total);
-    let base_job = submit_jobs(app, probe_q(p0, json!([]), "助手認識 LoRA：對照（不掛）".into()), 1).await.map_err(|e| e.1)?;
-    let mut pids = vec![tx(&base_job[0]["job"])];
-    for &(l, _) in &by_probe {
-        let (p, _) = ag::add_triggers(p0, &[l], family);
-        let j = submit_jobs(app, probe_q(&p, json!([{"name": l.name, "strength": l.strength}]), format!("助手認識 LoRA：{}", l.stem())), 1)
+    let fallback_p0 = ag::probe_prompt(family).to_string();
+    let mut plans: Vec<(String, bool)> = Vec::with_capacity(by_probe.len());
+    for &(l, c) in &by_probe {
+        if token.is_cancelled() {
+            return Err("已停止".into());
+        }
+        emit_learn(app, "progress", format!("規劃試畫詞：{}", l.stem()), done, total);
+        let ask = format!("Model family: {family}
+{}", ag::lora_clues_text(l, &note_of(l), &tags_of(l), c));
+        let msgs = json!([{"role": "system", "content": ag::SYSTEM_LORA_PROBE_PROMPT}, {"role": "user", "content": ask}]);
+        let plan = match app.pe.agent_chat_with_plan("agent-learn", &msgs, 300, 0.3, None, brain, remote.as_ref(), preset.as_ref(), None, local_plan.as_ref()).await {
+            Ok((r, _)) => ag::parse_probe_prompt(&r).unwrap_or_else(|| (fallback_p0.clone(), false)),
+            Err(_) => (fallback_p0.clone(), false),
+        };
+        plans.push(plan);
+    }
+    emit_learn(app, "progress", format!("試畫 {} 個 LoRA 的對照組…", by_probe.len()), done, total);
+    let mut base_jobs: HashMap<String, String> = HashMap::new();
+    let mut pair_jobs: Vec<(String, String, bool)> = Vec::with_capacity(by_probe.len());
+    let mut all_pids: Vec<String> = Vec::new();
+    for (i, &(l, _)) in by_probe.iter().enumerate() {
+        let (ref p0, is_slider) = plans[i];
+        let a_pid = if is_slider {
+            let (p_neg, _) = ag::add_triggers(p0, &[l], family);
+            let j = submit_jobs(app, probe_q(&p_neg, json!([{"name": l.name, "strength": -1.0}]), format!("助手認識 LoRA（負向 -1.0）：{}", l.stem())), 1)
+                .await
+                .map_err(|e| e.1)?;
+            let pid = tx(&j[0]["job"]);
+            all_pids.push(pid.clone());
+            pid
+        } else if let Some(existing) = base_jobs.get(p0) {
+            existing.clone()
+        } else {
+            let j = submit_jobs(app, probe_q(p0, json!([]), "助手認識 LoRA：對照（不掛）".into()), 1).await.map_err(|e| e.1)?;
+            let pid = tx(&j[0]["job"]);
+            base_jobs.insert(p0.clone(), pid.clone());
+            all_pids.push(pid.clone());
+            pid
+        };
+        let (p_pos, _) = ag::add_triggers(p0, &[l], family);
+        let pos_strength = if is_slider { 1.0 } else { l.strength };
+        let j = submit_jobs(app, probe_q(&p_pos, json!([{"name": l.name, "strength": pos_strength}]), format!("助手認識 LoRA：{}", l.stem())), 1)
             .await
             .map_err(|e| e.1)?;
-        pids.push(tx(&j[0]["job"]));
+        let b_pid = tx(&j[0]["job"]);
+        all_pids.push(b_pid.clone());
+        pair_jobs.push((a_pid, b_pid, is_slider));
     }
-    let errs = wait_all(app, &pids, token).await?;
+    let errs = wait_all(app, &all_pids, token).await?;
     if !errs.is_empty() {
         eprintln!("認識 LoRA 試畫：{}", errs.join("；"));
     }
@@ -1179,25 +1343,27 @@ async fn learn_run(
         let row = app.db.q1("SELECT * FROM images WHERE job=? AND deleted=0 ORDER BY id LIMIT 1", [pid]).ok().flatten()?;
         Some(file_of(&app.paths, &row))
     };
-    let a_file = first_file(&pids[0]).ok_or("對照圖沒有畫出來")?;
-    let a_part = crate::pe::image_url_jpeg(&a_file, 640)?;
     for (i, &(l, c)) in by_probe.iter().enumerate() {
         if token.is_cancelled() {
             return Err("已停止".into());
         }
         emit_learn(app, "progress", format!("比較：{}", l.stem()), done, total);
-        let Some(b_file) = first_file(&pids[i + 1]) else {
+        let (ref a_pid, ref b_pid, is_slider) = pair_jobs[i];
+        let (Some(a_file), Some(b_file)) = (first_file(a_pid), first_file(b_pid)) else {
             done += 1;
             continue;
         };
+        let a_part = crate::pe::image_url_jpeg(&a_file, 640)?;
         let b_part = crate::pe::image_url_jpeg(&b_file, 640)?;
+        let label_a = if is_slider { "Image A (slider LoRA at -1.0):" } else { "Image A (WITHOUT the LoRA):" };
+        let label_b = if is_slider { "Image B (slider LoRA at +1.0):" } else { "Image B (WITH the LoRA):" };
         let content = json!([
-            {"type": "text", "text": "Image A (WITHOUT the LoRA):"}, a_part.clone(),
-            {"type": "text", "text": "Image B (WITH the LoRA):"}, b_part,
+            {"type": "text", "text": label_a}, a_part,
+            {"type": "text", "text": label_b}, b_part,
             {"type": "text", "text": ag::lora_clues_text(l, &note_of(l), &tags_of(l), c)},
         ]);
         let msgs = json!([{"role": "system", "content": ag::SYSTEM_LORA_PROBE}, {"role": "user", "content": content}]);
-        let (r, _) = app.pe.agent_chat("agent-learn", &msgs, 500, 0.3, None, brain, None, None, None).await?;
+        let (r, _) = app.pe.agent_chat_with_plan("agent-learn", &msgs, 500, 0.3, None, brain, remote.as_ref(), preset.as_ref(), None, local_plan.as_ref()).await?;
         match ag::parse_lora_desc(&r, "probe") {
             Some(d) => {
                 let (a2, l2, f2) = (app.clone(), l.clone(), b_file.clone());

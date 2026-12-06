@@ -136,6 +136,48 @@ static DANGER: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// 永遠必須逐次確認的類別：花錢（雲端開關機、H3 雲端、RunningHub、C 站／外接 API 扣費）或刪除／清除資料。
+/// 非此類的本機設定調整、免費下載等可由使用者勾選「這次對話都准」或設定頁權限自動放行。
+pub fn is_always_confirm(tool: &str, args: &Value, why: &str) -> bool {
+    if tool == "trash" {
+        return true;
+    }
+    if tool == "api" {
+        let m = tx(&args["method"]).to_ascii_uppercase();
+        let p = tx(&args["path"]);
+        let p = p.split('?').next().unwrap_or(&p);
+        if m == "DELETE"
+            || p.ends_with("/delete")
+            || p == "/api/images/batch"
+            || p == "/api/trash/empty"
+            || p.starts_with("/api/reset")
+            || p.starts_with("/api/agent/cloud/")
+            || p == "/api/h3/chain/run"
+            || p == "/api/h3/generate"
+            || p == "/api/hub/rh_run"
+            || p == "/api/diagnostics/clear"
+            || p == "/api/studio/frames/clear"
+            || p == "/api/cache/clear"
+            || p == "/api/clear_queue"
+            || p == "/api/jobs/clear"
+            || p.ends_with("/images/remove")
+            || p == "/api/gallery/prune_missing"
+            // 外接大模型測試會真的送一次請求（花 token）；跟 anima-tools.js 的 HARD_DANGER 對齊
+            || p == "/api/agent/llm_api/test"
+            || ["/api/llm/profile/test", "/api/llm/preset/test", "/api/llm/routes/test"].contains(&p)
+        {
+            return true;
+        }
+        if p.starts_with("/api/train/") && (p.ends_with("/start") || p.ends_with("/quote")) {
+            let target = tx(&args["body"]["target"]);
+            if !target.is_empty() && target != "local" {
+                return true;
+            }
+        }
+    }
+    why.contains("花錢") || why.contains("計費") || why.contains("扣") || why.contains("刪除") || why.contains("清除") || why.contains("清空") || why.contains("回收區")
+}
+
 /// 直接打 API 的分級：(等級, 中文原因)。path 已經去掉 query
 pub fn api_level(method: &str, path: &str, body: &Value) -> (Level, &'static str) {
     let m = method.to_ascii_uppercase();
@@ -530,6 +572,26 @@ mod tests {
         for p in ["/api/trash/empty", "/api/reset", "/api/agent/llm_api"] {
             assert_eq!(api_level("POST", p, &json!({})).0, Level::Forbidden, "{p}");
         }
+    }
+
+    #[test]
+    fn always_confirm_covers_paid_and_delete() {
+        let api = |m: &str, p: &str, body: Value| json!({"method": m, "path": p, "body": body});
+        for (m, p, body) in [
+            ("DELETE", "/api/loras/x", json!({})),
+            ("POST", "/api/trash/empty", json!({})),
+            ("POST", "/api/agent/llm_api/test", json!({})),
+            ("POST", "/api/llm/routes/test", json!({})),
+            ("POST", "/api/h3/generate", json!({})),
+            ("POST", "/api/train/t1/start", json!({"target": "runpod"})),
+        ] {
+            assert!(is_always_confirm("api", &api(m, p, body), "改設定"), "{m} {p}");
+        }
+        assert!(is_always_confirm("trash", &json!({}), ""));
+        // 本機、不花錢、不刪東西的可以被「這次對話都准」／設定頁放行
+        assert!(!is_always_confirm("api", &api("POST", "/api/train/t1/start", json!({"target": "local"})), "開始訓練"));
+        assert!(!is_always_confirm("api", &api("POST", "/api/llm/routes", json!({})), "改對照表"));
+        assert!(is_always_confirm("api", &api("POST", "/api/x", json!({})), "會花錢"));
     }
 
     #[test]

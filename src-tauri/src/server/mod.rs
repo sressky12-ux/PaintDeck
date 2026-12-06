@@ -57,7 +57,7 @@ use crate::tags::TagIndex;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -222,6 +222,91 @@ pub async fn file_response(path: PathBuf, cache: Option<&'static str>) -> ApiRes
     Ok(r)
 }
 
+/// 依檔案長度與修改時間算 ETag，讓本機靜態圖／縮圖配合 Cache-Control: no-cache 做 304 驗證
+fn file_etag(metadata: &std::fs::Metadata) -> Option<HeaderValue> {
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    HeaderValue::from_str(&format!("\"{:x}-{:x}\"", metadata.len(), mtime)).ok()
+}
+
+fn etag_matches(req_headers: &HeaderMap, etag: &str) -> bool {
+    req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .any(|cand| cand == "*" || cand == etag || cand.strip_prefix("W/") == Some(etag))
+        })
+        .unwrap_or(false)
+}
+
+/// 串流回應並帶 ETag（If-None-Match 命中回 304）；適合圖庫原圖與縮圖，避免重裝後命中 WebView2 舊快取
+pub async fn file_response_checked(
+    path: PathBuf,
+    req_headers: &HeaderMap,
+    cache: Option<&'static str>,
+) -> ApiResult {
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|_| not_found("找不到"))?;
+    let metadata = file.metadata().await.map_err(|_| not_found("找不到"))?;
+    if !metadata.is_file() {
+        return Err(not_found("找不到"));
+    }
+    let etag = file_etag(&metadata);
+    if let Some(tag) = etag.as_ref().and_then(|v| v.to_str().ok()) {
+        if etag_matches(req_headers, tag) {
+            let mut r = StatusCode::NOT_MODIFIED.into_response();
+            if let Some(v) = etag {
+                r.headers_mut().insert(header::ETAG, v);
+            }
+            if let Some(c) = cache {
+                r.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static(c));
+            }
+            return Ok(r);
+        }
+    }
+    let len = metadata.len();
+    let mime = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("json") => "application/json",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    };
+    let stream = ReaderStream::with_capacity(file.take(len), 64 * 1024);
+    let mut r = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+            (header::CONTENT_LENGTH, HeaderValue::from(len)),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response();
+    if let Some(v) = etag {
+        r.headers_mut().insert(header::ETAG, v);
+    }
+    if let Some(c) = cache {
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(c));
+    }
+    Ok(r)
+}
+
 // ---------------------------------------------------------------- 網頁與即時事件
 /// 網頁的 JS／CSS 網址前綴：每次程式啟動都不同（/static-<啟動時間>）。
 /// WebView2 會留著舊版的 JS 模組不重新驗證（2026-10-10 實測：更新後畫面是新的、deck.js 還是舊的），換網址就一定拿到新檔
@@ -235,6 +320,16 @@ pub fn versioned_html(html: &str) -> String {
     html.replace("\"/static/", &format!("\"{}/", static_prefix()))
 }
 
+/// 在 index.html 的 </head> 前注入資料庫世代碼，供前端 /img、/thumb 網址自動避開重裝殘留的 WebView2 快取
+pub fn with_db_epoch(html: &str, epoch: &str) -> String {
+    let tag = format!("<meta name=\"anima-db-epoch\" content=\"{epoch}\">\n</head>");
+    if html.contains("</head>") {
+        html.replacen("</head>", &tag, 1)
+    } else {
+        format!("<meta name=\"anima-db-epoch\" content=\"{epoch}\">{html}")
+    }
+}
+
 async fn index(State(app): State<Shared>) -> ApiResult {
     let html = tokio::fs::read_to_string(app.paths.web.join("index.html"))
         .await
@@ -244,7 +339,7 @@ async fn index(State(app): State<Shared>) -> ApiResult {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        versioned_html(&html),
+        with_db_epoch(&versioned_html(&html), app.db.epoch()),
     )
         .into_response())
 }
@@ -652,6 +747,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/llm/routes", post(api_llm::routes_save))
         .route("/api/nodes", get(api_nodes::overview).post(api_nodes::save))
         .route("/api/nodes/test", post(api_nodes::test))
+        .route("/api/nodes/{id}/reconnect", post(api_nodes::reconnect))
+        .route("/api/nodes/{id}/models", get(api_nodes::node_models))
         // H3 影片台（導演頁的「H3 影片」分頁）
         .route("/api/h3/info", get(api_h3::info))
         // 素材用 base64 包在 JSON 裡送（影片 15 秒以內、網頁擋 150MB 的檔，base64 多三分之一）：放寬全站 64MB 的限制。再大要改成串流上傳（大 JSON 很吃記憶體）

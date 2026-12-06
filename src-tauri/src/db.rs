@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS prompt_lib (
   pos REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, thumb TEXT,
   created REAL, updated REAL, used REAL, uses INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS meta (
+  k TEXT PRIMARY KEY, v TEXT NOT NULL
+);
 ";
 
 /// 提示詞庫列表要的欄位（縮圖另外抓：/api/lib/{id}/thumb）
@@ -128,6 +131,8 @@ impl Default for GalleryQuery {
 
 pub struct Db {
     con: Mutex<Connection>,
+    /// 資料庫實例世代碼：重建資料庫或重裝軟體時會拿到新值，供 /img、/thumb URL 避開 WebView2 舊快取與縮圖碰撞
+    epoch: String,
 }
 
 fn to_json(v: ValueRef) -> Value {
@@ -237,9 +242,29 @@ impl Db {
             // 開始執行的時間：算每張花幾秒、預估剩餘時間
             con.execute("ALTER TABLE jobs ADD COLUMN started REAL", [])?;
         }
+        let epoch: String = match con.query_row(
+            "SELECT v FROM meta WHERE k='db_epoch'",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            Ok(v) if !v.is_empty() => v,
+            _ => {
+                let fresh = format!("{:08x}", rand::random::<u32>());
+                con.execute(
+                    "INSERT OR REPLACE INTO meta(k, v) VALUES('db_epoch', ?)",
+                    [&fresh],
+                )?;
+                fresh
+            }
+        };
         Ok(Db {
             con: Mutex::new(con),
+            epoch,
         })
+    }
+
+    pub fn epoch(&self) -> &str {
+        &self.epoch
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -942,6 +967,30 @@ mod tests {
         assert_eq!(db.lib_rename_folder("光影", "燈光").unwrap(), 1);
         assert_eq!(db.lib_item(id).unwrap().unwrap()["folder"], json!("燈光"));
         drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn db_epoch_persists_and_differs_across_fresh_dbs() {
+        let dir = std::env::temp_dir().join(format!("anima_db_epoch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("a.db");
+        let p2 = dir.join("b.db");
+        let e1 = {
+            let db = Db::open(&p1).unwrap();
+            assert_eq!(db.epoch().len(), 8);
+            db.epoch().to_string()
+        };
+        // 同一個資料庫重開維持原世代碼
+        let db1_again = Db::open(&p1).unwrap();
+        assert_eq!(db1_again.epoch(), e1);
+        // 重建的資料庫拿到不同世代碼
+        let db2 = Db::open(&p2).unwrap();
+        assert_eq!(db2.epoch().len(), 8);
+        assert_ne!(db2.epoch(), e1);
+        drop(db1_again);
+        drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

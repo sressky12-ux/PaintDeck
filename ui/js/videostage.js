@@ -2,7 +2,7 @@
 // 只管外觀：膠囊設定與摘要、短片舞台播最新成品、拍攝單抽屜開關。出片的邏輯都還在原本的檔，元素 id 一個都沒換。
 import * as h3 from "./h3.js";
 import { fmtCount, fmtModel } from "./stage.js";
-import { $, $$, el, store, debounce } from "./util.js";
+import { $, $$, el, store, debounce, galleryImgUrl } from "./util.js";
 
 /** 分鏡數：0 → —，其他 → 「3 鏡」 */
 export function fmtShots(n) { return n > 0 ? `${n} 鏡` : "—"; }
@@ -49,7 +49,7 @@ export function watchCaps(api, host, watched, attrs = []) {
 /** 舞台播這一支（圖庫紀錄） */
 export function showLatest(rec) {
   if (!rec) return;
-  const video = el("video", { src: `/img/${rec.id}`, controls: "", loop: "", playsinline: "", preload: "metadata" });
+  const video = el("video", { src: galleryImgUrl(rec.id), controls: "", loop: "", playsinline: "", preload: "metadata" });
   $("#h3StageView").replaceChildren(video);
   $("#h3StageTag").textContent = `#${rec.id}`;
 }

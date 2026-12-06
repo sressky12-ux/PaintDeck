@@ -1,7 +1,7 @@
 // 生圖玩法（2026-10-20 加）：X/Y 對照表、塗鴉畫布、差分（表情／動作）、修臉／修手（SAM3）、一鍵去背（BiRefNet）、變體，
 // 以及觀景窗／燈箱的「玩法…」選單。浮層都由這支程式自己建（不寫在 index.html），樣式在 css\play.css。
 // 後端：/api/generate 的 mode outpaint／diff／rembg／detail（graphs.rs）、/api/detail、/api/play/save_grid、/api/play/models（server\api_play.rs）
-import { $, $$, api, el, toast, uploadFile, closeModal, store } from "./util.js";
+import { $, $$, api, el, toast, uploadFile, closeModal, store, galleryImgUrl } from "./util.js";
 import { setIc } from "./deck.js";
 import * as gen from "./gen.js";
 import { app } from "./state.js";
@@ -486,7 +486,7 @@ async function compose(r) {
   const ys = r.y ? r.y.vals : [null];
   const keys = ys.flatMap((_, yi) => r.x.vals.map((_, xi) => `${xi},${yi}`));
   const imgs = new Map();
-  await Promise.all(keys.map(async (k) => { const c = r.cells.get(k); if (c?.id) imgs.set(k, await loadImg(`/img/${c.id}`)); }));
+  await Promise.all(keys.map(async (k) => { const c = r.cells.get(k); if (c?.id) imgs.set(k, await loadImg(galleryImgUrl(c.id))); }));
   const first = [...imgs.values()].find(Boolean);
   if (!first) throw new Error("每一格都失敗了");
   const cw = Math.min(512, first.naturalWidth), ch = Math.round(cw * first.naturalHeight / first.naturalWidth);

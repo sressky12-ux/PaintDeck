@@ -1,5 +1,5 @@
 import * as queue from "./queue.js";
-import { $, $$, el, modeName, debounce } from "./util.js";
+import { $, $$, el, modeName, debounce, galleryThumbUrl } from "./util.js";
 import { setWide } from "./promptzh.js";
 
 export function fmtSampler(steps, cfg, count) {
@@ -195,7 +195,7 @@ export function renderTasks(jobs) {
         el("span", { class: "grow" }),
         running ? el("button", { type: "button", class: "akey sm", onclick: () => queue.cancel(job) }, "停止") : null),
       el("div", { class: "job-prompt" }, s.idea || s.prompt || ""),
-      thumb ? el("img", { class: "task-thumb", src: `/thumb/${thumb.id}`, alt: "成品縮圖", loading: "lazy" }) : null,
+      thumb ? el("img", { class: "task-thumb", src: galleryThumbUrl(thumb.id), alt: "成品縮圖", loading: "lazy" }) : null,
       running ? el("div", { class: "job-prog" }, el("div", { class: "bar" }, el("div")), el("span", { class: "job-eta sm" })) : null);
     if (running) queue.paintProgress(card, job.id);
     return card;

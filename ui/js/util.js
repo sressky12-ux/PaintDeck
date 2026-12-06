@@ -140,3 +140,8 @@ export const isVideo = (rec) => /\.(mp4|webm|mkv)$/i.test(rec?.filename || "");
 // 只有影片才有的動作（拆幀台）
 export const VIDEO_ONLY_ACTS = ["frames"];
 export const IMAGE_ONLY_ACTS = ["reuse", "img2img", "inpaint", "multiref", "upscale", "strip", "sheet", "charsheet", "tagger", "video", "lib", "asset", "lorapreview", "play"];
+
+/** 資料庫世代碼（由後端注進 <meta name="anima-db-epoch">）：重裝或重建資料庫後自動換網址，避免 WebView2 命中舊安裝殘留快取 */
+export const dbEpoch = () => (typeof document !== "undefined" && document.querySelector?.('meta[name="anima-db-epoch"]')?.content) || "";
+export const galleryImgUrl = (id) => { const e = dbEpoch(); return e ? `/img/${id}?v=${encodeURIComponent(e)}` : `/img/${id}`; };
+export const galleryThumbUrl = (id) => { const e = dbEpoch(); return e ? `/thumb/${id}?v=${encodeURIComponent(e)}` : `/thumb/${id}`; };

@@ -92,8 +92,8 @@ pub async fn project_new(State(app): State<Shared>, Body(b): Body) -> ApiResult 
 }
 
 /// 網頁可以改的欄位（runs 是背景工作寫的，網頁存檔不能蓋掉）
-/// chars＝角色卡（資產抽屜加的，見 comic::chars）、loras＝漫畫台自己掛的 LoRA（2026-11-16）
-const EDITABLE: [&str; 13] = ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras"];
+/// chars＝角色卡（資產抽屜加的，見 comic::chars）、loras＝漫畫台自己掛的 LoRA（2026-11-16）、size＝頁面尺寸 [寬, 高]（2026-12-06，comic::page_size）
+const EDITABLE: [&str; 14] = ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras", "size"];
 
 pub async fn project_save(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
@@ -174,7 +174,7 @@ async fn page_params(app: &Shared, p: &Value) -> Result<Map<String, Value>, Stri
     };
     let loras = merge_loras(q.get("loras"), &p["loras"]);
     q.insert("loras".into(), loras);
-    let (w, h) = c::MOSS_SIZE;
+    let (w, h) = c::page_size(p);
     q.insert("mode".into(), json!("txt2img"));
     q.insert("seed".into(), json!(random_seed()));
     q.insert("prompt".into(), json!(c::moss_page(p)?));

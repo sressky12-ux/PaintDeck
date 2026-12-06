@@ -3,7 +3,7 @@
 // 每個 tag 旁邊有中文對照；有掛 LoRA 時觸發詞放在品質詞後面。
 // 另外可以請讀圖模型（有通用版就用它，沒有才用 PE i2i Heretic；task=caption）寫一段英文說明（含畫風），接在 tag 後面，也可以順便要中文摘要
 // 2026-11-23 玩家：「反推好像没办法自己上传图片了」→ 視窗上方顯示正在推哪張，「換一張圖…」、拖進視窗、Ctrl+V 貼上都能換成自己的圖
-import { $, el, api, toast, openModal, closeModal, debounce, copyText, store, pickFile, uploadFile, makeDrop } from "./util.js";
+import { $, el, api, toast, openModal, closeModal, debounce, copyText, store, pickFile, uploadFile, makeDrop, galleryThumbUrl } from "./util.js";
 
 const RATING = { general: "safe", sensitive: "sensitive", questionable: "nsfw", explicit: "explicit" };
 const KIND = [["雜訊", "雜訊"], ["寫實", "寫實／畫風類"], ["衝突", "衝突"], ["重複", "重複"]];  // 原因的開頭 → 摘要名稱（「髮色衝突」也算衝突）
@@ -30,7 +30,7 @@ export function open(source, onApply, family = "anima", getTriggers = () => []) 
 function use(source) {
   if (capBusy) cancelCaption();
   src = source; off = new Set(); res = null; inputName = source.name || null;
-  $("#tgImg").src = source.name ? `/input/${encodeURIComponent(source.name)}` : `/thumb/${source.id}`;
+  $("#tgImg").src = source.name ? `/input/${encodeURIComponent(source.name)}` : galleryThumbUrl(source.id);
   $("#tgCleanInfo").textContent = "";
   $("#tgCapZhText").textContent = "";
   $("#tgCapZhText").hidden = true;

@@ -1,6 +1,6 @@
 // 生圖並排挑（2026-10-24，拍攝單的首幀）：用生成頁目前的設定一次畫好幾張，同尺寸排成一張總表、每格大號編號，點一張就放進 input 當首幀。
 // 只收這次送出的 job 的圖（別的生圖不會混進來）。圖照樣進圖庫。
-import { el, api, toast, openModal, closeModal } from "./util.js";
+import { el, api, toast, openModal, closeModal, galleryThumbUrl } from "./util.js";
 import * as gen from "./gen.js";
 
 const F = (id) => document.getElementById(id);
@@ -54,6 +54,6 @@ function paint() {
   if (!run) return;
   const ratio = `${run.w} / ${run.h}`;
   F("fpGrid").replaceChildren(...run.recs.map((rec, k) => el("button", { class: "fp-cell", type: "button", style: `aspect-ratio:${ratio}`, title: "用這張當首幀", onclick: () => choose(rec) },
-    el("b", { class: "fp-n" }, String(k + 1)), el("img", { src: `/thumb/${rec.id}`, alt: "" }))));
+    el("b", { class: "fp-n" }, String(k + 1)), el("img", { src: galleryThumbUrl(rec.id), alt: "" }))));
   F("fpStatus").textContent = run.recs.length < run.total ? `畫好 ${run.recs.length} / ${run.total} 張，畫完前也可以先挑` : `${run.total} 張都畫好了，點一張當首幀`;
 }

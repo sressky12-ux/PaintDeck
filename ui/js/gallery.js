@@ -1,5 +1,5 @@
 // 圖庫：翻頁檢視（每頁 10／30／50／100 張）、篩選搜尋、多選批次（收藏、回收區、匯出 zip、比較）、回收區、燈箱（含參數、動作、快捷鍵）、從圖庫挑圖
-import { $, $$, el, api, toast, debounce, openModal, closeModal, modeName, store, copyText, typing, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs } from "./util.js";
+import { $, $$, el, api, toast, debounce, openModal, closeModal, modeName, store, copyText, typing, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { app } from "./state.js";
 import { initGalleryImport } from "./gallery-import.js";
 
@@ -246,7 +246,7 @@ function emptyState() {
 function tile(rec) {
   const t = el("div", { class: "g" + (sel.has(rec.id) ? " selected" : "") + (rec.missing ? " missing" : ""), "data-id": rec.id, tabindex: 0,
     role: "button", "aria-label": (rec.idea || rec.prompt || "圖片").slice(0, 80), "data-i18n-keep": rec.idea || rec.prompt ? "aria-label" : undefined },
-    el("img", { src: `/thumb/${rec.id}`, loading: "lazy", alt: "", width: rec.width, height: rec.height,
+    el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "", width: rec.width, height: rec.height,
       onerror: (e) => { e.target.closest(".g").classList.add("missing"); e.target.removeAttribute("src"); } }),
     el("span", { class: "check", "aria-hidden": "true" }, "✓"),
     view === "trash" ? null : el("button", { type: "button", class: "fav",
@@ -522,14 +522,14 @@ async function renderLb() {
   const vid = isVideo(rec);
   F("lbImg").hidden = vid;
   F("lbVid").hidden = !vid;
-  if (vid) { F("lbImg").removeAttribute("src"); F("lbVid").src = `/img/${rec.id}`; F("lbVid").play().catch(() => {}); }
-  else { F("lbVid").pause(); F("lbVid").removeAttribute("src"); F("lbImg").src = `/img/${rec.id}`; }
+  if (vid) { F("lbImg").removeAttribute("src"); F("lbVid").src = galleryImgUrl(rec.id); F("lbVid").play().catch(() => {}); }
+  else { F("lbVid").pause(); F("lbVid").removeAttribute("src"); F("lbImg").src = galleryImgUrl(rec.id); }
   F("lbImg").classList.toggle("alpha", rec.mode === "rembg");  // 去背的透明圖墊棋盤格（play.css）
   for (const a of IMAGE_ONLY_ACTS) $$(`#lbActions [data-act="${a}"]`).forEach((b) => (b.hidden = vid));
   for (const a of VIDEO_ONLY_ACTS) $$(`#lbActions [data-act="${a}"]`).forEach((b) => (b.hidden = !vid));
   const pos = lb.gal && lb.list === items ? `　${(page - 1) * per() + lb.i + 1} / ${total}` : lb.list.length > 1 ? `　${lb.i + 1} / ${lb.list.length}` : "";
   F("lbTitle").textContent = `${modeName[rec.mode] || rec.mode || ""}・${rec.width}×${rec.height}` + pos;
-  $$("#lightbox [data-act=download]").forEach((dl) => { dl.href = `/img/${rec.id}`; dl.download = rec.filename; });
+  $$("#lightbox [data-act=download]").forEach((dl) => { dl.href = galleryImgUrl(rec.id); dl.download = rec.filename; });
   $("#lbActions [data-act=fav]").textContent = rec.fav ? "★ 已收藏" : "☆ 收藏";
   const m = F("lbMeta");
   m.innerHTML = "載入中…";
@@ -597,8 +597,8 @@ export function openCompare(ids) {
 
 async function loadCmp() {
   F("cmpA").onload = drawCmp;
-  F("cmpA").src = `/img/${cmp.a}`;
-  F("cmpB").src = `/img/${cmp.b}`;
+  F("cmpA").src = galleryImgUrl(cmp.a);
+  F("cmpB").src = galleryImgUrl(cmp.b);
   drawCmp();
   const box = F("cmpDiff");
   box.textContent = "比對參數中…";
@@ -644,7 +644,7 @@ export async function pickFromGallery(cb, { video = false, title = "" } = {}) {
     if (vid ? !video : video === "only") continue;
     n++;
     g.append(el("div", { class: "g" + (rec.missing ? " missing" : "") + (vid ? " vid" : ""), onclick: () => { if (rec.missing) return toast("這張的檔案不見了", "err"); closeModal("#galPicker"); cb(rec); } },
-      el("img", { src: `/thumb/${rec.id}`, loading: "lazy", alt: "" }), el("span", { class: "miss-tag" }, "檔案不見了")));
+      el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "" }), el("span", { class: "miss-tag" }, "檔案不見了")));
   }
   if (!n) g.textContent = video === "only" ? "圖庫裡還沒有影片" : "圖庫是空的";
 }

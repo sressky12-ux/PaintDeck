@@ -4,7 +4,7 @@
 // ③ 正面特寫（鎖臉的固定參考圖）④ 選填：轉身圖走四視圖編輯變裸體版
 // ⑤ 角色設定表（AI 看圖填 → 改 → 鎖定；鎖定的固定文字由後端 charspec.rs 組）⑥ 外觀描述＋反推 tag，存成資產庫的角色（新的或加到現有的）
 // 生成頁四視圖、資產庫角色卡、導演台角色設定卡、圖片動作「做設定圖」都開這一個視窗。資產庫的角色開進來會帶入已有的圖和設定表，缺什麼補什麼。
-import { api, el, toast, openModal, pickFile, uploadFile, store } from "./util.js";
+import { api, el, toast, openModal, pickFile, uploadFile, store, galleryThumbUrl } from "./util.js";
 import { pickFromGallery } from "./gallery.js";
 import { app } from "./state.js";
 import * as gen from "./gen.js";
@@ -182,7 +182,7 @@ export async function open(opts = {}) {
 async function setStartFromGallery(rec) {
   try {
     const r = await api("/api/to_input", { json: { id: rec.id } });
-    st.start = { input: r.name, gallery_id: rec.id, url: `/thumb/${rec.id}` };
+    st.start = { input: r.name, gallery_id: rec.id, url: galleryThumbUrl(rec.id) };
     persist(); paint();
   } catch (e) { toast(e.message, "err"); }
 }
@@ -281,7 +281,7 @@ function paintCands(step) {
   const left = r.jobs.size - r.recs.length;
   box.replaceChildren(
     ...r.recs.map((rec) => el("button", { type: "button", class: "dir-cand", title: "選這張", onclick: () => choose(step, rec) },
-      el("img", { src: `/thumb/${rec.id}`, alt: "候選" }))),
+      el("img", { src: galleryThumbUrl(rec.id), alt: "候選" }))),
     ...(left > 0 ? [el("span", { class: "muted sm" }, `畫圖中…還有 ${left} 張（每張約 1 分鐘，第一張要載入模型）`)] : []));
 }
 
@@ -289,7 +289,7 @@ async function choose(step, rec) {
   if (step === "base") {
     await setStartFromGallery(rec);
   } else {
-    st.pick[step] = { gallery_id: rec.id, url: `/thumb/${rec.id}` };
+    st.pick[step] = { gallery_id: rec.id, url: galleryThumbUrl(rec.id) };
     // 轉身圖換了，舊的裸體版就不是這張的了
     if (step === "turnaround") st.pick.nude = null;
   }

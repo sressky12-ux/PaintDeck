@@ -24,6 +24,7 @@ function director(api, initial) {
   get('dirRedo').checked = false;
   const subject = load('director.js', {
     document: { getElementById: get }, api, el: element, debounce: () => () => {}, toast() {},
+    galleryImgUrl: (id) => `/img/${id}`, galleryThumbUrl: (id) => `/thumb/${id}`,
     store: { get: (_, d) => d, set() {} }, gen: { H3_NAME: 'MiniMax H3（內建）' }, drawer: {}, renderTakePanel: () => null,
     mediaSlotsControl: () => ({ element: element('div'), read: () => ({}) }), layoutEditor: () => ({ setAspect() {}, set() {}, el: element('div') }),
   }, `{ run, selectTake, openProject, current: () => P, setProject: (p) => {P=p;running=false;} }`);
@@ -69,7 +70,7 @@ test('late adoption cannot replace a different project opened while request was 
 
 test('take panel previews every saved version and exposes only an explicit adoption action', () => {
   const adopted = [];
-  const { renderTakePanel, pendingTake } = load('film-takes.js', { el: element }, '{ renderTakePanel, pendingTake }');
+  const { renderTakePanel, pendingTake } = load('film-takes.js', { el: element, galleryImgUrl: (id) => `/img/${id}`, galleryThumbUrl: (id) => `/thumb/${id}` }, '{ renderTakePanel, pendingTake }');
   const seg = { selected_take: 'old', pending_take: 'new', takes: [
     { id: 'old', label: 'old', result: { video_id: 1 }, recipe: { params: { seed: 5 } } },
     { id: 'new', label: 'new', result: { video_id: 2 }, recipe: { params: { seed: 6 } } },

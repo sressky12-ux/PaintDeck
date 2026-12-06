@@ -187,6 +187,7 @@ test('framepick_ignores_other_jobs', async () => {
   };
   const toasts = [];
   const context = vm.createContext({ structuredClone, console, api, el: element, toast: (m) => toasts.push(m), openModal() {}, closeModal() {},
+    galleryImgUrl: (id) => `/img/${id}`, galleryThumbUrl: (id) => `/thumb/${id}`,
     gen: { collectParams: () => ({ mode: 'img2img', seed: 123, width: 832, height: 1216, prompt: 'x' }) },
     document: { getElementById: node, addEventListener() {} } });
   vm.runInContext(source + '\nglobalThis.subject = { pick, onImage, choose: (k) => choose(run.recs[k]) };', context, { filename: 'framepick.js' });

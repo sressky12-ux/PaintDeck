@@ -111,8 +111,8 @@ export function paramPanel(p, info, view, locked, save, reload) {
     info.bases.some(b => b.tested && b.missing) ? button(healFix.label,async () => {
       if (await repair(healFix,s => { message.textContent = s; })) await reload();
     },locked) : null,message,
-    el("label",{class:"tr-f"},"強度",choose([["light","輕"],["std","標準"],["full","充分"]],level,async l => {
-      const {steps,why,...keep} = par;
+    el("label",{class:"tr-f"},"強度",choose([["smoke","試跑（100 步）"],["light","輕"],["std","標準"],["full","充分"]],level,async l => {
+      const {steps,saves,why,...keep} = par;
       await save({level:l,kohaku_params:keep});
       await reload();
     })),
@@ -122,7 +122,10 @@ export function paramPanel(p, info, view, locked, save, reload) {
     el("details",{class:"fold box"},el("summary",{},"進階設定"),el("div",{class:"tr-fs"},
       field("steps","總步數",1,20000,1,"訓練總共更新幾次。"),field("dim","容量（rank）",1,128,1,"越大能學越細，也越占空間。"),
       field("alpha","縮放（alpha）",1,128,0.1,"控制 LoRA 的更新幅度。"),field("lr","學習率",0.000001,0.01,"any","每一步調整的幅度。"),
+      el("label",{class:"tr-f"},"學習率排程",choose([["cosine","餘弦衰減"],["constant","固定"]],par.schedule,v => patch({schedule:v}))),
+      field("warmup","暖身步數",0,19999,1,"暖身至設定的學習率。有效步數最多為總步數減一。"),
       el("label",{class:"tr-f"},"顯存模式",choose(layers,par.vram,v => patch({vram:v}))),
+      el("label",{},el("input",{type:"checkbox",checked:par.caption_mix,disabled:locked,onchange:e => patch({caption_mix:e.target.checked})}),"讀取訓練圖旁的多格式描述 JSON"),
       el("label",{},el("input",{type:"checkbox",checked:par.flip,disabled:locked,onchange:e => patch({flip:e.target.checked})}),"左右翻轉（角色造型不對稱時關閉）")),
       note("依作者配方使用 MOSS 時間取樣（shift 1.0），跳過第 22 層，約每四分之一進度存一版。"),
       button("改回推薦設定",() => save({level,kohaku_params:{base:defaultBase(info)}}),locked))];
@@ -184,14 +187,6 @@ export function progressRows(run, checks) {
     ...phaseRows(run).map(r => el("div",{},`${marks[r.state]} ${r.label}　${r.text}`)),
     note([run.sec_per_step ? `每步 ${run.sec_per_step} 秒` : "",etaText(run),run.vram ? `顯存 ${run.vram}` : ""].filter(Boolean).join("　")),
     checks?.rows?.some(r => r.id === "buildtools" && r.state === "warn") ? note("沒有 C++ 工具，會比較慢（待實測）。") : null);
-}
-
-export function historyPanel(history) {
-  if (!history?.length) return null;
-  return el("details",{class:"fold box"},el("summary",{},"之前的輪次"),
-    ...history.slice().reverse().map(r => el("div",{},el("b",{},`第 ${r.run_no} 輪`),
-      note(r.ended ? new Date(r.ended * 1000).toLocaleString("zh-TW") : "結束時間未記錄"),
-      ...(r.epochs?.length ? r.epochs.map(e => note(`第 ${e.n} 版${e.step ? `（${e.step} 步）` : ""}　${e.file}`)) : [note("這輪還沒存出版本")]))));
 }
 
 async function copyDiagnostics(p, run) {

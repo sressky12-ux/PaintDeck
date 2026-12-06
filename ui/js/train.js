@@ -1,6 +1,8 @@
 // 訓練頁（煉 LoRA）：六步精靈。每一步後端都先自動做好，這裡給人看一眼、想改就改。
 // 後端：/api/train/*（server\api_train.rs、train_run.rs）；設計：design\訓練台_設計.md
-import { el, api, toast, copyText, fileB64 } from "./util.js";
+import { el, api, toast, copyText, fileB64, galleryThumbUrl } from "./util.js";
+import { sshTarget, authLine, looksLikeSsh } from "./ssh.js";
+export { sshTarget, authLine, looksLikeSsh };
 import { app } from "./state.js";
 import { openCloudSettings } from "./agent.js";
 import * as gen from "./gen.js";
@@ -9,7 +11,12 @@ import { pickFromGallery } from "./gallery.js";
 
 const STEPS = ["專案", "訓練圖", "描述", "參數", "在哪煉", "訓練與驗收"];
 const KINDS = [["style", "畫風", "學一種畫法：線條、上色、質感"], ["character", "角色", "學一個固定的人物"], ["concept", "概念／服裝／物件", "學一件衣服、一個道具、一種構圖"]];
-const LEVELS = [["light", "輕", "學得淡一點，比較不會蓋掉底模"], ["std", "標準", "多數情況用這個"], ["full", "充分", "學得重一點，圖少或特徵難抓時用"]];
+const LEVELS = [
+  ["smoke", "試跑", "固定 100 步先跑通流程（確認資料、模型與環境正常，雲端租機前推薦先試）"],
+  ["light", "輕", "學得淡一點，比較不會蓋掉底模"],
+  ["std", "標準", "多數情況用這個"],
+  ["full", "充分", "學得重一點，圖少或特徵難抓時用"],
+];
 const TARGETS = [
   ["local", "本機顯卡", "用這台電腦煉，不用錢、圖不出門"],
   ["cloud", "雲端顯卡", "用你在 AutoDL、恆源雲這類網站租好的機器，或讓繪匣幫你租 RunPod"],
@@ -59,34 +66,7 @@ export function startBody(target, opts, confirmed) {
   return b;
 }
 
-// 貼過來的 SSH 登入指令 → {host, port, user}；也收「主機:埠」和貼錯成 http://主機:埠/ 的；認不出＝null
-export function sshTarget(text) {
-  const t = String(text || "").trim().replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "").split(/\s+/).filter(Boolean);
-  let host = "", port = 0, user = "";
-  for (let i = 0; i < t.length; i++) {
-    const w = t[i];
-    if (w === "-p" && t[i + 1]) { port = +t[++i]; continue; }
-    if (/^-p\d+$/.test(w)) { port = +w.slice(2); continue; }
-    if (w === "-l" && t[i + 1]) { user = t[++i]; continue; }
-    if (/^-[LRDiIoJFEcmOQSWbBw]$/.test(w)) { i++; continue; }  // 帶參數的選項：連參數一起跳過
-    if (w.startsWith("-") || w === "ssh") continue;
-    const m = w.match(/^(?:([\w.-]+)@)?([\w.-]+)(?::(\d{1,5}))?$/);
-    if (m && !host) { if (m[1]) user = m[1]; host = m[2]; if (m[3]) port = +m[3]; }
-  }
-  if (!host || !/[a-z0-9]/i.test(host)) return null;
-  return { host, port: port >= 1 && port <= 65535 ? port : 22, user: user || "root" };
-}
-
-// 在那台機器的終端機貼一次，它就認得繪匣的公鑰（不用把密碼給繪匣）
-export function authLine(pub) {
-  const k = String(pub || "").trim();
-  return k ? `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${k}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys` : "";
-}
-
-// 「自己架小幫手」的網址欄填的其實是租來那台的 SSH 位址（AutoDL、恆源雲…）→ true
-export function looksLikeSsh(url) {
-  return /(gpushare\.com|seetacloud\.com|autodl\.|matpool\.|featurize\.|vast\.ai)/i.test(String(url || ""));
-}
+// sshTarget / authLine / looksLikeSsh 已抽至 ./ssh.js 並於檔頭 re-export（供 nodes.js 共用）
 
 // 把一則進度事件併進現在的進度（沒帶的欄位留著）
 export function applyEvent(run, m) {
@@ -270,9 +250,10 @@ async function addFiles(files) {
   afterAdd(added, skipped);
 }
 
-function afterAdd(added, skipped) {
+function afterAdd(added, skipped, skippedNotice = "") {
   if (skipped.length) toast(`加了 ${added} 個，${skipped.length} 個沒收：${skipped.slice(0, 3).map((s) => `${s.name}（${s.why}）`).join("；")}`, "err");
   else if (added) toast(`加了 ${added} 個`);
+  if (skippedNotice) toast(skippedNotice, "err");
   loadList().then(render);
 }
 
@@ -289,7 +270,7 @@ function step2() {
     const t = folder.value.trim().replace(/^"|"$/g, "");
     if (!t) return;
     const v = await call(`/api/train/${p.id}/images`, { paths: [t] });
-    if (v) { S.v = { ...S.v, ...v }; folder.value = ""; afterAdd(v.added, v.skipped); }
+    if (v) { S.v = { ...S.v, ...v }; folder.value = ""; afterAdd(v.added, v.skipped, v.skipped_notice || ""); }
   };
   const drop = el("div", { class: "tr-drop" }, video ? "把圖片或短片拖到這裡" : "把圖片拖到這裡", el("div", { class: "muted sm" }, "會複製一份進專案、縮到約 100 萬像素（不放大）。原圖不會動。"));
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
@@ -352,6 +333,9 @@ function step3() {
       note(tags ? "用站內的反推（WD tagger）看圖打 tag，再自動整理：觸發詞放最前面、簽名浮水印這類雜訊拿掉。"
         + (p.kind === "style" ? "煉畫風：畫風、畫師、品質這類詞會拿掉（留著，這些詞就會把畫風分走）。" : p.kind === "character" ? "煉角色：角色名不寫，交給觸發詞。" : "")
         : "用站內的語言模型看圖寫一小段英文。第一次要載入模型，約 1～2 分鐘。" + (f && f.video ? "影片目前要自己寫：講內容、動作、鏡頭怎麼動。" : "")),
+      !tags ? el("div", { class: "muted sm", style: "margin-bottom:6px" },
+        "看圖寫描述會走「設定 → API 頁對照表」的 caption 連線（支援本機 9B／35B 或外接看圖 API）。",
+        el("button", { class: "akey sm", type: "button", style: "margin-left:6px", onclick: () => { if (app.go) app.go("settings"); } }, "前往 API 設定")) : null,
       el("div", { class: "toolbar" },
         el("button", { class: "akey", type: "button", disabled: running || !empty, onclick: () => go(true) }, empty ? `寫還沒寫的 ${empty} 張` : "每張都寫好了"),
         el("button", { class: "akey sm", type: "button", disabled: running, onclick: () => go(false) }, "全部重寫"),
@@ -391,6 +375,40 @@ async function loadAuto(level) {
   } else render();
 }
 
+export function kohakuTimeEstimate(par, info, view) {
+  const layer = par.vram === "auto" ? info.vram_layer : par.vram;
+  const baseline = view?.speed?.[`${info.gpu}|${layer}`];
+  const gradAcc = par.grad_acc ?? 1;
+  const minutes = Math.ceil(par.steps * (baseline || 5.8) * gradAcc / 60);
+  if (baseline) {
+    const seconds = Number((baseline * gradAcc).toFixed(2));
+    return `依這台上次的速度推算，每步約 ${seconds} 秒，含約 5 分鐘整理資料，預估約 ${minutes + 5} 分鐘。`;
+  }
+  return `第一次煉完會記住這台的速度。以 8GB 實測速度粗估，約 ${minutes}～${minutes + 10} 分鐘。`;
+}
+
+function kohakuParamPanel(p, info, view, locked, save, reload) {
+  const panels = kohaku.paramPanel(p, info, view, locked, save, reload);
+  const par = {...info.params, ...p.kohaku_params};
+  const field = (key, label, max, help) => el("label", {class: "tr-f"}, label,
+    el("input", {type: "number", value: par[key], min: 1, max, step: 1, disabled: locked, onchange: e => {
+      if (e.target.reportValidity() && e.target.value !== "") {
+        save({kohaku_params: {...par, [key]: Number(e.target.value)}});
+      }
+    }}), note(help));
+
+  // 沿用引擎面板的底模與顯存控制，更新進階欄位和估時與存檔說明。
+  // paramPanel 回傳 [推薦設定框, 進階設定折疊]：兩塊是並排的，進階設定不在推薦設定框裡面
+  const [rec, details] = panels;
+  const fields = details.querySelector(".tr-fs");
+  fields.append(
+    field("grad_acc", "梯度累積", 8, "一次看幾批再更新；每批 1 張時，2 代表每步看 2 張。每步時間約兩倍，想維持看圖量通常把步數減半。"),
+    field("saves", "存幾版", 20, "依總步數和版數算存檔間隔，最後一步也會存一版。"));
+  rec.lastElementChild.replaceWith(note(kohakuTimeEstimate(par, info, view)));
+  fields.nextElementSibling.replaceWith(note("依作者配方使用 MOSS 時間取樣（shift 1.0），跳過第 22 層。"));
+  return panels;
+}
+
 function step4() {
   const p = cur();
   if (!S.auto) { loadAuto(p.level || "std"); return [note("計算中…")]; }
@@ -399,7 +417,7 @@ function step4() {
       const v = await call(`/api/train/${p.id}`,patch);
       if (v && pid() === p.id) setView(v);
     };
-    return kohaku.paramPanel(p,S.auto,S.trainer?.engines?.kohakumoss,!!busyKind(),save,
+    return kohakuParamPanel(p,S.auto,S.trainer?.engines?.kohakumoss,!!busyKind(),save,
       () => pid() === p.id && loadAuto(cur().level || "std"));
   }
   const par = p.params || S.auto.params;
@@ -422,8 +440,18 @@ function step4() {
   });
   return [
     box("煉多重",
-      keys(LEVELS, p.level || "std", (l) => { S.auto = null; save({ level: l, params: {} }).then(() => loadAuto(l)); }),
+      keys(LEVELS, p.level || "std", (l) => {
+        if (l === (p.level || "std")) return;
+        const custom = S.auto?.params && p.params && ["steps", "epochs", "rank", "lr"].filter((k) => p.params[k] !== S.auto.params[k]);
+        if (custom && custom.length && !confirm(`切換檔位會重設你手調過的參數（${custom.join("、")}），確定切換嗎？`)) return;
+        S.auto = null;
+        save({ level: l, params: {} }).then(() => loadAuto(l));
+      }),
       el("div", { class: "tr-why" }, par.why || ""),
+      par.pretrained_lora_path ? el("div", { class: "tr-warn" }, `追加訓練起點：${par.pretrained_lora_path} `,
+        el("button", { class: "akey sm", type: "button", onclick: () => save({ params: { ...par, pretrained_lora_path: "" } }) }, "改回從頭煉")) : null,
+      (S.v.execution_summary || []).length ? el("div", { class: "muted sm", style: "margin-top:6px" },
+        el("b", {}, "實際生效摘要："), ...S.v.execution_summary.map((line) => el("div", {}, "• " + line))) : null,
       note("步數是照「每張圖看幾次」算的，不是越多越好：看太多次只會把訓練圖背起來。")),
     box("存幾版", num("epochs", "版數", { min: 1, max: 30, step: 1 }),
       note("最好的常常不是最後一版。每一版都會留下來，煉完用對照表挑。")),
@@ -677,7 +705,7 @@ function step6() {
   const isKohaku = p.engine === "kohakumoss" && run.engine === "kohakumoss" && (run.target === "local" || run.target === "remote");
   const kohakuLocal = isKohaku && run.target === "local"; // 遠端（Colab）不支援續訓
   const restart = () => startTrain(run.target,{wait_queue:S.waitQueue !== false},"要保留舊版本並重新開始一輪訓練嗎？");
-  const head = box(`${where}・${stateName(prog.state)}${isKohaku ? `・第 ${run.run_no} 輪` : ""}`,
+  const head = box(`${where}・${stateName(prog.state)}${run.run_no ? `・第 ${run.run_no} 輪` : ""}`,
     isKohaku ? kohaku.progressRows(prog,S.checks) : null,
     el("div", { class: "tr-bar" }, el("div", { style: `width:${pc}%` })),
     el("div", { class: "toolbar" },
@@ -693,6 +721,9 @@ function step6() {
     !kohakuLocal && prog.state === "error" && (prog.msg || run.error) ? el("div", { class: "tr-warn" }, prog.msg || run.error) : null,
     prog.state === "interrupted" ? el("div", { class: "tr-warn" }, "繪匣中途被關掉，這次訓練沒有跑完。已經存好的版本還在。") : null,
     prog.state === "detached" ? el("div", { class: "tr-warn" }, "訓練還在外面跑（或訓練機還開著、還在計費）。回上一步按開始就會接回去。") : null,
+    (prog.sample_error || run.sample_error) ? el("div", { class: "tr-warn" }, `樣張生成失敗（訓練照常進行）：${prog.sample_error || run.sample_error}`) : null,
+    (prog.slow_warn || run.slow_warn) ? el("div", { class: "tr-warn" }, prog.slow_warn || run.slow_warn) : null,
+    lossSvg(run.loss_history),
     (prog.log || []).length ? el("pre", { class: "tr-log", id: "trRunLog" }, prog.log.slice(-12).join("\n")) : null);
   const cards = el("div", { class: "tr-epochs" }, ...epochs.map((e) => {
     const mine = samples.filter((s) => every && Math.round(s.step / every) === e.n);
@@ -701,15 +732,20 @@ function step6() {
       el("b", {}, `第 ${e.n} 版${e.step ? `（${e.step} 步）` : ""}${adopted ? "（採用中）" : ""}`),
       el("div", { class: "muted sm" }, e.file),
       mine.length ? el("div", { class: "tr-samples" }, ...mine.map((s) => el("img", { src: `/api/train/${p.id}/sample/${s.file}`, loading: "lazy", alt: `第 ${e.n} 版樣張` }))) : null,
-      el("button", { class: "akey sm", type: "button", onclick: async () => { const r = await call(`/api/train/${p.id}/adopt`, { epoch: e.n, strength: Number(strength.value) }); if (r) { toast(`第 ${e.n} 版已經放進 LoRA 卡匣，觸發詞 ${p.trigger}`); S.v.project = r.project; render(); loadList().then(renderList); } } }, "就用這版"));
+      el("div", { class: "toolbar" },
+        el("button", { class: "akey sm", type: "button", onclick: async () => { const r = await call(`/api/train/${p.id}/adopt`, { epoch: e.n, strength: Number(strength.value) }); if (r) { toast(`第 ${e.n} 版已經放進 LoRA 卡匣，觸發詞 ${p.trigger}`); S.v.project = r.project; render(); loadList().then(renderList); } } }, "就用這版"),
+        !isKohaku && !running ? el("button", { class: "akey sm", type: "button", onclick: async () => {
+          const v = await call(`/api/train/${p.id}`, { params: { ...(p.params || {}), pretrained_lora_path: e.file } });
+          if (v) { setView(v); toast(`已設第 ${e.n} 版為追加訓練起點（不覆蓋原 LoRA），調好步數／解析度即可開煉`); S.step = 4; render(); }
+        } }, "拿這版接著煉") : null));
   }));
   const prompt = el("input", { type: "text", spellcheck: "false", value: (S.cmp && S.cmp.prompt) || (p.samples && p.samples[0]) || p.trigger });
   const baseline = S.cmp?.cells?.find(c => c.epoch === 0);
   const cmp = S.cmp && S.cmp.cells ? el("div", { class: "tr-cmp", style: `grid-template-columns: auto repeat(${S.cmp.strengths.length + (baseline ? 1 : 0)}, 1fr)` },
     el("span", {}), baseline ? el("b", {}, "不掛（對照）") : null, ...S.cmp.strengths.map((s) => el("b", {}, `強度 ${s}`)),
-    ...S.cmp.epochs.flatMap((n) => [el("b", {}, `第 ${n} 版`), baseline ? el("div", {class:"tr-cell"}, baseline.image ? el("img", {src:`/thumb/${baseline.image}`,alt:"不掛（對照）"}) : "…") : null, ...S.cmp.strengths.map((s) => {
+    ...S.cmp.epochs.flatMap((n) => [el("b", {}, `第 ${n} 版`), baseline ? el("div", {class:"tr-cell"}, baseline.image ? el("img", {src:galleryThumbUrl(baseline.image),alt:"不掛（對照）"}) : "…") : null, ...S.cmp.strengths.map((s) => {
       const c = S.cmp.cells.find((x) => x.epoch === n && x.strength === s);
-      return el("div", { class: "tr-cell" }, c && c.image ? el("img", { src: `/thumb/${c.image}`, alt: `第 ${n} 版 強度 ${s}` }) : "…");
+      return el("div", { class: "tr-cell" }, c && c.image ? el("img", { src: galleryThumbUrl(c.image), alt: `第 ${n} 版 強度 ${s}` }) : "…");
     })])) : null;
   return [
     head,
@@ -721,7 +757,7 @@ function step6() {
         if (v && pid() === p.id) { setView(v); await startTrain(run.target,{wait_queue:S.waitQueue !== false}); }
       },
     })] : []),
-    ...(p.engine === "kohakumoss" && p.runs_history?.length ? [kohaku.historyPanel(p.runs_history)] : []),
+    ...(p.runs_history?.length ? [allHistoryPanel(p)] : []),
     box(`煉好的版本（${epochs.length}）`,
       epochs.length ? el("div", { class: "toolbar" }, el("span", { class: "muted sm" }, "採用時的建議強度"), strength) : note("每存好一版就會出現在這裡，檔案同時放進 LoRA 資料夾。"),
       cards),
@@ -845,4 +881,51 @@ export function init() {
     if (!p || !confirm(`把訓練專案「${p.name}」搬到「待刪除」？\n\n已經煉好、放進 LoRA 資料夾的檔案不會動。`)) return;
     if (await call(`/api/train/${p.id}`, { confirm: true }, "DELETE")) { S.v = null; localStorage.removeItem("trainProject"); await show(); }
   };
+}
+
+function lossSvg(points) {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  const xs = points.map((p) => Number(p[0]) || 0);
+  const ys = points.map((p) => Number(p[1]) || 0);
+  const minX = Math.min(...xs), maxX = Math.max(...xs) || 1;
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(0.0001, maxY - minY);
+  const W = 420, H = 90, P = 8;
+  const pts = points.map(([x, y]) => {
+    const px = P + ((x - minX) / spanX) * (W - P * 2);
+    const py = H - P - ((y - minY) / spanY) * (H - P * 2);
+    return `${px.toFixed(1)},${py.toFixed(1)}`;
+  }).join(" ");
+  const wrap = el("div", { class: "muted sm", style: "margin:6px 0" });
+  wrap.innerHTML = `<div>Loss 曲線（${minY.toFixed(4)} ～ ${maxY.toFixed(4)}；Loss 是訓練誤差，不是畫質分數，需配合固定條件樣張比較）</div>` +
+    `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:460px;height:90px;background:rgba(0,0,0,.18);border-radius:6px;margin-top:4px">` +
+    `<polyline fill="none" stroke="var(--ph-green,#6ee7b7)" stroke-width="1.8" points="${pts}"/></svg>`;
+  return wrap;
+}
+
+function allHistoryPanel(p) {
+  const list = [...(p.runs_history || [])].reverse();
+  const rows = list.map((h) => {
+    const eps = (h.epochs || []).length;
+    const isK = h.engine === "kohakumoss";
+    const info = isK && h.kohaku_params
+      ? `步數 ${h.kohaku_params.steps || "?"} · dim ${h.kohaku_params.dim || "?"} · lr ${h.kohaku_params.lr || "?"}`
+      : h.params ? `步數 ${h.params.steps || "?"} · rank ${h.params.rank || "?"} · lr ${h.params.lr || "?"}` : "";
+    return el("div", { style: "padding:4px 0;border-bottom:1px solid rgba(255,255,255,.06)" },
+      el("div", { class: "row gap" },
+        el("b", {}, `第 ${h.run_no} 輪`),
+        el("span", { class: "muted sm grow" }, `${eps} 版${info ? ` · ${info}` : ""}`),
+        (h.params || h.kohaku_params) ? el("button", { class: "akey sm", type: "button", disabled: !!busyKind(), onclick: async () => {
+          const patch = isK ? { level: h.level || "std", kohaku_params: h.kohaku_params } : { level: h.level || "std", params: h.params };
+          const v = await call(`/api/train/${p.id}`, patch);
+          if (v) { setView(v); toast(`已恢復第 ${h.run_no} 輪的參數設定`); S.step = 4; render(); }
+        } }, "套用這輪設定") : null),
+      // 舊輪次的成品檔還在 LoRA 資料夾：列出來才找得到
+      note(h.ended ? new Date(h.ended * 1000).toLocaleString("zh-TW") : "結束時間未記錄"),
+      ...(eps ? h.epochs.map((e) => note(`第 ${e.n} 版${e.step ? `（${e.step} 步）` : ""}　${e.file}`)) : [note("這輪還沒存出版本")]),
+      (h.samples || []).length ? el("div", { class: "tr-samples" }, ...h.samples.map((s) =>
+        el("img", { src: `/api/train/${p.id}/sample/${encodeURIComponent(s.file)}`, loading: "lazy", title: `第 ${s.step} 步`, alt: `第 ${h.run_no} 輪第 ${s.step} 步樣張` }))) : null);
+  });
+  return el("details", { class: "fold box" }, el("summary", {}, `過往訓練紀錄（${list.length} 輪，可一鍵恢復設定）`), ...rows);
 }

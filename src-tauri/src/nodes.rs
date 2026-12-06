@@ -14,6 +14,70 @@ const FILE: &str = "nodes.json";
 /// 系統記憶體少於這個（GB）時，大模型同一時間只准一台本機節點跑
 pub const RAM_GUARD_GB: f64 = 64.0;
 
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct SshNodeCfg {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub remote_port: u16,
+    pub key: String,
+}
+
+impl SshNodeCfg {
+    fn from_value(v: &Value) -> Option<SshNodeCfg> {
+        let obj = v.as_object()?;
+        let host = obj.get("host").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if host.is_empty() {
+            return None;
+        }
+        let port = obj.get("port").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)).unwrap_or(22) as u16;
+        let user = obj.get("user").and_then(Value::as_str).unwrap_or("").trim();
+        let user = if user.is_empty() { "root".to_string() } else { user.to_string() };
+        let remote_port = obj.get("remote_port").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)).unwrap_or(8188) as u16;
+        let key = obj.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        Some(SshNodeCfg { host, port, user, remote_port, key })
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !crate::ssh_util::safe_word(&self.host, "._-") {
+            return Err(format!("SSH 主機位址不合法：{}", self.host));
+        }
+        if !crate::ssh_util::safe_word(&self.user, "._-") {
+            return Err(format!("SSH 帳號不合法：{}", self.user));
+        }
+        if self.port == 0 {
+            return Err("SSH 埠號要在 1～65535 之間".into());
+        }
+        if self.remote_port == 0 {
+            return Err("遠端 ComfyUI 埠號要在 1～65535 之間".into());
+        }
+        if !crate::ssh_util::safe_key_path(&self.key) {
+            return Err("私鑰路徑含不合法字元".into());
+        }
+        Ok(())
+    }
+
+    pub fn to_spec(&self, id: &str) -> crate::ssh_util::SshSpec {
+        crate::ssh_util::SshSpec {
+            id: id.to_string(),
+            host: self.host.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            key: self.key.clone(),
+        }
+    }
+
+    pub fn view(&self) -> Value {
+        json!({
+            "host": self.host,
+            "port": self.port,
+            "user": self.user,
+            "remote_port": self.remote_port,
+            "key": self.key,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeCfg {
     pub id: String,
@@ -21,6 +85,9 @@ pub struct NodeCfg {
     pub url: String,
     /// local／remote（主節點不寫進設定檔）
     pub kind: String,
+    /// remote 節點的連線方式："url"（預設，相容舊設定）或 "ssh"（SSH 金鑰直連埠轉發）
+    pub mode: String,
+    pub ssh: Option<SshNodeCfg>,
     /// 本機節點用哪張 N 卡（nvidia-smi 的編號）
     pub gpu: Option<u32>,
     pub enabled: bool,
@@ -65,6 +132,10 @@ fn unseal(s: &str) -> Option<String> {
 }
 
 impl NodeCfg {
+    pub fn is_ssh(&self) -> bool {
+        self.kind == "remote" && self.mode == "ssh"
+    }
+
     fn from_value(v: &Value) -> Option<NodeCfg> {
         let id = s(v, "id");
         let kind = s(v, "kind");
@@ -72,14 +143,32 @@ impl NodeCfg {
             return None;
         }
         let token = v.get("token_dpapi").and_then(Value::as_str).and_then(unseal).filter(|t| !t.is_empty());
+        let raw_mode = s(v, "mode");
+        let mode = if kind == "remote" && raw_mode == "ssh" {
+            "ssh".to_string()
+        } else if kind == "remote" {
+            "url".to_string()
+        } else {
+            String::new()
+        };
+        let ssh = if mode == "ssh" {
+            v.get("ssh").and_then(SshNodeCfg::from_value)
+        } else {
+            None
+        };
+        if mode == "ssh" && ssh.is_none() {
+            return None;
+        }
         Some(NodeCfg {
             name: Some(s(v, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone()),
-            url: s(v, "url").trim_end_matches('/').to_string(),
+            url: if mode == "ssh" { String::new() } else { s(v, "url").trim_end_matches('/').to_string() },
             gpu: v.get("gpu").and_then(Value::as_u64).map(|g| g as u32),
             enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             args: s(v, "args"),
             id,
             kind,
+            mode,
+            ssh,
             token,
         })
     }
@@ -89,6 +178,12 @@ impl NodeCfg {
         m.insert("name".into(), json!(self.name));
         m.insert("url".into(), json!(self.url));
         m.insert("kind".into(), json!(self.kind));
+        if self.kind == "remote" && self.mode == "ssh" {
+            m.insert("mode".into(), json!("ssh"));
+            if let Some(ssh) = &self.ssh {
+                m.insert("ssh".into(), ssh.view());
+            }
+        }
         m.insert("enabled".into(), json!(self.enabled));
         m.insert("args".into(), json!(self.args));
         if let Some(g) = self.gpu {
@@ -100,8 +195,15 @@ impl NodeCfg {
         Ok(Value::Object(m))
     }
     pub fn view(&self) -> Value {
-        json!({"id": self.id, "name": self.name, "url": self.url, "kind": self.kind, "gpu": self.gpu,
-               "enabled": self.enabled, "args": self.args, "has_token": self.token.is_some()})
+        let mut m = json!({"id": self.id, "name": self.name, "url": self.url, "kind": self.kind, "gpu": self.gpu,
+                           "enabled": self.enabled, "args": self.args, "has_token": self.token.is_some()});
+        if self.kind == "remote" {
+            m["mode"] = json!(if self.mode == "ssh" { "ssh" } else { "url" });
+            if let Some(ssh) = &self.ssh {
+                m["ssh"] = ssh.view();
+            }
+        }
+        m
     }
 }
 
@@ -157,13 +259,23 @@ impl Cfg {
                         id = format!("gpu{g}");
                     }
                     "remote" => {
-                        let url = s(v, "url");
-                        if !(url.starts_with("http://") || url.starts_with("https://")) {
-                            return Err(format!("網址要 http:// 或 https:// 開頭：{url}"));
-                        }
-                        let host = url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
-                        if port_of(&url) == Some(main_port) && matches!(host, "127.0.0.1" | "localhost") {
-                            return Err("這就是主節點（生圖站自己的 ComfyUI），不用再加".into());
+                        let mode = if s(v, "mode") == "ssh" { "ssh" } else { "url" };
+                        if mode == "ssh" {
+                            let ssh = v.get("ssh").and_then(SshNodeCfg::from_value)
+                                .ok_or("SSH 遠端節點還沒填主機位址（貼上登入指令或填主機）")?;
+                            ssh.validate()?;
+                            if nodes.iter().any(|n| n.ssh.as_ref().is_some_and(|x| x.host == ssh.host && x.port == ssh.port && x.user == ssh.user && x.remote_port == ssh.remote_port)) {
+                                return Err(format!("重複的 SSH 遠端 ComfyUI：{}@{}:{}（遠端埠 {}）", ssh.user, ssh.host, ssh.port, ssh.remote_port));
+                            }
+                        } else {
+                            let url = s(v, "url");
+                            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                                return Err(format!("網址要 http:// 或 https:// 開頭：{url}"));
+                            }
+                            let host = url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
+                            if port_of(&url) == Some(main_port) && matches!(host, "127.0.0.1" | "localhost") {
+                                return Err("這就是主節點（生圖站自己的 ComfyUI），不用再加".into());
+                            }
                         }
                         if id.is_empty() || id == MAIN || old.get(&id).is_none_or(|n| n.kind != "remote") {
                             id = format!("r{:06x}", rand::random::<u32>() & 0xff_ffff);
@@ -171,9 +283,15 @@ impl Cfg {
                     }
                     _ => return Err(format!("不認識的節點種類：{kind}")),
                 }
-                let mut n = NodeCfg::from_value(&json!({"id": id, "kind": kind, "name": s(v, "name"), "url": s(v, "url"),
-                    "gpu": gpu, "enabled": v.get("enabled").and_then(Value::as_bool).unwrap_or(true), "args": s(v, "args")}))
-                    .ok_or("節點設定不對")?;
+                let mut rec = json!({"id": id, "kind": kind, "name": s(v, "name"), "url": s(v, "url"),
+                    "gpu": gpu, "enabled": v.get("enabled").and_then(Value::as_bool).unwrap_or(true), "args": s(v, "args")});
+                if kind == "remote" && s(v, "mode") == "ssh" {
+                    rec["mode"] = json!("ssh");
+                    if let Some(ssh) = v.get("ssh") {
+                        rec["ssh"] = ssh.clone();
+                    }
+                }
+                let mut n = NodeCfg::from_value(&rec).ok_or("節點設定不對")?;
                 if kind == "local" {
                     n.url = format!("http://127.0.0.1:{}", local_port(main_port, gpu.unwrap_or(0)));
                     if s(v, "name").is_empty() {
@@ -344,20 +462,71 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+struct TunnelEntry {
+    spec: crate::ssh_util::SshSpec,
+    remote_port: u16,
+    local_port: u16,
+    child: Option<std::process::Child>,
+    state: String,
+    error: String,
+}
+
+impl TunnelEntry {
+    fn alive(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(c) => match c.try_wait() {
+                Ok(None) => true,
+                Ok(Some(st)) => {
+                    self.state = "error".into();
+                    if self.error.is_empty() {
+                        self.error = format!("SSH 通道已斷線（exit {}）", st.code().map(|x| x.to_string()).unwrap_or_else(|| "?".into()));
+                    }
+                    false
+                }
+                Err(e) => {
+                    self.state = "error".into();
+                    self.error = format!("檢查 SSH 通道失敗：{e}");
+                    false
+                }
+            },
+            None => false,
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 pub struct Pool {
     start: bool,
     main: Arc<Comfy>,
     db: Arc<crate::db::Db>,
     hub: crate::hub::Hub,
     data: PathBuf,
+    ssh_dir: PathBuf,
     input: PathBuf,
     output: PathBuf,
     cfg: Mutex<Cfg>,
     others: Mutex<Vec<Arc<Comfy>>>,
+    tunnels: Mutex<HashMap<String, TunnelEntry>>,
     /// 工作 → 節點（重開站後不見；找不到時看資料庫 params 的 _node）
     by_job: Mutex<HashMap<String, String>>,
     /// 節點 → 上一個派給它的家族
     last: Mutex<HashMap<String, (String, bool)>>,
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.tunnels.lock() {
+            for (_, mut t) in map.drain() {
+                t.kill();
+            }
+        }
+    }
 }
 
 fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -378,10 +547,12 @@ impl Pool {
             db,
             hub,
             data: data.to_path_buf(),
+            ssh_dir: data.join("agent").join("cloud"),
             input: input.to_path_buf(),
             output: output.to_path_buf(),
             cfg: Mutex::new(Cfg::default()),
             others: Mutex::new(vec![]),
+            tunnels: Mutex::new(HashMap::new()),
             by_job: Mutex::new(HashMap::new()),
             last: Mutex::new(HashMap::new()),
         };
@@ -389,23 +560,142 @@ impl Pool {
         p
     }
 
-    /// 換設定：舊的非主節點全部停掉、照新設定重建（要在 tokio 裡叫：會啟動 websocket）
+    pub fn ssh_dir(&self) -> &Path {
+        &self.ssh_dir
+    }
+
+    pub fn is_remote(&self, id: &str) -> bool {
+        self.cfg().get(id).is_some_and(|n| n.kind == "remote")
+    }
+
+    /// 換設定：舊的非主節點全部停掉、照新設定重建（要在 tokio 裡叫：會啟動 websocket）。
+    /// 設定未變且仍在線的 SSH 通道保留不斷線；已停用／變更／移除的通道收掉。
     fn apply(&self, cfg: Cfg) {
         for c in lk(&self.others).drain(..) {
             c.close();
         }
+        let mut old_tunnels: HashMap<String, TunnelEntry> = std::mem::take(&mut *lk(&self.tunnels));
+        let mut next_tunnels: HashMap<String, TunnelEntry> = HashMap::new();
+        let mut used_ports: Vec<u16> = vec![];
         let mut list = vec![];
-        for n in cfg.nodes.iter().filter(|n| n.enabled && !n.url.is_empty()) {
+
+        for n in cfg.nodes.iter().filter(|n| n.enabled) {
+            let eff_url = if n.is_ssh() {
+                let Some(ssh) = &n.ssh else { continue };
+                let spec = ssh.to_spec(&n.id);
+                let reused = old_tunnels.remove(&n.id).and_then(|mut prev| {
+                    if prev.spec == spec && prev.remote_port == ssh.remote_port && prev.alive() {
+                        Some(prev)
+                    } else {
+                        prev.kill();
+                        None
+                    }
+                });
+                let entry = if let Some(prev) = reused {
+                    used_ports.push(prev.local_port);
+                    prev
+                } else if !self.start {
+                    let lp = crate::ssh_util::pick_local_port(&used_ports).unwrap_or(28200);
+                    used_ports.push(lp);
+                    TunnelEntry { spec, remote_port: ssh.remote_port, local_port: lp, child: None, state: "off".into(), error: String::new() }
+                } else {
+                    match crate::ssh_util::pick_local_port(&used_ports) {
+                        Ok(lp) => {
+                            used_ports.push(lp);
+                            match crate::ssh_util::spawn_forward_tunnel(&self.ssh_dir, &spec, lp, ssh.remote_port) {
+                                Ok(child) => TunnelEntry {
+                                    spec,
+                                    remote_port: ssh.remote_port,
+                                    local_port: lp,
+                                    child: Some(child),
+                                    state: "up".into(),
+                                    error: String::new(),
+                                },
+                                Err(e) => TunnelEntry {
+                                    spec,
+                                    remote_port: ssh.remote_port,
+                                    local_port: lp,
+                                    child: None,
+                                    state: "error".into(),
+                                    error: e,
+                                },
+                            }
+                        }
+                        Err(e) => TunnelEntry {
+                            spec,
+                            remote_port: ssh.remote_port,
+                            local_port: 0,
+                            child: None,
+                            state: "error".into(),
+                            error: e,
+                        },
+                    }
+                };
+                let url = if entry.local_port > 0 && entry.state != "error" {
+                    format!("http://127.0.0.1:{}", entry.local_port)
+                } else {
+                    String::new()
+                };
+                next_tunnels.insert(n.id.clone(), entry);
+                url
+            } else {
+                n.url.clone()
+            };
+            if eff_url.is_empty() {
+                continue;
+            }
             let remote = (n.kind == "remote").then(|| (self.input.clone(), self.output.clone()));
             let info = NodeInfo { id: n.id.clone(), tag: tag_of(&n.id).unwrap_or_else(|| n.id.clone()), remote };
-            let c = Comfy::new_node(&n.url, self.db.clone(), self.hub.clone(), Some(info), n.token.as_deref());
+            let c = Comfy::new_node(&eff_url, self.db.clone(), self.hub.clone(), Some(info), n.token.as_deref());
             if self.start && tokio::runtime::Handle::try_current().is_ok() {
                 c.start();
             }
             list.push(c);
         }
+        // 其餘沒沿用到的舊通道全部清掉
+        for (_, mut t) in old_tunnels {
+            t.kill();
+        }
+        *lk(&self.tunnels) = next_tunnels;
         *lk(&self.others) = list;
         *lk(&self.cfg) = cfg;
+    }
+
+    /// 強制重建單一 SSH 節點的通道（遠端算力機剛開機或斷線時用）
+    pub fn reconnect(&self, id: &str) -> Result<(String, String), String> {
+        let cfg = self.cfg();
+        let n = cfg.get(id).ok_or("找不到這個工作節點")?;
+        if !n.is_ssh() {
+            return Err("只有 SSH 遠端節點需要重建通道".into());
+        }
+        if !n.enabled {
+            return Err("這個節點目前未啟用，請先勾選啟用並儲存".into());
+        }
+        if let Some(mut old) = lk(&self.tunnels).remove(id) {
+            old.kill();
+        }
+        self.apply(cfg);
+        let map = self.tunnel_status();
+        Ok(map.get(id).map(|(st, err, _)| (st.clone(), err.clone())).unwrap_or_else(|| ("off".into(), String::new())))
+    }
+
+    /// 回傳各 SSH 節點目前的通道狀態：(state, error, local_port)
+    pub fn tunnel_status(&self) -> HashMap<String, (String, String, Option<u16>)> {
+        let mut out = HashMap::new();
+        for (id, t) in lk(&self.tunnels).iter_mut() {
+            if t.child.is_some() {
+                let _ = t.alive();
+            }
+            out.insert(
+                id.clone(),
+                (
+                    t.state.clone(),
+                    t.error.clone(),
+                    (t.local_port > 0).then_some(t.local_port),
+                ),
+            );
+        }
+        out
     }
 
     /// 存設定並套用
@@ -571,7 +861,18 @@ mod tests {
     use super::*;
 
     fn node(id: &str, kind: &str) -> NodeCfg {
-        NodeCfg { id: id.into(), name: id.into(), url: format!("http://127.0.0.1/{id}"), kind: kind.into(), gpu: None, enabled: true, token: None, args: String::new() }
+        NodeCfg {
+            id: id.into(),
+            name: id.into(),
+            url: format!("http://127.0.0.1/{id}"),
+            kind: kind.into(),
+            mode: if kind == "remote" { "url".into() } else { String::new() },
+            ssh: None,
+            gpu: None,
+            enabled: true,
+            token: None,
+            args: String::new(),
+        }
     }
     fn cfg() -> Cfg {
         Cfg { nodes: vec![node("gpu1", "local"), node("rabc123", "remote")], ..Cfg::default() }
@@ -697,7 +998,18 @@ mod update_tests {
 
     fn old() -> Cfg {
         Cfg {
-            nodes: vec![NodeCfg { id: "r1a2b3c".into(), name: "書房".into(), url: "http://192.168.1.5:8188".into(), kind: "remote".into(), gpu: None, enabled: true, token: Some("secret".into()), args: String::new() }],
+            nodes: vec![NodeCfg {
+                id: "r1a2b3c".into(),
+                name: "書房".into(),
+                url: "http://192.168.1.5:8188".into(),
+                kind: "remote".into(),
+                mode: "url".into(),
+                ssh: None,
+                gpu: None,
+                enabled: true,
+                token: Some("secret".into()),
+                args: String::new(),
+            }],
             ..Cfg::default()
         }
     }
@@ -738,6 +1050,36 @@ mod update_tests {
         assert!(Cfg::update(&Cfg::default(), &json!({"nodes": [{"kind": "local", "gpu": 1}, {"kind": "local", "gpu": 1}]}), 8188).is_err(), "同一張卡開兩次");
         assert!(Cfg::update(&Cfg::default(), &json!({"nodes": [{"kind": "local", "gpu": 1, "args": "--port 1"}]}), 8188).is_err(), "參數照全域那套擋");
         assert!(Cfg::update(&Cfg::default(), &json!({"nodes": [{"kind": "remote", "url": "http://127.0.0.1:8188"}]}), 8188).is_err(), "跟主節點同一台");
+        // SSH 模式驗證：缺主機、注入字元、重複目標都要擋
+        assert!(Cfg::update(&Cfg::default(), &json!({"nodes": [{"kind": "remote", "mode": "ssh", "ssh": {"host": ""}}]}), 8188).is_err());
+        assert!(Cfg::update(&Cfg::default(), &json!({"nodes": [{"kind": "remote", "mode": "ssh", "ssh": {"host": "-oProxyCommand=x", "port": 22, "user": "root"}}]}), 8188).is_err());
+        assert!(Cfg::update(&Cfg::default(), &json!({"nodes": [
+            {"kind": "remote", "mode": "ssh", "name": "A", "ssh": {"host": "1.2.3.4", "port": 2222, "user": "root", "remote_port": 8188}},
+            {"kind": "remote", "mode": "ssh", "name": "B", "ssh": {"host": "1.2.3.4", "port": 2222, "user": "root", "remote_port": 8188}}
+        ]}), 8188).is_err(), "重複 SSH 目標");
+    }
+
+    #[test]
+    fn ssh_remote_node_roundtrip_and_legacy_compat() {
+        let b = json!({"nodes": [
+            {"kind": "remote", "mode": "ssh", "name": "AutoDL 4090", "enabled": true,
+             "ssh": {"host": "i-2.gpushare.com", "port": 46623, "user": "root", "remote_port": 8188, "key": ""}}
+        ]});
+        let (c, restart) = Cfg::update(&Cfg::default(), &b, 8188).unwrap();
+        assert!(!restart);
+        assert_eq!(c.nodes.len(), 1);
+        assert_eq!(c.nodes[0].mode, "ssh");
+        assert!(c.nodes[0].url.is_empty());
+        assert_eq!(c.nodes[0].ssh.as_ref().unwrap().port, 46623);
+        let d = std::env::temp_dir().join(format!("anima_nodes_ssh_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        c.save(&d).unwrap();
+        assert_eq!(Cfg::load(&d), c);
+        let _ = std::fs::remove_dir_all(&d);
+        // 舊版沒有 mode 欄位的 remote 節點照樣讀成 url
+        let legacy = Cfg::from_value(&json!({"nodes": [{"id": "r000001", "kind": "remote", "name": "舊", "url": "http://10.0.0.2:8188"}]}));
+        assert_eq!(legacy.nodes[0].mode, "url");
+        assert!(legacy.nodes[0].ssh.is_none());
     }
 }
 
@@ -809,7 +1151,7 @@ mod pool_tests {
         let (u1, l1) = fake("main").await;
         let (u2, l2) = fake("g1").await;
         if extra {
-            let c = Cfg { nodes: vec![NodeCfg { id: "gpu1".into(), name: "二號卡".into(), url: u2, kind: "local".into(), gpu: Some(1), enabled: true, token: None, args: String::new() }], ..Cfg::default() };
+            let c = Cfg { nodes: vec![NodeCfg { id: "gpu1".into(), name: "二號卡".into(), url: u2, kind: "local".into(), mode: String::new(), ssh: None, gpu: Some(1), enabled: true, token: None, args: String::new() }], ..Cfg::default() };
             c.save(&d).unwrap();
         }
         let db = Arc::new(crate::db::Db::open(&d.join("t.db")).unwrap());

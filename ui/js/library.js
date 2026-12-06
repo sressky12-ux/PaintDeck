@@ -1,7 +1,7 @@
 // 提示詞庫：整套設定（生成頁的表單）和片段放在一起管理。
 // 分資料夾、標籤、適用模型（沒指定＝通用；舊的預設組照當初用的模型自動分）、置頂收藏、縮圖（存的時候自動抓目前預覽的圖）。
 // 取代舊的「預設組」（伺服器第一次開新版時抄進來）和存在瀏覽器裡的「我的片段」（這裡第一次載入時搬進來，瀏覽器裡那份不刪）。
-import { $, $$, el, api, toast, store, openModal, closeModal, debounce } from "./util.js";
+import { $, $$, el, api, toast, store, openModal, closeModal, debounce, galleryThumbUrl } from "./util.js";
 import { app } from "./state.js";
 import { pickFromGallery } from "./gallery.js";
 // 排序跟著介面語言：簡中照拼音、繁中照筆畫（模組載入時 i18n 還沒設好 <html lang>，所以每次用時再看）
@@ -501,7 +501,7 @@ function editKindUi() {
 }
 
 function thumbUi() {
-  const url = E.imageId ? `/thumb/${E.imageId}` : !E.clear && E.it?.has_thumb ? thumbUrl(E.it) : "";
+  const url = E.imageId ? galleryThumbUrl(E.imageId) : !E.clear && E.it?.has_thumb ? thumbUrl(E.it) : "";
   const ph = F("leThumb");
   ph.style.backgroundImage = url ? `url("${url}")` : "";
   ph.textContent = url ? "" : "沒有縮圖";

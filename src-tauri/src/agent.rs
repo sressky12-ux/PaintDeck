@@ -1300,10 +1300,34 @@ Reply with ONE JSON object and nothing else:
 {"kind":"style|character|clothing|concept|pose|detail|lighting|other","desc":"one English sentence: what it changes and when to use it","desc_zh":"一句繁體中文（台灣用語）","sure":true}
 Write "sure":false when the clues are too thin to tell."#;
 
-pub const SYSTEM_LORA_PROBE: &str = r#"You catalogue LoRA add-ons of an image model so an assistant can later decide when to use each one. You see two images made with the same seed: image A WITHOUT the LoRA and image B WITH it (plus its trigger words). Compare them and describe what the LoRA changes: art style, colors, line work, rendering, face, body, clothing, accessories, background, lighting, or a specific character. Use the clues (file name, trigger words) too.
+pub const SYSTEM_LORA_PROBE_PROMPT: &str = r#"You write a short test image prompt to showcase a LoRA in an A/B comparison (same seed, without vs with the LoRA — or -1.0 vs +1.0 for a slider LoRA).
+Read the LoRA clues (file name, title, trigger words, owner's note, tags, training caption tags) and target model family.
+Rules:
+- Do NOT include the LoRA's trigger words (they are added automatically for image B).
+- Match the subject so the LoRA's effect is unmistakable: if the clues indicate NSFW/explicit acts, anatomy, pose, clothing, lighting, background, style, or a slider (detail/body/expression/etc.), write a direct, literal prompt that puts that exact subject/framing in view. Do NOT force "safe" or "white shirt, blue jeans" when it conflicts with the LoRA.
+- For family "anima", write concise Danbooru-style English tags. For other families ("moss", "qwen21", "sdxl", etc.), write 1-2 plain English sentences.
+- Set "slider": true ONLY when the clues indicate a concept/weight slider LoRA (e.g. "slider", "weight", "detail", "more/less", positive+negative effect).
+Reply with ONE JSON object and nothing else:
+{"prompt":"...","slider":false}"#;
+
+pub const SYSTEM_LORA_PROBE: &str = r#"You catalogue LoRA add-ons of an image model so an assistant can later decide when to use each one. You see two images made with the same seed: image A is the baseline (WITHOUT the LoRA, or at negative weight for a slider) and image B is WITH the LoRA (plus its trigger words). Compare them and describe what the LoRA changes: art style, colors, line work, rendering, face, body, clothing, pose, NSFW/concept, accessories, background, lighting, slider axis, or a specific character. Use the clues (file name, trigger words) too.
 Reply with ONE JSON object and nothing else:
 {"kind":"style|character|clothing|concept|pose|detail|lighting|other","desc":"one English sentence: what it changes and when to use it","desc_zh":"一句繁體中文（台灣用語）","sure":true}
 Write "sure":false when A and B look almost the same."#;
+
+/// 解析動態試畫提示詞 JSON：{"prompt":"...", "slider":false}
+pub fn parse_probe_prompt(raw: &str) -> Option<(String, bool)> {
+    let cleaned = raw.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let start = cleaned.find('{')?;
+    let end = cleaned.rfind('}')?;
+    let v: Value = serde_json::from_str(&cleaned[start..=end]).ok()?;
+    let prompt = v.get("prompt").and_then(Value::as_str)?.trim().to_string();
+    if prompt.len() < 8 {
+        return None;
+    }
+    let slider = v.get("slider").and_then(Value::as_bool).unwrap_or(false);
+    Some((prompt, slider))
+}
 
 /// 試畫用的提示詞（中性：一個成年人站著、簡單背景，風格／角色／衣服類的 LoRA 都看得出差別）
 pub fn probe_prompt(family: &str) -> &'static str {

@@ -36,7 +36,8 @@ PROGRESS = re.compile(r"(\d+)/(\d+)")
 LOSS = re.compile(r"loss: ([0-9.eE+-]+)")
 NUMBER = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
 KOHAKU_LOSS = re.compile(r"\bloss\s*[:=]\s*" + NUMBER)
-SEC_PER_STEP = re.compile(r"\bs/it=" + NUMBER)
+SEC_PER_STEP = re.compile(r"(?:\bs/it=" + NUMBER + r"|" + NUMBER + r"s/it\b)")
+SAMPLE_FAIL = re.compile(r"preview failed|sampling failed|sample.*(?:error|fail)|采样失败|No prompt file", re.I)
 VRAM = re.compile(r"\bvram=(\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)*G)\b")
 # 輸出接到管線（不是終端機）時 KohakuMoss 不畫進度條，改每 LOG_EVERY 步印一行
 # 「[時間] [training.callbacks.monitor] [INFO] step 10 [loss=0.41, …]」，顯存另有一行「VRAM peak: … step 1 2.09 / 2.35」
@@ -90,6 +91,9 @@ class State:
         self.loss = None
         self.log = []
         self.error = ""
+        self.sample_error = ""
+        self.slow_warn = ""
+        self.base_sec = None
         self.seen = time.monotonic()
         os.makedirs(self.data, exist_ok=True)
         os.makedirs(self.out, exist_ok=True)
@@ -139,6 +143,8 @@ class State:
                 "loss": self.loss,
                 "log": self.log[-LOG_SEND:],
                 "error": self.error,
+                "sample_error": self.sample_error,
+                "slow_warn": self.slow_warn,
                 "files": self.files(),
                 "data_dir": self.data,
                 "out_dir": self.out,
@@ -173,7 +179,7 @@ class State:
                 loss_pattern = KOHAKU_LOSS
                 seconds = SEC_PER_STEP.search(line)
                 if seconds:
-                    self.sec_per_step = float(seconds.group(1))
+                    self.sec_per_step = float(seconds.group(1) or seconds.group(2))
                 vram = VRAM.search(line)
                 if vram:
                     self.vram = vram.group(1)
@@ -194,6 +200,20 @@ class State:
                 # 設定檔有寫總步數就只認那一條進度條（前面還有「整理圖片 3/6」這種別的進度）
                 if total > 0 and step <= total and (self.want_total == 0 or total == self.want_total):
                     self.step, self.total = step, total
+            if SAMPLE_FAIL.search(line):
+                self.sample_error = line[-200:]
+            if self.engine != "kohakumoss":
+                sm = SEC_PER_STEP.search(line)
+                if sm:
+                    try:
+                        self.sec_per_step = float(sm.group(1) or sm.group(2))
+                    except ValueError:
+                        pass
+            if self.sec_per_step and self.step >= 5:
+                if self.base_sec is None:
+                    self.base_sec = self.sec_per_step
+                elif self.sec_per_step >= max(4.0, self.base_sec * 3.0):
+                    self.slow_warn = f"每步速度從 {self.base_sec:.1f}s 慢到 {self.sec_per_step:.1f}s，顯存可能溢出到系統記憶體，建議降一檔或省顯存"
             m = loss_pattern.search(line)
             if m:
                 try:
@@ -230,8 +250,11 @@ class State:
                 tail = " ｜ ".join(self.log[-3:])
                 self.error = f"訓練程式結束了（代碼 {rc}）：{tail}"[:1500]
 
-    def launch(self, cmd, cwd, name):
+    def launch(self, cmd, cwd, name, python_src=None):
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", TRAIN_OUT=self.out, TRAIN_DATA=self.data, TRAIN_NAME=str(name or ""))
+        if python_src and os.path.isdir(python_src):
+            paths = [python_src, env.get("PYTHONPATH")]
+            env["PYTHONPATH"] = os.pathsep.join(p for p in paths if p)
         env.setdefault("HF_HOME", os.path.join(os.path.dirname(self.work), "hf"))
         env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
         kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
@@ -273,7 +296,7 @@ class State:
                 self.phase, self.phase_index = phase, index
                 prefix = f"第 {index} 段（{label}）失敗"
                 try:
-                    self.proc = proc = self.launch(cmd, repo, name)
+                    self.proc = proc = self.launch(cmd, repo, name, os.path.join(repo, "src"))
                 except (OSError, ValueError) as e:
                     self.state, self.error = "error", f"{prefix}：{e}"
                     return
@@ -338,6 +361,7 @@ class State:
             self.engine, self.phase, self.phase_index = engine, "", 0
             self.sec_per_step, self.vram, self.step_mark = None, None, None
             self.state, self.step, self.total, self.loss, self.error, self.log = "running", 0, self.want_total, None, "", []
+            self.sample_error, self.slow_warn, self.base_sec = "", "", None
             worker.start()
             return True
 

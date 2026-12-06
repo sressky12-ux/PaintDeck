@@ -51,6 +51,7 @@ pub mod setup;
 pub mod shotsheet;
 pub mod shot_spec;
 pub mod skills;
+pub mod ssh_util;
 pub mod studio;
 pub mod tagclean;
 pub mod train;

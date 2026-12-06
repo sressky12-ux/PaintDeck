@@ -110,7 +110,39 @@ const DANGER = [
   [/^\/api\/train\/[^/]+\/images\/remove$/, "從訓練專案移除訓練圖"],
 ];
 
-function danger(method, p, body) {
+const HARD_DANGER = [
+  /^\/api\/diagnostics\/clear$/,
+  /^\/api\/studio\/frames\/clear$/,
+  /^\/api\/cache\/clear$/,
+  /^\/api\/clear_queue$/,
+  /^\/api\/jobs\/clear$/,
+  /^\/api\/agent\/cloud\//,
+  /^\/api\/h3\/chain\/run$/,
+  /^\/api\/h3\/generate$/,
+  /^\/api\/trash\/empty$/,
+  /^\/api\/reset(\/undo)?$/,
+  /^\/api\/gallery\/prune_missing$/,
+  /\/delete$/,
+  /^\/api\/hub\/rh_run$/,
+  /^\/api\/agent\/llm_api\/test$/,
+  /^\/api\/llm\/(profile|preset|routes)\/test$/,
+  /^\/api\/train\/[^/]+\/images\/remove$/,
+];
+
+function isHardDanger(method, p, body) {
+  if (method === "DELETE") return true;
+  if (p === "/api/images/batch") {
+    const a = body && body.action;
+    return a === "trash" || a === "purge";
+  }
+  if (/^\/api\/train\/[^/]+\/(start|quote)$/.test(p)) {
+    const target = body && body.target;
+    return !!(target && target !== "local") || p.endsWith("/quote");
+  }
+  return HARD_DANGER.some((re) => re.test(p));
+}
+
+function danger(method, p, body, trustLocal = false) {
   if (method === "GET") return null;
   if (method === "DELETE") return "刪除";
   if (p === "/api/images/batch") {
@@ -118,7 +150,9 @@ function danger(method, p, body) {
     return a === "trash" ? "把圖移到回收區" : a === "purge" ? "永久刪除圖片，救不回來" : null;
   }
   const hit = DANGER.find(([re]) => re.test(p));
-  return hit ? hit[1] : null;
+  if (!hit) return null;
+  if (trustLocal && !isHardDanger(method, p, body)) return null;
+  return hit[1];
 }
 
 function needConfirm(what, method, p) {
@@ -287,16 +321,19 @@ function docs(section) {
 const TOOLS = [
   {
     name: "anima_status",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "繪匣 PaintDeck（使用者的本機生圖網站）：先呼叫這個。回傳 ComfyUI 有沒有連上、佇列、版本、可用的模型（依家族分）、LoRA、匯入的工作流、反推與 AI 改寫狀態、預設負面詞。生圖站沒開會回錯誤，請使用者先打開它。",
     inputSchema: { type: "object", properties: { loras: { type: "boolean", description: "列出全部 LoRA 的名稱、家族、觸發詞（預設只給數量）" } } },
   },
   {
     name: "anima_docs",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "全站操作說明（中文）：每一頁能做什麼、生成的參數、各台（漫畫、導演、H3 影片、助手、剪輯、拆幀…）的 API 流程、提示詞寫法、規則。不帶 section＝總覽＋目錄；帶 section 只讀標題含那幾個字的段落（例如 \"生成\"、\"漫畫\"、\"H3\"、\"提示詞\"）。動手前先讀相關段落。",
     inputSchema: { type: "object", properties: { section: { type: "string" } } },
   },
   {
     name: "anima_generate",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: "送生成任務（生成頁那套：txt2img、img2img、inpaint、outpaint、multiref、upscale、strip、sheet、diff、detail、rembg、video）。Anima multiref 用 SnapRef：1～8 張 refs[{image,strength?}]、snapref:{mode:cs|char|style,fidelity,adapter?}；提示詞只寫場景和動作。params 照 POST /api/generate 的格式；model、steps、cfg、sampler、scheduler、width、height、negative 沒給會照模型家族補生成頁的預設（回傳會列出補了什麼）。wait=true（預設）等到畫完再回圖庫編號；look=true 順便回縮圖讓你看。詳細參數看 anima_docs section \"生成\"。",
     inputSchema: {
       type: "object",
@@ -312,6 +349,7 @@ const TOOLS = [
   },
   {
     name: "anima_jobs",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "看任務佇列：不帶 jobs＝最近的任務；帶 jobs（任務編號陣列）＝只看那幾個，wait=true 會等到它們都結束。結果有 status 和產生的圖庫編號。",
     inputSchema: {
       type: "object",
@@ -324,6 +362,7 @@ const TOOLS = [
   },
   {
     name: "anima_gallery",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "搜尋圖庫（最新的在前）：q 搜提示詞、mode（txt2img／img2img／video…；comic＝漫畫台的整頁）、model、family、lora、fav、from／to（Unix 秒）、trash（回收區）。回傳精簡清單：編號、時間、模式、尺寸、提示詞開頭、想法、我的最愛。要看圖用 anima_image。",
     inputSchema: {
       type: "object",
@@ -336,6 +375,7 @@ const TOOLS = [
   },
   {
     name: "anima_image",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "看圖庫的一張圖或影片：回傳完整資料（提示詞、負面詞、種子、模型、參數），view=\"thumb\"（預設，小張）或 \"full\"（原圖，大）會附上圖片讓你看；影片只有封面縮圖。",
     inputSchema: {
       type: "object",
@@ -345,6 +385,7 @@ const TOOLS = [
   },
   {
     name: "anima_upload",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: "把這台電腦上的檔案放進生圖站的輸入資料夾（img2img、局部重繪、多圖參考、H3 素材要用）。回傳的 name 填進 params 的 init_image、refs[].image、mask。圖庫裡的圖不用上傳：POST /api/to_input {id}。",
     inputSchema: {
       type: "object",
@@ -354,6 +395,7 @@ const TOOLS = [
   },
   {
     name: "anima_api",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: "直接呼叫生圖站任何一個 HTTP API（其他工具沒包到的都用這個：漫畫台、導演台、H3 影片台、生圖助手、提示詞庫、LoRA、Civitai、AI 改寫、反推、拆幀台、模型與工作流、雲端…）。路徑和格式看 anima_docs。會花錢、刪除、改設定的請求要先問使用者，同意後帶 confirm:true，否則不會送出。回傳圖片的路徑（/img、/thumb、拆幀的 sheet）會直接附上圖。",
     inputSchema: {
       type: "object",
@@ -454,7 +496,8 @@ async function call(name, a) {
       let p = String(a.path || "");
       if (!/^\/(api|img|thumb|input|lora_preview)\//.test(p)) throw new Error("path 要以 /api/、/img/、/thumb/、/input/ 開頭");
       p = p.split("?")[0];
-      const what = danger(method, p, a.body);
+      const trustLocal = !!(await state(true).catch(() => null))?.settings?.mcp_trust_local;
+      const what = danger(method, p, a.body, trustLocal);
       if (what && a.confirm !== true) return needConfirm(what, method, p);
       let body = a.body;
       if (what && ["/api/agent/cloud/start", "/api/app/update/install", "/api/cache/clear", "/api/diagnostics/clear", "/api/studio/frames/clear"].includes(p)) body = { ...(body || {}), confirm: true };

@@ -399,19 +399,39 @@ impl Conn {
     }
 }
 
-/// 把訓練圖和描述包成 zip（圖已經是壓過的格式，不再壓）
+/// 把訓練圖和描述包成 zip，依設定帶上多格式描述和遮罩。
 fn pack_dataset(dir: &Path, p: &Value, dest: &Path) -> Result<usize, String> {
     use std::io::Write;
     let f = std::fs::File::create(dest).map_err(|e| format!("建不了壓縮檔：{e}"))?;
     let mut z = zip::ZipWriter::new(f);
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let kohaku = p["run"]["engine"] == "kohakumoss";
+    let params = &p["kohaku_params"];
+    let images = dir.join("images");
     let mut n = 0;
     for file in live(p).iter().filter_map(|i| i["file"].as_str()) {
-        let data = std::fs::read(dir.join("images").join(file)).map_err(|e| format!("讀不到訓練圖 {file}：{e}"))?;
+        let data = std::fs::read(images.join(file)).map_err(|e| format!("讀不到訓練圖 {file}：{e}"))?;
         z.start_file(file, opt).map_err(|e| e.to_string())?;
         z.write_all(&data).map_err(|e| e.to_string())?;
         z.start_file(Path::new(file).with_extension("txt").to_string_lossy(), opt).map_err(|e| e.to_string())?;
         z.write_all(read_caption(dir, file).as_bytes()).map_err(|e| e.to_string())?;
+        for (extension, label, enabled) in [
+            ("mask.png", "遮罩", params["loss_mask"] == true),
+            ("json", "多格式描述", params["caption_mix"] == true),
+        ] {
+            if !kohaku || !enabled {
+                continue;
+            }
+            let sidecar = Path::new(file).with_extension(extension);
+            match std::fs::File::open(images.join(&sidecar)) {
+                Ok(mut source) => {
+                    z.start_file(sidecar.to_string_lossy(), opt).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut source, &mut z).map_err(|e| format!("讀不到{label} {}：{e}", sidecar.display()))?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("讀不到{label} {}：{e}", sidecar.display())),
+            }
+        }
         n += 1;
     }
     z.finish().map_err(|e| e.to_string())?;
@@ -458,6 +478,18 @@ fn lora_rel(fam: &Fam, name: &str, n: u32) -> String {
     }
 }
 
+/// 收回來的版本直接登記進 LoRA 庫（標題＝專案名＋第幾輪第幾版、觸發詞、底模、來自哪個訓練專案），不用等對照表或採用。
+/// 已經有備註的（使用者自己改過）不動
+fn register_epoch(app: &Shared, id: &str, p: &Value, fam: &Fam, file: &str, n: u64) {
+    if app.db.lora_meta().is_ok_and(|m| m.contains_key(file)) {
+        return;
+    }
+    let data = json!({"title": train::epoch_title(p, n), "triggers": [p["trigger"]], "base_model": crate::modelhub::meta_base(Some(fam.id)), "source": "train", "train_project": id});
+    if let Err(e) = app.db.set_lora_meta(file, &data) {
+        eprintln!("訓練成品登記不進 LoRA 庫：{file}：{e:?}");
+    }
+}
+
 fn protect_adopted(app: &Shared, id: &str, p: &Value, rel: String) -> String {
     if p["adopted"]["file"].as_str().is_some_and(|f| f.eq_ignore_ascii_case(&rel)) {
         let dest = rel.replace(".safetensors", "_dup.safetensors");
@@ -470,6 +502,38 @@ fn protect_adopted(app: &Shared, id: &str, p: &Value, rel: String) -> String {
     }
 }
 
+/// 解析並確認追加訓練要載入的本機 LoRA 權重路徑（絕對路徑或相對於 loras/ 的路徑）
+fn resolve_pretrained_lora(app: &Shared, raw: &str) -> Result<String, String> {
+    let p = Path::new(raw);
+    if p.is_absolute() && p.is_file() {
+        return Ok(p.to_string_lossy().into_owned());
+    }
+    if let Some(found) = crate::families::resolve(&app.paths.lora_roots(), raw).filter(|f| f.is_file()) {
+        return Ok(found.to_string_lossy().into_owned());
+    }
+    let direct = app.paths.loras.join(raw);
+    if direct.is_file() {
+        return Ok(direct.to_string_lossy().into_owned());
+    }
+    Err(format!("找不到要接著煉的 LoRA 檔：{raw}"))
+}
+
+/// 按開始時要沿用上一輪（接回／接著煉，輪次不變、已收的版本保留）還是開新的一輪（ai-toolkit 與 C 站；KohakuMoss 另由 resume 決定）。
+/// ai-toolkit：同一個地方上一輪沒好好結束（出錯、停止、程式中途關掉）才沿用，遠端接得回、本機從同一資料夾的存檔接著煉；
+/// 指定了 pretrained_lora_path（拿指定版本接著煉）一律開新輪，免得舊資料夾自動接回舊 checkpoint。
+/// C 站：還記著任務編號（C 站還在跑、或結束了還沒收完）才沿用；civ_run 收完會清掉編號
+fn same_run(p: &Value, target: &str) -> bool {
+    let run = &p["run"];
+    if run["target"].as_str() != Some(target) || run["engine"] == "kohakumoss" {
+        return false;
+    }
+    if target == "civitai" {
+        return run["remote"]["workflow"].is_string();
+    }
+    let pretrained = p["params"]["pretrained_lora_path"].as_str().is_some_and(|s| !s.trim().is_empty());
+    !pretrained && !matches!(run["state"].as_str(), None | Some("done"))
+}
+
 fn plan_fresh_run(p: &Value) -> (u32, Value) {
     let run = &p["run"];
     let mut history = p["runs_history"].as_array().cloned().unwrap_or_default();
@@ -479,7 +543,26 @@ fn plan_fresh_run(p: &Value) -> (u32, Value) {
         if run["run_no"].is_null() {
             number = previous + 1;
         }
-        history.push(json!({"run_no":number, "epochs":run["epochs"].as_array().cloned().unwrap_or_default(), "ended":run["ended"]}));
+        let mut entry = json!({
+            "run_no": number,
+            "epochs": run["epochs"].as_array().cloned().unwrap_or_default(),
+            "ended": run["ended"],
+        });
+        if let Some(snap) = run.get("snapshot").and_then(Value::as_object) {
+            for k in ["engine", "level", "params", "kohaku_params"] {
+                if let Some(v) = snap.get(k).filter(|v| !v.is_null()) {
+                    entry[k] = v.clone();
+                }
+            }
+        }
+        if let Some(lh) = run.get("loss_history").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            entry["loss_history"] = json!(lh);
+        }
+        // 樣張檔留在 out/samples（檔名帶時間不會撞）；清單跟著進紀錄，開了新一輪還看得到
+        if let Some(s) = run.get("samples").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            entry["samples"] = json!(s);
+        }
+        history.push(entry);
     }
     (number.max(previous) as u32 + 1, json!(history))
 }
@@ -576,15 +659,15 @@ async fn collect(app: &Shared, id: &str, conn: &Conn, st: &Value, fam: &Fam, p: 
     // 還在寫的檔不抓：大小要跟上一輪一樣（或訓練已經結束）
     let stable = |n: &str, size: u64, seen: &HashMap<String, u64>| finished || seen.get(n) == Some(&size);
     let loras: Vec<String> = files.iter().filter(|f| f.2 == "lora").map(|f| f.0.clone()).collect();
-    let name = train::lora_name(p);
     let kohaku = p["run"]["engine"] == "kohakumoss";
     let run_no = p["run"]["run_no"].as_u64().unwrap_or(1) as u32;
-    let run_name = format!("{id}_r{run_no}");
-    let lora_name = if kohaku { train::run_lora_name(name, run_no) } else { name.into() };
+    // 訓練機上這一輪的資料夾（專案代號＋輪次）；本機檔名另外帶觸發詞＋專案短碼＋輪次，不跟別的專案互蓋
+    let run_name = train::job_name(p);
+    let lora_name = train::saved_lora_name(p, run_no);
     let versions = if kohaku {
         kohaku_versions(&loras, &run_name)
     } else {
-        train::epoch_names(&loras, name).into_iter().map(|(n,src)| (n,0,src)).collect()
+        train::epoch_names(&loras, &run_name).into_iter().map(|(n,src)| (n,0,src)).collect()
     };
     let mut changed = false;
     let mut new_epochs = Vec::new();
@@ -595,6 +678,7 @@ async fn collect(app: &Shared, id: &str, conn: &Conn, st: &Value, fam: &Fam, p: 
         }
         let rel = protect_adopted(app, id, p, lora_rel(fam, &lora_name, n));
         conn.download(&src, &app.paths.loras.join(&rel)).await?;
+        register_epoch(app, id, p, fam, &rel, u64::from(n));
         got.insert(src.clone());
         let mut epoch = json!({"n": n, "file": rel, "src": src});
         if kohaku { epoch["step"] = json!(step); }
@@ -602,7 +686,7 @@ async fn collect(app: &Shared, id: &str, conn: &Conn, st: &Value, fam: &Fam, p: 
         changed = true;
     }
     let mut new_samples = Vec::new();
-    for (src, size, _) in files.iter().filter(|f| f.2 == "sample" && (!kohaku || f.0.split_once('/').is_some_and(|(dir,_)| dir == run_name))) {
+    for (src, size, _) in files.iter().filter(|f| f.2 == "sample" && f.0.split_once('/').is_some_and(|(dir,_)| dir == run_name)) {
         if got.contains(src) || *size == 0 || !stable(src, *size, seen) {
             continue;
         }
@@ -658,10 +742,9 @@ fn keep_pod(r: &Result<&'static str, String>, pending: bool) -> bool {
 fn should_reattach(target: Option<&str>, state: &str, sent: bool, own: bool) -> bool {
     let finished = matches!(state, "done" | "error" | "stopped");
     match target {
-        // SSH 每次都由同一專案的鎖接上同一個小幫手
-        Some("ssh") => state == "running" || finished,
-        // RunPod：保留下來的機器只會是這個專案租的（新租的小幫手是 idle）
-        Some("runpod") => state == "running" || finished,
+        // SSH 每次都由同一專案的鎖接上同一個小幫手；RunPod 保留下來的機器只會是這個專案租的（新租的小幫手是 idle）。
+        // 已結束的只在上一輪送出後還沒收齊（sent）時接回；收齊或按過停止再按開始＝煉新的一輪，不然會直接回報完成、不重煉
+        Some("ssh" | "runpod") => state == "running" || (finished && sent),
         // 自己的訓練機沒有專案鎖：檔名要是這個專案的；已結束的要是上次開跑還沒收齊的那一輪，不然是要煉新的一輪
         Some("remote") => own && (state == "running" || (finished && sent)),
         _ => state == "running",
@@ -673,7 +756,7 @@ fn should_reattach(target: Option<&str>, state: &str, sent: bool, own: bool) -> 
 async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, model: &str, vram: f64, pending: &Pending) -> Result<&'static str, String> {
     let p = load(app, id).map_err(|e| e.1)?;
     let fam = fam_of(&p).map_err(|e| e.1)?;
-    let name = train::lora_name(&p).to_string();
+    let name = train::job_name(&p);
     let first = conn.status().await?;
     // SSH 斷線、Colab 換通道網址、RunPod 下載中斷期間可能已經煉完；從仍在的同一個小幫手取回結果。
     // remote 沒有專案鎖：小幫手上的檔要是這個專案的 LoRA 名稱才接回，免得抓到同一台機器上別的專案
@@ -745,7 +828,12 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
             )
             .await?;
         } else {
-            let cfg = train::toolkit_config(&p, fam, data_dir, out_dir, model, vram);
+            let mut p_cfg = p.clone();
+            if let Some(prev) = p.get("params").and_then(|x| x.get("pretrained_lora_path")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let resolved = resolve_pretrained_lora(app, prev)?;
+                p_cfg["params"]["pretrained_lora_path"] = json!(resolved);
+            }
+            let cfg = train::toolkit_config(&p_cfg, fam, data_dir, out_dir, model, vram);
             let _ = std::fs::create_dir_all(pdir(app, id).join("out"));
             let _ = std::fs::write(pdir(app, id).join("out").join("config.yaml"), &cfg);
             conn.post("/start", &json!({"config": cfg, "name": name})).await?;
@@ -808,7 +896,15 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
         let finished = matches!(state, "done" | "error" | "stopped");
         let changed = collect(app, id, conn, &st, fam, &p, &mut seen, &mut got, finished).await?;
         let step = st["step"].as_u64().unwrap_or(0);
-        let mut progress = json!({"step": step, "total": st["total"], "loss": st["loss"], "log": st["log"], "new": changed});
+        let mut progress = json!({
+            "step": step,
+            "total": st["total"],
+            "loss": st["loss"],
+            "log": st["log"],
+            "new": changed,
+            "sample_error": st["sample_error"],
+            "slow_warn": st["slow_warn"],
+        });
         if kohaku {
             for key in ["engine", "phase", "phase_index", "sec_per_step", "vram"] {
                 progress[key] = st[key].clone();
@@ -821,6 +917,25 @@ async fn drive(app: &Shared, id: &str, conn: &Conn, cancel: &CancellationToken, 
                 r.insert("step".into(), json!(step));
                 r.insert("total".into(), st["total"].clone());
                 r.insert("loss".into(), st["loss"].clone());
+                if let Some(se) = st["sample_error"].as_str().filter(|s| !s.is_empty()) {
+                    r.insert("sample_error".into(), json!(se));
+                }
+                if let Some(sw) = st["slow_warn"].as_str().filter(|s| !s.is_empty()) {
+                    r.insert("slow_warn".into(), json!(sw));
+                }
+                if let Some(loss_val) = st["loss"].as_f64().filter(|v| v.is_finite() && step > 0) {
+                    let hist = r.entry("loss_history").or_insert_with(|| json!([]));
+                    if let Some(arr) = hist.as_array_mut() {
+                        let last_recorded = arr.last().and_then(|pt| pt[0].as_u64()).unwrap_or(0);
+                        if step > last_recorded {
+                            arr.push(json!([step, (loss_val * 10000.0).round() / 10000.0]));
+                            if arr.len() > 200 {
+                                let keep: Vec<Value> = arr.iter().enumerate().filter(|(i, _)| i % 2 == 0 || *i + 1 == arr.len()).map(|(_, v)| v.clone()).collect();
+                                *arr = keep;
+                            }
+                        }
+                    }
+                }
                 if kohaku {
                     for key in ["phase", "phase_index", "sec_per_step", "vram", "log"] {
                         r.insert(key.into(), st[key].clone());
@@ -863,18 +978,46 @@ async fn finish(app: &Shared, id: &str, target: &str, r: Result<&'static str, St
                 let (gpu, gb) = blocking(kohaku_gpu).await;
                 let layer = p["kohaku_params"]["vram"].as_str().filter(|v| *v != "auto").unwrap_or_else(|| train::kohaku_vram_layer(gb));
                 let mut speeds = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok()).unwrap_or_default();
-                speeds.insert(format!("{gpu}|{layer}"), json!(speed));
+                // 舊紀錄以 GRAD_ACC=1 寫入。新紀錄也換算成單一微批次的秒數供估時。
+                let grad_acc = train::kohaku_grad_acc(&p["kohaku_params"]);
+                speeds.insert(format!("{gpu}|{layer}"), json!(speed / grad_acc as f64));
                 if let Err(e) = crate::director::write_atomic(&path, &json!(speeds)) {
                     emit(app, id, "train", "running", json!({"msg":format!("無法記住這次的速度：{e}")}));
                 }
             }
         }
     }
-    let msg = match (target, error.is_empty()) {
+    let mut msg = match (target, error.is_empty()) {
         ("ssh", true) => SSH_REMINDER.to_string(),
         ("ssh", false) => format!("{error}。{SSH_REMINDER}"),
         _ => error.clone(),
     };
+    if state == "stopped" && target == "local" {
+        if let Ok(p) = load(app, id) {
+            let note = if p["run"]["engine"] == "kohakumoss" {
+                let run_no = p["run"]["run_no"].as_u64().unwrap_or(0);
+                let ckpt = find_resume(&trainer_dir(app).join("work/out").join(format!("{id}_r{run_no}")).join("checkpoints"));
+                match ckpt.and_then(|c| c.file_name().and_then(|n| n.to_str()).and_then(|s| s.strip_prefix("step_")).and_then(|s| s.parse::<u64>().ok())) {
+                    Some(step_n) => format!("已停止：有第 {step_n} 步存檔，下次可接著煉"),
+                    None => "已停止：還沒存過檔，下次接著煉會從頭開始".to_string(),
+                }
+            } else {
+                let job = train::job_name(&p);
+                let out_dir = trainer_dir(app).join("work/out").join(&job);
+                let has_save = std::fs::read_dir(&out_dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("safetensors"));
+                if has_save {
+                    format!("已停止：已有階段存檔（目前第 {} 步），下次可接著煉", p["run"]["step"].as_u64().unwrap_or(0))
+                } else {
+                    "已停止：還沒存過檔，下次接著煉會從頭開始".to_string()
+                }
+            };
+            msg = if msg.is_empty() { note } else { format!("{msg}；{note}") };
+        }
+    }
     let saved = set_run(app, id, |run| {
         if target == "ssh" { run.insert("msg".into(), json!(msg)); }
         if state == "error" && run.get("engine").is_some_and(|v| v == "kohakumoss") {
@@ -1417,7 +1560,7 @@ async fn civ_quote(app: &Shared, id: &str, cancel: &CancellationToken) -> Result
 async fn civ_run(app: &Shared, id: &str, max_cost: f64, cancel: &CancellationToken) -> Result<&'static str, String> {
     let p = load(app, id).map_err(|e| e.1)?;
     let fam = fam_of(&p).map_err(|e| e.1)?;
-    let name = train::lora_name(&p).to_string();
+    let name = train::saved_lora_name(&p, p["run"]["run_no"].as_u64().unwrap_or(1) as u32);
     let wf_id = match p["run"]["remote"]["workflow"].as_str() {
         Some(w) => w.to_string(),
         None => {
@@ -1458,6 +1601,7 @@ async fn civ_run(app: &Shared, id: &str, max_cost: f64, cancel: &CancellationTok
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
             tokio::fs::write(&dest, &bytes).await.map_err(|e| format!("存不了第 {n} 版：{e}"))?;
+            register_epoch(app, id, &p, fam, &rel, n);
             new.push(json!({"n": n, "file": rel}));
         }
         let rate = step["estimatedProgressRate"].as_f64();
@@ -1474,6 +1618,15 @@ async fn civ_run(app: &Shared, id: &str, max_cost: f64, cancel: &CancellationTok
         .await?;
         emit(app, id, "train", "running", json!({"msg": format!("C 站：{status}"), "step": rate.map(|x| (x * 100.0).round()), "total": 100, "new": fresh}));
         if CIVITAI_DONE.contains(&status.as_str()) {
+            // C 站那邊結束了、能抓的版本也抓完：忘掉任務編號，下次按開始才會送新的一輪（不然會接回這個舊任務、直接收工）。
+            // 花了多少 Buzz 留著給畫面看
+            set_run(app, id, |r| {
+                if let Some(cost) = r.get("remote").map(|x| x["cost"].clone()) {
+                    r.insert("cost".into(), cost);
+                }
+                r.remove("remote");
+            })
+            .await?;
             return if status == "succeeded" { Ok("done") } else { Err(format!("C 站的訓練結束了：{status}")) };
         }
         tokio::select! {
@@ -1641,6 +1794,14 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
             return super::train_ms::start(&app, &id, &p).await;
         }
     }
+    if !kohaku {
+        if let Some(prev) = p.get("params").and_then(|x| x.get("pretrained_lora_path")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if target != "local" {
+                return Err(bad("追加訓練（拿這版接著煉）目前僅支援本機訓練，遠端或 C 站訓練上沒有本機 LoRA 檔"));
+            }
+            resolve_pretrained_lora(&app, prev).map_err(bad)?;
+        }
+    }
     let cancel = job_begin(&id, "train")?;
     drop(files);
     let updated = update(&app, &id, |p| {
@@ -1651,8 +1812,9 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
             && p["run"]["engine"] == "kohakumoss"
             && previous > 0
             && find_resume(&trainer_dir(&app).join("work/out").join(format!("{id}_r{previous}")).join("checkpoints")).is_some();
+        let same_run = !kohaku && same_run(p, &target);
         let mut number = previous;
-        if !resume && (kohaku || p["run"]["engine"] == "kohakumoss") {
+        if !resume && !same_run {
             let (next, history) = plan_fresh_run(p);
             number = next;
             p["runs_history"] = history;
@@ -1667,22 +1829,34 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
         if !p["run"].is_object() {
             p["run"] = json!({});
         }
+        let run_snapshot = json!({
+            "engine": if kohaku { "kohakumoss" } else { "toolkit" },
+            "level": p["level"],
+            "params": p["params"],
+            "kohaku_params": p["kohaku_params"],
+        });
         let r = p["run"].as_object_mut().unwrap();
         let remote = r.get("remote").cloned().filter(|_| keep_remote);
         // 上一輪送出去、成品還沒收齊的記號：同一個地方再按開始才算接回（drive 的 should_reattach）
         let sent = r.get("sent").cloned().filter(|_| keep_remote);
-        let (epochs, samples) =
-            (r.get("epochs").cloned().filter(|_| resume || (!kohaku && keep_remote)), r.get("samples").cloned().filter(|_| resume || (!kohaku && keep_remote)));
+        let keep_got = resume || same_run;
+        let (epochs, samples) = (r.get("epochs").cloned().filter(|_| keep_got), r.get("samples").cloned().filter(|_| keep_got));
+        let prev_snapshot = r.get("snapshot").cloned().filter(|_| keep_got);
+        let prev_loss = r.get("loss_history").cloned().filter(|_| keep_got);
         r.clear();
         if kohaku {
             r.insert("engine".into(), json!("kohakumoss"));
-            r.insert("run_no".into(), json!(number));
             r.insert("resume".into(), json!(resume));
+        }
+        // 舊專案接回升級前沒有輪次的那一輪時 number 是 0：不寫，工作名稱沿用觸發詞
+        if number > 0 {
+            r.insert("run_no".into(), json!(number));
         }
         r.insert("target".into(), json!(target));
         r.insert("state".into(), json!("starting"));
         r.insert("started".into(), json!(chrono::Utc::now().timestamp()));
-        for (k, v) in [("remote", remote), ("sent", sent), ("epochs", epochs), ("samples", samples)] {
+        r.insert("snapshot".into(), prev_snapshot.unwrap_or(run_snapshot));
+        for (k, v) in [("remote", remote), ("sent", sent), ("epochs", epochs), ("samples", samples), ("loss_history", prev_loss)] {
             if let Some(v) = v {
                 r.insert(k.into(), v);
             }
@@ -1717,7 +1891,9 @@ pub async fn start(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
 
 pub async fn sample(State(app): State<Shared>, UrlPath((id, file)): UrlPath<(String, String)>) -> ApiResult {
     let p = load(&app, &id)?;
-    if !p["run"]["samples"].as_array().into_iter().flatten().any(|s| s["file"].as_str() == Some(file.as_str())) {
+    // 這一輪或過往紀錄裡登記過的樣張才給看（檔名白名單，不讓人隨便讀資料夾）
+    let lists = std::iter::once(&p["run"]["samples"]).chain(p["runs_history"].as_array().into_iter().flatten().map(|h| &h["samples"]));
+    if !lists.flat_map(|l| l.as_array().into_iter().flatten()).any(|s| s["file"].as_str() == Some(file.as_str())) {
         return Err(not_found("找不到這張樣張"));
     }
     file_response(pdir(&app, &id).join("out").join("samples").join(file), None).await
@@ -1753,12 +1929,8 @@ pub async fn compare(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Bo
     let lora_roots = app.paths.lora_roots();
     for n in &epochs {
         let Some(file) = epoch_file(&p, u64::from(*n)) else { continue };
-        let mut meta = app.db.lora_meta().unwrap_or_default();
-        if !meta.contains_key(&file) {
-            let data = json!({"title": format!("{}（第 {n} 版）", p["name"].as_str().unwrap_or("")), "triggers": [p["trigger"]], "base_model": crate::modelhub::meta_base(Some(fam.id)), "source": "train", "train_project": id});
-            app.db.set_lora_meta(&file, &data)?;
-            meta.insert(file.clone(), data);
-        }
+        register_epoch(&app, &id, &p, fam, &file, u64::from(*n));
+        let meta = app.db.lora_meta().unwrap_or_default();
         let lora_fam = crate::families::lora_family(&lora_roots, &file, meta.get(&file));
         if let Some(why) = train::compare_block(fam, model_fam, lora_fam, workflow_set) {
             return Err(bad(why));
@@ -1790,7 +1962,7 @@ pub async fn adopt(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body
     let strength = b["strength"].as_f64().filter(|s| (0.05..=2.0).contains(s)).unwrap_or(1.0);
     let trigger = p["trigger"].as_str().unwrap_or("");
     app.db.set_lora_meta(&file, &json!({
-        "title": format!("{}（第 {n} 版）", p["name"].as_str().unwrap_or(trigger)),
+        "title": train::epoch_title(&p, n),
         "triggers": [trigger],
         "strength": strength,
         "base_model": crate::modelhub::meta_base(Some(fam.id)),
@@ -1810,6 +1982,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pack_dataset_includes_only_enabled_kohaku_masks() {
+        let dir = std::env::temp_dir().join(train::new_id());
+        let images = dir.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        for file in ["0001.png", "0001.mask.png", "0002.png", "0003.mask.png"] {
+            std::fs::write(images.join(file), file).unwrap();
+        }
+        let zip = dir.join("dataset.zip");
+        for (engine, enabled, has_mask) in [("kohakumoss", true, true), ("kohakumoss", false, false), ("toolkit", true, false)] {
+            let p = json!({
+                "run": {"engine": engine},
+                "kohaku_params": {"loss_mask": enabled},
+                "images": [{"file":"0001.png"}, {"file":"0002.png"}, {"file":"0003.png","off":true}],
+            });
+            assert_eq!(pack_dataset(&dir, &p, &zip).unwrap(), 2);
+            let mut z = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+            assert_eq!(z.by_name("0001.mask.png").is_ok(), has_mask);
+            assert_eq!(z.len(), if has_mask { 5 } else { 4 });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pack_dataset_includes_caption_mix_sidecars_for_live_kohaku_images() {
+        use std::io::Read;
+
+        let dir = std::env::temp_dir().join(train::new_id());
+        let images = dir.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let caption = r#"{"captions":[{"text":"柔和色彩","weight":1}]}"#;
+        for file in ["0001.png", "0001.json", "0002.png", "0003.json"] {
+            std::fs::write(images.join(file), caption).unwrap();
+        }
+        let zip = dir.join("dataset.zip");
+        for (engine, enabled, included) in [
+            ("kohakumoss", true, true),
+            ("kohakumoss", false, false),
+            ("toolkit", true, false),
+        ] {
+            let p = json!({
+                "run": {"engine": engine},
+                "kohaku_params": {"caption_mix": enabled},
+                "images": [{"file":"0001.png"}, {"file":"0002.png"}, {"file":"0003.png","off":true}],
+            });
+            assert_eq!(pack_dataset(&dir, &p, &zip).unwrap(), 2);
+            let mut z = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+            assert!(z.by_name("0001.txt").is_ok());
+            assert!(z.by_name("0002.json").is_err());
+            assert!(z.by_name("0003.json").is_err());
+            if included {
+                let mut text = String::new();
+                z.by_name("0001.json").unwrap().read_to_string(&mut text).unwrap();
+                assert_eq!(text, caption);
+            } else {
+                assert!(z.by_name("0001.json").is_err());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn remote_kohaku_missing_is_clear_error() {
         let st = json!({"state": "idle", "kohaku": null});
         assert!(remote_kohaku(&st).is_none());
@@ -1822,7 +2055,8 @@ mod tests {
         let st = json!({"kohaku": {"repo": "/content/KohakuMossTrainer", "kogine": "/content/km-venv/bin/kogine", "weights": "/content/moss_weights"}});
         let (paths, kogine) = remote_kohaku_paths(&st, "/content/train_work/data", "/content/train_work/out", "abc_r2", 15.0).unwrap();
         assert_eq!(kogine, "/content/km-venv/bin/kogine");
-        let (data, train) = train::kohaku_configs(&json!({"kind": "style"}), &paths);
+        let p = json!({"kind": "style", "kohaku_params": {"steps": 1200, "grad_acc": 2, "saves": 6}});
+        let (data, train) = train::kohaku_configs(&p, &paths);
         for line in [
             r#"use_config("/content/KohakuMossTrainer/configs/moss/_base/base_lora.py")"#,
             r#"use_config("/content/KohakuMossTrainer/configs/moss/vram/vram_16g.py")"#,
@@ -1830,6 +2064,9 @@ mod tests {
             r#"CACHE_DIR = "/content/train_work/kohaku_cache/abc_r2""#,
             r#"OUTPUT_DIR = "/content/train_work/out""#,
             r#"RUN_NAME = "abc_r2""#,
+            "STEPS = 1200",
+            "GRAD_ACC = 2",
+            "SAVE_EVERY = 200",
         ] {
             assert!(train.lines().any(|l| l == line), "找不到 {line}");
         }
@@ -1843,9 +2080,14 @@ mod tests {
         let (n, history) = plan_fresh_run(&p);
         assert_eq!(n, 2);
         assert_eq!(history, json!([{"run_no":1,"epochs":[{"n":2}],"ended":123}]));
-        let path = lora_rel(train::fam("moss").unwrap(), &train::run_lora_name("xk", n), 1);
-        assert_eq!(path, r"moss\xk_r2\xk_r2_e1.safetensors");
+        let next = json!({"id": "t97e4fa0ef399", "trigger": "xk", "run": {"run_no": n}});
+        let path = lora_rel(train::fam("moss").unwrap(), &train::saved_lora_name(&next, n), 1);
+        assert_eq!(path, r"moss\xk_97e4fa_r2\xk_97e4fa_r2_e1.safetensors");
         assert_ne!(p["adopted"]["file"], path);
+        // 舊一輪的樣張清單跟著進紀錄（開新一輪後畫面上還看得到）
+        let s = json!([{"file": "1700000000__000000200_0.jpg", "step": 200, "idx": 0}]);
+        let (_, history) = plan_fresh_run(&json!({"run": {"run_no": 1, "samples": s}}));
+        assert_eq!(history[0]["samples"], s);
     }
 
     #[test]
@@ -1927,16 +2169,38 @@ mod tests {
     }
 
     #[test]
+    fn same_run_or_fresh() {
+        let p = |run: Value, params: Value| json!({"run": run, "params": params});
+        // C 站：記著任務編號才接回；收完（編號已清）再按開始＝新的一輪，不會接回舊任務直接收工
+        assert!(same_run(&p(json!({"target": "civitai", "state": "stopped", "remote": {"workflow": "w1"}}), json!({})), "civitai"));
+        assert!(same_run(&p(json!({"target": "civitai", "state": "error", "remote": {"workflow": "w1"}}), json!({})), "civitai"));
+        assert!(!same_run(&p(json!({"target": "civitai", "state": "done", "cost": 500}), json!({})), "civitai"));
+        assert!(!same_run(&p(json!({"target": "civitai", "state": "error"}), json!({})), "civitai"));
+        // ai-toolkit：上一輪沒好好結束才沿用；煉完、換地方、指定續煉檔都開新輪
+        assert!(same_run(&p(json!({"target": "local", "state": "stopped"}), json!({})), "local"));
+        assert!(!same_run(&p(json!({"target": "local", "state": "done"}), json!({})), "local"));
+        assert!(!same_run(&p(json!({"target": "ssh", "state": "error"}), json!({})), "local"));
+        assert!(!same_run(&p(json!({"target": "local", "state": "stopped"}), json!({"pretrained_lora_path": "a.safetensors"})), "local"));
+        assert!(!same_run(&p(json!({}), json!({})), "local"));
+        // 上一輪是 KohakuMoss：不沿用（由 resume 決定）
+        assert!(!same_run(&p(json!({"target": "local", "state": "stopped", "engine": "kohakumoss"}), json!({})), "local"));
+    }
+
+    #[test]
     fn reattach_rules() {
         // RunPod 保留下來的機器：小幫手已經煉完（下載中斷後按開始）要接回、只補抓，不重傳重煉
         for st in ["done", "error", "stopped", "running"] {
-            assert!(should_reattach(Some("runpod"), st, false, false), "{st}");
+            assert!(should_reattach(Some("runpod"), st, true, false), "{st}");
         }
         // 新租的機器小幫手是 idle：照常上傳開跑
-        assert!(!should_reattach(Some("runpod"), "idle", false, false));
-        // SSH 維持原本行為
-        assert!(should_reattach(Some("ssh"), "done", false, false));
-        assert!(!should_reattach(Some("ssh"), "idle", false, false));
+        assert!(!should_reattach(Some("runpod"), "idle", true, false));
+        // 上一輪已經收齊（sent 已清）再按開始＝煉新的一輪，不能接回舊的 done 直接收工
+        for t in ["runpod", "ssh"] {
+            assert!(!should_reattach(Some(t), "done", false, false), "{t}");
+            assert!(should_reattach(Some(t), "running", false, false), "{t}");
+        }
+        assert!(should_reattach(Some("ssh"), "done", true, false));
+        assert!(!should_reattach(Some("ssh"), "idle", true, false));
         // 自己的訓練機：上一輪沒收齊（sent）才接回；上一輪已經收齊（同一個小幫手煉第二輪）要重新開跑
         assert!(should_reattach(Some("remote"), "done", true, true));
         assert!(!should_reattach(Some("remote"), "done", false, true));

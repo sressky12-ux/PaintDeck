@@ -107,6 +107,10 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("video_engine".into(), json!(crate::video_wf::BUILTIN));
     // 取代內建功能：{"<家族>.<模式>": "<工作流組代號>"}（image_wf.rs），例如 anima.inpaint
     m.insert("feature_flows".into(), json!({}));
+    // 信任外部 MCP agent：本機不花錢、非刪除的操作不用每次帶 confirm:true（花錢與刪除仍必問）
+    m.insert("mcp_trust_local".into(), json!(false));
+    // 生圖助手預設免逐次確認的本機操作類別（例如 ["local_ops"]；花錢與刪除仍永遠逐次確認）
+    m.insert("agent_auto_allow".into(), json!([]));
     m.extend(pe_defaults());
     m
 }

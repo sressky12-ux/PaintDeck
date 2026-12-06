@@ -7,9 +7,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../ui/js/train.js'), 'utf8');
+const SSH_SRC = fs.readFileSync(path.join(__dirname, '../ui/js/ssh.js'), 'utf8');
 const UTIL = fs.readFileSync(path.join(__dirname, '../ui/js/util.js'), 'utf8').replace(/^export /gm, '');
 
-function grab(head) { return grabFrom(SRC, head); }
+function grab(head) { return SRC.includes(head) ? grabFrom(SRC, head) : grabFrom(SSH_SRC, head); }
 
 function grabFrom(source, head) {
   const i = source.indexOf(head);
@@ -36,6 +37,43 @@ const view = (images, captions, run = null) => ({ project: { id: 't0123456789ab'
 test('沒有專案只能待在第一步', () => {
   assert.equal(T.blockReason(1, null), '');
   for (const s of [2, 3, 4, 5, 6]) assert.match(T.blockReason(s, null), /專案/);
+});
+
+test('KohakuMoss 記錄的速度與首次估時都依梯度累積倍數換算', () => {
+  const estimate = vm.runInNewContext(`${grab('export function kohakuTimeEstimate(')}\nkohakuTimeEstimate`);
+  const par = { steps: 1200, vram: 'auto', grad_acc: 2 };
+  const info = { gpu: 'RTX 3070', vram_layer: 'vram_12g' };
+  const view = { speed: { 'RTX 3070|vram_12g': 5.8 } };
+  assert.match(estimate(par, info, view), /每步約 11\.6 秒.*約 237 分鐘/);
+  assert.match(estimate(par, info), /約 232～242 分鐘/);
+  assert.match(estimate({ ...par, grad_acc: undefined }, info, view), /每步約 5\.8 秒.*約 121 分鐘/);
+});
+
+test('KohakuMoss 梯度累積和存檔版數送回參數，訓練中鎖定欄位', () => {
+  const appended = [];
+  const sibling = { replaceWith: () => {} };
+  const fields = { append: (...nodes) => appended.push(...nodes), nextElementSibling: sibling };
+  const details = { querySelector: () => fields };
+  // 跟 trainkohaku.js paramPanel 一樣的形狀：[推薦設定框, 進階設定折疊] 兩塊並排（以前假資料把折疊包在框裡，參數頁當掉也測不出來）
+  const rec = { lastElementChild: sibling, querySelector: () => null };
+  const panel = vm.runInNewContext(`${grab('function kohakuParamPanel(')}\nkohakuParamPanel`, {
+    kohaku: { paramPanel: () => [rec, details] },
+    el: (tag, attrs, ...children) => ({ tag, attrs, children }),
+    note: text => text,
+    kohakuTimeEstimate: () => '',
+  });
+  const info = { params: { steps: 800, grad_acc: 1, saves: 4 } };
+  const changes = [];
+  const save = patch => changes.push(patch);
+  panel({}, info, {}, false, save);
+  const inputs = appended.map(label => label.children[1].attrs);
+  assert.deepEqual(inputs.map(a => [a.value, a.min, a.max, a.step, a.disabled]), [[1, 1, 8, 1, false], [4, 1, 20, 1, false]]);
+  inputs[0].onchange({ target: { reportValidity: () => true, value: '2' } });
+  inputs[1].onchange({ target: { reportValidity: () => true, value: '6' } });
+  assert.equal(changes[0].kohaku_params.grad_acc, 2);
+  assert.equal(changes[1].kohaku_params.saves, 6);
+  panel({ kohaku_params: { grad_acc: 2, saves: 6 } }, info, {}, true, save);
+  assert.deepEqual(appended.slice(2).map(label => [label.children[1].attrs.value, label.children[1].attrs.disabled]), [[2, true], [6, true]]);
 });
 
 test('沒圖不能到描述；勾掉的不算圖', () => {

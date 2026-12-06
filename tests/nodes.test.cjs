@@ -7,10 +7,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function load() {
+  const sshSrc = fs.readFileSync(path.join(__dirname, '../ui/js/ssh.js'), 'utf8')
+    .replace(/^export /gm, '');
   const source = fs.readFileSync(path.join(__dirname, '../ui/js/nodes.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
-  const context = vm.createContext({ console, $: () => null, $$: () => [], el: () => ({}), api: async () => ({}), toast() {} });
-  vm.runInContext(source + '\nglobalThis.subject = { nodeOptions, bindFromChecks, jobNodeLabel };', context, { filename: 'nodes.js' });
+  const context = vm.createContext({ console, $: () => null, $$: () => [], el: () => ({}), api: async () => ({}), toast() {}, copyText: async () => {} });
+  vm.runInContext(sshSrc + '\n' + source + '\nglobalThis.subject = { nodeOptions, bindFromChecks, jobNodeLabel, readRemoteRow };', context, { filename: 'nodes.js' });
   return context.subject;
 }
 
@@ -72,7 +74,41 @@ test('jobNodeLabel：有 _node 給節點名，主節點、沒有 _node 給空', 
   assert.equal(jobNodeLabel({ params: { _node: 'notfound' } }, nodes), '');
 });
 
-test('ui/index.html 有節點設定的掛點和生成頁的下拉', () => {
+test('nodeOptions：本機主節點離線、但有遠端節點在線時不隱藏下拉', () => {
+  const { nodeOptions } = load();
+  const opts = nodeOptions([
+    { id: 'main', name: '主節點', kind: 'main', enabled: true, online: false, queue: 0 },
+    { id: 'r1', name: 'AutoDL 4090', kind: 'remote', enabled: true, online: true, queue: 0 },
+  ]);
+  assert.deepEqual(plain(opts.map((o) => o[0])), ['', 'main', 'r1']);
+});
+
+test('readRemoteRow：SSH 模式自動解析登入指令並帶出遠端 ComfyUI 埠', () => {
+  const { readRemoteRow } = load();
+  const fields = {
+    '.nodes-name': { value: 'AutoDL 4090' },
+    '.nodes-enabled': { checked: true },
+    '.nodes-ssh-cmd': { value: 'ssh -p 46623 root@i-2.gpushare.com' },
+    '.nodes-ssh-host': { value: '' },
+    '.nodes-ssh-port': { value: '22' },
+    '.nodes-ssh-user': { value: 'root' },
+    '.nodes-ssh-rport': { value: '8189' },
+    '.nodes-ssh-key': { value: '' },
+    '.nodes-token': { value: '' },
+  };
+  const row = { dataset: { mode: 'ssh' }, querySelector: (s) => fields[s] || null };
+  const out = plain(readRemoteRow(row));
+  assert.deepEqual(out, {
+    kind: 'remote',
+    mode: 'ssh',
+    name: 'AutoDL 4090',
+    enabled: true,
+    url: '',
+    ssh: { host: 'i-2.gpushare.com', port: 46623, user: 'root', remote_port: 8189, key: '' },
+  });
+});
+
+test('ui/index.html 有節點設定的掛點、生成頁下拉、遠端入口與遠端模型提示列', () => {
   const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
-  for (const id of ['id="nodesBox"', 'id="genNode"', 'id="genNodeWrap"']) assert.ok(html.includes(id), id);
+  for (const id of ['id="nodesBox"', 'id="genNode"', 'id="genNodeWrap"', 'id="genNodeCfg"', 'id="remoteModelBar"']) assert.ok(html.includes(id), id);
 });

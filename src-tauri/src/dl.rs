@@ -224,6 +224,24 @@ async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Pr
         }
     }
     let total = server_total.or(job.size);
+    if let Some(t) = total {
+        let need = t.saturating_sub(start);
+        let check_dir = d.parent().unwrap_or(d);
+        if let Some((avail, _)) = crate::maint::disk_usage(check_dir) {
+            // 留 64 MB 緩衝，避免塞滿磁碟導致系統或其他存檔出錯
+            let margin: u64 = 64 * 1024 * 1024;
+            if need.saturating_add(margin) > avail {
+                let gb = |b: u64| b as f64 / (1024.0 * 1024.0 * 1024.0);
+                let short = need.saturating_add(margin).saturating_sub(avail);
+                return Err(Fatal(format!(
+                    "硬碟空間不足：還需要 {:.2} GB，目前剩餘 {:.2} GB（至少差 {:.2} GB）",
+                    gb(need),
+                    gb(avail),
+                    gb(short),
+                )));
+            }
+        }
+    }
     progress(start, total);
     let mut f = tokio::fs::OpenOptions::new()
         .create(true)

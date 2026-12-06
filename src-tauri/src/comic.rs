@@ -54,8 +54,33 @@ pub const SHOTS: &[(&str, &str)] = &[
     ("a first-person point-of-view shot", "第一人稱視角"), ("a side view", "側面"), ("a dynamic wide shot", "動態大場面"),
 ];
 
-/// 頁面尺寸 832×1248（使用者說不要用高解析）
+/// 預設頁面尺寸 832×1248（使用者說不要用高解析）
 pub const MOSS_SIZE: (i64, i64) = (832, 1248);
+
+/// 這個作品的頁面尺寸：作品的 `size: [寬, 高]`（2026-12-06 玩家要求可調），沒給或不合理就用預設。
+/// 每邊 512～2048、對齊 16（MOSS 的 VAE＋patch），總像素超過 2048×1536 退回預設
+pub fn page_size(p: &Value) -> (i64, i64) {
+    let side = |i: usize| p["size"].get(i).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.round() as i64);
+    let (Some(w), Some(h)) = (side(0), side(1)) else { return MOSS_SIZE };
+    let fit = |v: i64| (v.clamp(512, 2048) + 8) / 16 * 16;
+    let (w, h) = (fit(w), fit(h));
+    if w * h > 2048 * 1536 {
+        return MOSS_SIZE;
+    }
+    (w, h)
+}
+
+/// 頁面方向（寫進 MOSS 提示詞第一句）
+fn page_shape(p: &Value) -> &'static str {
+    let (w, h) = page_size(p);
+    if h * 20 > w * 21 {
+        "vertical"
+    } else if w * 20 > h * 21 {
+        "horizontal"
+    } else {
+        "square"
+    }
+}
 
 pub fn layout(id: &str) -> Option<&'static Layout> {
     LAYOUTS.iter().find(|l| l.0 == id)
@@ -765,7 +790,8 @@ pub fn moss_page(p: &Value) -> Result<String, String> {
     let list = p["panels"].as_array().cloned().unwrap_or_default();
     let brk = breaks(p);
     let mut sent = vec![format!(
-        "The image is a vertical full-color anime manga page divided into {desc}, separated by thin black borders with white gutters, read from right to left."
+        "The image is a {} full-color anime manga page divided into {desc}, separated by thin black borders with white gutters, read from right to left.",
+        page_shape(p)
     )];
     let cast = cast_text(p);
     if !cast.is_empty() {
@@ -1127,6 +1153,22 @@ mod tests {
         assert!(!s.contains("看不到我"));
         assert!(s.contains("The small slanted inset panel at the bottom right shows a medium shot of a girl;"));
         assert!(s.contains("contains the vertical black Traditional Chinese text \"她說「好」\""));
+    }
+
+    #[test]
+    fn page_size_is_per_project_and_sane() {
+        assert_eq!(page_size(&json!({})), MOSS_SIZE);
+        assert_eq!(page_size(&json!({"size": [1024, 1536]})), (1024, 1536));
+        assert_eq!(page_size(&json!({"size": [1250, 830]})), (1248, 832));
+        assert_eq!(page_size(&json!({"size": [100, 9000]})), (512, 2048));
+        assert_eq!(page_size(&json!({"size": [2048, 2048]})), MOSS_SIZE);
+        assert_eq!(page_size(&json!({"size": ["a", 1]})), MOSS_SIZE);
+        let mut p = sample();
+        p["layout"] = json!("K4");
+        p["size"] = json!([1248, 832]);
+        assert!(moss_page(&p).unwrap().contains("The image is a horizontal full-color"));
+        p["size"] = json!([1024, 1024]);
+        assert!(moss_page(&p).unwrap().contains("The image is a square full-color"));
     }
 
     #[test]
