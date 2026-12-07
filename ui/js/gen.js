@@ -236,7 +236,7 @@ export function init() {
   attachAutocomplete(F("negative"), F("acNeg"));
   promptx.init({ prompt: F("prompt"), negative: F("negative"), family: () => fam(), save: () => save() });
   watchPromptValue(F("prompt"), debounce(renderTrig, 150));
-  promptsec.init({ prompt: F("prompt"), wrap: F("prompt").parentElement, mount: F("promptSecs"), toggle: F("promptSecBtn"), batch: F("batchLines"), save: () => save() });
+  promptsec.init({ prompt: F("prompt"), wrap: F("prompt").parentElement, mount: F("promptSecs"), toggle: F("promptSecBtn"), save: () => save() });
   // 全形標點自動換半形（autocomplete.js 的 fixPunct）：開關
   const pf = F("punctFixBtn");
   const pfShow = () => { pf.classList.toggle("on", punctFixOn()); pf.setAttribute("aria-pressed", String(punctFixOn())); };
@@ -270,7 +270,8 @@ export function init() {
   // 滑桿數值顯示
   const outs = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
     ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
-    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"]];
+    ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"],
+    ["upHff", "upHffOut"], ["steppeHff", "steppeHffOut"], ["amStrength", "amStrengthOut"]];
   for (const [i, o] of outs) F(i).addEventListener("input", () => (F(o).textContent = F(i).value));
 
   // 擴圖：四邊像素、快捷比例、示意圖；生圖玩法的按鈕（play.js）
@@ -320,7 +321,15 @@ export function init() {
   F("mossEdit").onchange = (e) => setMossEdit(e.target.checked);
   F("ipMethod").onchange = () => { F("denoise").value = F("ipMethod").value === "lllite" ? 1 : 0.75; F("denoiseOut").textContent = F("denoise").value; save(); };
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
+  F("upModel").onchange = () => { syncUpscaleUi(); save(); };
   F("upRefine").onchange = () => { F("upRefineRow").hidden = !F("upRefine").checked; save(); };
+  F("hiresOn").addEventListener("change", () => { if (F("hiresOn").checked && F("steppeOn")) { F("steppeOn").checked = false; save(); } });
+  F("steppeOn")?.addEventListener("change", () => { if (F("steppeOn").checked) { F("hiresOn").checked = false; save(); } });
+  for (const [btnId, kind] of [["steppeInstallBtn", "steppe"], ["upSteppeInstallBtn", "steppe"], ["amInstallBtn", "artist_mixer"]]) {
+    const b = F(btnId);
+    if (b) b.onclick = () => installPlugin(kind, b);
+  }
+  refreshPlugins();
   F("stripRefine").onchange = () => { F("stripRefineRow").hidden = !F("stripRefine").checked; save(); };
   for (const id of ["stripEngine", "sheetEngine"]) {
     const sel = F(id);
@@ -584,7 +593,14 @@ function applyModels(m) {
   fillSelect(F("scheduler"), m.schedulers || ["simple"], store.get("form", {}).scheduler || "simple");
   const ts = F("turboLora");
   speedup.fillTurbo(ts, m.turbo_loras, ts.value || store.get("form", {}).turboLora || "");
-  for (const id of ["hiresUpscaler", "upModel"]) fillSelect(F(id), m.upscalers || [], store.get("form", {})[id] || "4x-AnimeSharp.safetensors");
+  fillSelect(F("hiresUpscaler"), m.upscalers || [], store.get("form", {}).hiresUpscaler || "4x-AnimeSharp.safetensors");
+  const upOpts = [
+    ["steppe:wan21", "Steppe 一步放大（Anima／Qwen・不改臉免二採）"],
+    ["steppe:flux2", "Steppe 一步放大（MOSS／FLUX.2・不改臉免二採）"],
+    ...(m.upscalers || []).map((u) => [u, u]),
+  ];
+  fillSelect(F("upModel"), upOpts, store.get("form", {}).upModel || "steppe:wan21");
+  syncUpscaleUi();
   for (const k of Object.keys(pendingSel)) delete pendingSel[k];
   library.fillPickers();
   if (!F("negative").value) F("negative").value = defaultNeg();  // 工作流：空白＝照工作流自己的負面提示詞
@@ -597,10 +613,46 @@ function applyModels(m) {
   prompttabs.refresh();
 }
 
+function syncUpscaleUi() {
+  const isSteppe = (F("upModel")?.value || "").startsWith("steppe:");
+  if (F("upHffRow")) F("upHffRow").hidden = !isSteppe;
+  if (F("upRefineWrap")) F("upRefineWrap").hidden = isSteppe;
+  if (F("upRefineRow")) F("upRefineRow").hidden = isSteppe || !F("upRefine")?.checked;
+}
+
+let pluginStatus = null;
+async function refreshPlugins() {
+  try {
+    pluginStatus = await api("/api/plugins/status");
+    const stLoaded = !pluginStatus.online || !!pluginStatus.steppe?.loaded;
+    const amLoaded = !pluginStatus.online || !!pluginStatus.artist_mixer?.loaded;
+    if (F("steppePluginBar")) F("steppePluginBar").hidden = stLoaded;
+    if (F("upSteppePluginBar")) F("upSteppePluginBar").hidden = stLoaded;
+    if (F("amPluginBar")) F("amPluginBar").hidden = amLoaded;
+  } catch {}
+}
+
+async function installPlugin(kind, btn) {
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "安裝中…";
+  try {
+    const r = await api(`/api/plugins/${kind}/install`, { json: {} });
+    toast(r.restart ? "外掛已安裝完成，請重開 ComfyUI 讓新節點生效" : "外掛已就緒", "ok");
+    await refreshPlugins();
+  } catch (e) {
+    toast("安裝外掛失敗：" + e.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
 export function onState(st) {
   // 正看著遠端節點模型清單時，主節點狀態刷新不要把遠端選單洗回本機
   if (S.remoteModels) return;
   applyModels(st.models || {});
+  refreshPlugins();
 }
 
 // 模型選單依家族分組；認不出家族的模型（例如別的架構）不列出，免得選了跑不動
@@ -892,9 +944,14 @@ function familySwitch() {
 function fillSelect(sel, items, want) {
   const cur = sel.value || want;
   sel.innerHTML = "";
-  for (const it of items) sel.append(el("option", { value: it }, it.replace(/\.safetensors$|\.pth$/, "")));
-  if (items.includes(cur)) sel.value = cur;
-  else if (items.includes(want)) sel.value = want;
+  const vals = [];
+  for (const it of items) {
+    const [v, lbl] = Array.isArray(it) ? it : [it, it.replace(/\.safetensors$|\.pth$/, "")];
+    vals.push(v);
+    sel.append(el("option", { value: v }, lbl));
+  }
+  if (vals.includes(cur)) sel.value = cur;
+  else if (vals.includes(want)) sel.value = want;
 }
 
 function isTurboModel() { return /turbo/i.test(F("model").value || ""); }
@@ -1146,6 +1203,8 @@ function familyUI() {
   for (const id of ["ctrlTypeWrap", "ctrlPreWrap", "ctrlInvertRow"]) F(id).hidden = mossCtl;
   F("ctrlMossRow").hidden = !mossCtl;
   F("hiresBox").hidden = mm || fam() === "custom" || !(S.mode === "txt2img" || (S.mode === "img2img" && !multiActive));
+  if (F("steppeBox")) F("steppeBox").hidden = !["anima", "qwen21", "krea2", "moss"].includes(fam()) || !["txt2img", "img2img", "multiref"].includes(S.mode);
+  if (F("artistMixerBox")) F("artistMixerBox").hidden = fam() !== "anima" || !["txt2img", "img2img", "inpaint", "outpaint"].includes(S.mode);
   F("ipMethodRow").hidden = noLllite;
   // 工作流組：寬高只有文生圖照生成頁；遮罩擴張／柔化、放大模型這些都在工作流裡（「工作流參數」改），生成頁這幾塊沒作用就藏起來
   const cw = fam() === "custom";
@@ -1606,7 +1665,11 @@ export function collectParams() {
     p.outpaint = { top: v.opTop, bottom: v.opBottom, left: v.opLeft, right: v.opRight, feather: num("opFeather") };
     p.inpaint = { grow: 8, blur: 16 };
   }
-  if (S.mode === "upscale") p.upscale = { upscaler: F("upModel").value, scale: +F("upScale").value, refine: F("upRefine").checked, denoise: num("upDenoise") };
+  if (S.mode === "upscale") {
+    const upm = F("upModel").value;
+    const isSteppe = upm.startsWith("steppe:");
+    p.upscale = { upscaler: upm, scale: +F("upScale").value, refine: isSteppe ? false : F("upRefine").checked, denoise: num("upDenoise"), ...(isSteppe ? { hff: num("upHff") } : {}) };
+  }
   if (S.mode === "strip") p.strip = { target: F("stripTarget").value, keep: F("stripKeep").value, refine: F("stripRefine").checked,
     refine_denoise: num("stripDenoise"), merge: F("stripMerge").checked, extra: F("stripExtra").value.trim(), tags: F("stripTags").value.trim(),
     engine: F("stripEngine")?.value || "auto" };
@@ -1625,6 +1688,9 @@ export function collectParams() {
   if (fam() === "moss" && p.pose_control && controlLora()) p.pose_control = { ...p.pose_control, adapter: controlLora().name };
   if (layOn() && !editOn()) { const boxes = lay.usable(); if (boxes.length) p.layout = boxes; }
   if (editOn()) p.moss_edit = "auto";
+  if (fam() === "anima" && F("amOn")?.checked && F("amChain")?.value.trim()) {
+    p.artist_mixer = { enabled: true, chain: F("amChain").value.trim(), strength: num("amStrength"), combine_mode: "output_avg", fusion_mode: "interpolate" };
+  }
   if (fam() === "moss" && F("mossTe").value === "4b") p.moss_te = "4b";
   if (fam() === "custom") {
     // 工作流組：「工作流參數」面板改過的值（鍵是「節點編號.欄位」，後端最後套上）
@@ -1641,10 +1707,11 @@ export function baseParams() {
     sampler: p.sampler, scheduler: p.scheduler, loras: p.loras, family: fam() };
 }
 
-const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upRefine", "upDenoise",
-  "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
+const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upHff", "upRefine", "upDenoise",
+  "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "steppeOn", "steppeScale", "steppeHff", "amOn", "amChain", "amStrength",
+  "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
-  "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise", "batchLines"];
+  "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise"];
 
 // 網頁剛打開時，模型、取樣器這些下拉選單還沒有選項（要等 onState 讀到清單）。
 // 這時套進去的值先記在這裡，存表單時照用；不然會存成空字串，重新整理後模型被換回預設、步數卻留著
@@ -1699,10 +1766,11 @@ function renderLocked() {
 function restore() {
   const d = {
     prompt: "masterpiece, best quality, safe, 1girl, solo, ", width: 1024, height: 1536, autoSize: true, denoise: 0.6,
-    ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, upScale: "2", upDenoise: 0.3,
-    hiresScale: 1.5, hiresDenoise: 0.4, ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
+    ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, upScale: "2", upHff: 0.9, upDenoise: 0.3,
+    hiresScale: 1.5, hiresDenoise: 0.4, steppeOn: false, steppeScale: "2", steppeHff: 0.9, amOn: false, amChain: "", amStrength: 1.0,
+    ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
     stripTarget: "female", stripKeep: "all", stripRefine: true, stripDenoise: 0.35, stripMerge: true, stripExtra: "", stripTags: "", sheetReq: "",
-    opTop: 0, opBottom: 0, opLeft: 0, opRight: 0, opFeather: 40, autoDetail: false, detailDenoise: 0.4, batchLines: false,
+    opTop: 0, opBottom: 0, opLeft: 0, opRight: 0, opFeather: 40, autoDetail: false, detailDenoise: 0.4,
     steps: 8, cfg: 1, count: "4", mode: "txt2img",
   };
   applyForm({ ...d, ...store.get("form", {}) });
@@ -1744,7 +1812,14 @@ export function applyParams(p, withMode = true) {
   }
   if (p.upscale && typeof p.upscale === "object") {
     set("upModel", p.upscale.upscaler); set("upScale", p.upscale.scale); set("upDenoise", p.upscale.denoise);
+    if (p.upscale.hff != null) set("upHff", p.upscale.hff);
     if (p.upscale.refine != null) F("upRefine").checked = !!p.upscale.refine;
+    syncUpscaleUi();
+  }
+  if (p.artist_mixer && typeof p.artist_mixer === "object") {
+    if (F("amOn")) F("amOn").checked = !!p.artist_mixer.enabled;
+    set("amChain", p.artist_mixer.chain);
+    if (p.artist_mixer.strength != null) set("amStrength", p.artist_mixer.strength);
   }
   if (p.ref_pixels) set("refPixels", p.ref_pixels);
   if (p.control && !Array.isArray(p.control) && p.control.enabled) {
@@ -1900,12 +1975,11 @@ async function generate() {
   if (F("genBtn").disabled) return;
   F("genBtn").disabled = true;
   let ok;
-  // 一鍵脫衣、四視圖不用提示詞框，也就不跑 AI 改寫；「每行一句」（批次）也不跑（改寫會把整框換成一段）
-  const batch = F("batchLines").checked && !F("promptBox").hidden;
+  // 一鍵脫衣、四視圖不用提示詞框，也就不跑 AI 改寫
   try {
     // 隨機頁的隨機產生器勾了「每次生成前重抽」：先抽一組套進提示詞，再照常跑 AI 改寫（只在隨機頁按生成時）
-    if (app.page === "taglib" && S.mode !== "strip" && S.mode !== "sheet" && !batch) await wardrobe.beforeGenerate();
-    ok = S.mode === "strip" || S.mode === "sheet" || batch || await pe.beforeGenerate();
+    if (app.page === "taglib" && S.mode !== "strip" && S.mode !== "sheet") await wardrobe.beforeGenerate();
+    ok = S.mode === "strip" || S.mode === "sheet" || await pe.beforeGenerate();
   } finally { F("genBtn").disabled = false; }
   if (!ok) return;
   const p = collectParams();
@@ -1953,32 +2027,23 @@ async function generate() {
     if (!wantMm && !hasQwenTurbo) return toast(modeName[S.mode] + "選了 Qwen 2.1（qwen_image_2.1_turbo_int8_convrot），模型清單裡找不到（可改選 MiniMax H3 Image）", "err");
   }
   const count = S.mode === "upscale" ? 1 : +F("count").value;
-  // 批次：每一行各送一次（AI 改寫的紀錄只對整框有意義，拿掉）
-  const lines = batch ? p.prompt.split("\n").map((s) => s.trim()).filter(Boolean) : [p.prompt];
-  if (batch && !lines.length) return toast("提示詞是空的", "err");
-  if (lines.length > 50) return toast(`一次最多 50 行（現在 ${lines.length} 行）`, "err");
   const btn = F("genBtn");
   btn.disabled = true;
-  let sent = 0;
   try {
-    for (const line of lines) {
-      const q = batch ? { ...p, prompt: full(line), idea: undefined, pe_prompt: undefined } : { ...p, prompt: full(p.prompt) };
-      // 「送到」下拉在看的節點（顯示中才有值）：沒給＝後端自動分配
-      const nodeWrap = F("genNodeWrap");
-      if (nodeWrap && !nodeWrap.hidden && F("genNode").value) q.node = F("genNode").value;
-      const r = await api("/api/generate", { json: { params: q, count } });
-      for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
-      S.lastSeed = r.jobs[0]?.seed;
-      sent++;
-      renderStrip();
-      if (r.jobs[0]?.skipped_loras?.length && sent === 1) skippedToast(r.jobs[0].skipped_loras);
-      // 開了卻不會生效的設定（後端 ignored_notes）：照樣會畫，但要講
-      if (r.jobs[0]?.notes?.length && sent === 1) toast(r.jobs[0].notes.join("\n"), "err");
-    }
+    const q = { ...p, prompt: full(p.prompt) };
+    // 「送到」下拉在看的節點（顯示中才有值）：沒給＝後端自動分配
+    const nodeWrap = F("genNodeWrap");
+    if (nodeWrap && !nodeWrap.hidden && F("genNode").value) q.node = F("genNode").value;
+    const r = await api("/api/generate", { json: { params: q, count } });
+    for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
+    S.lastSeed = r.jobs[0]?.seed;
+    renderStrip();
+    if (r.jobs[0]?.skipped_loras?.length) skippedToast(r.jobs[0].skipped_loras);
+    // 開了卻不會生效的設定（後端 ignored_notes）：照樣會畫，但要講
+    if (r.jobs[0]?.notes?.length) toast(r.jobs[0].notes.join("\n"), "err");
     promptx.remember(p.prompt, p.model);
-    if (batch) toast(`批次：${lines.length} 句 × ${count} 張，已排進佇列`, "ok");
   } catch (e) {
-    toast((sent ? `批次送到第 ${sent + 1} 句失敗（前面 ${sent} 句已排進佇列）：` : "無法開始生成：") + e.message, "err");
+    toast("無法開始生成：" + e.message, "err");
   } finally {
     btn.disabled = false;
   }

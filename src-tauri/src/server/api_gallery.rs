@@ -152,6 +152,9 @@ pub async fn gallery(
         date_from: num("from")?,
         date_to: num("to")?,
         sort: qtext(&q, "sort").unwrap_or_else(|| "new".into()),
+        album: qtext(&q, "album")
+            .map(|v| v.trim().parse().map_err(|_| bad("album 要是相簿編號")))
+            .transpose()?,
     };
     let (total, mut rows) = app.db.gallery(&g)?;
     for r in rows.iter_mut() {
@@ -389,6 +392,124 @@ fn each_ok(
         }
     }
     (n, failed, msg)
+}
+
+// ---------------------------------------------------------------- 相簿
+/// 從 JSON 取一串圖庫編號（最多 5000）
+fn ids_of(v: Option<&Value>) -> Result<Vec<i64>, super::ApiError> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(5000)
+        .map(|v| crate::py::int(v).ok_or_else(|| bad("ids 格式不對")))
+        .collect()
+}
+
+fn album_or_404(app: &super::App, id: i64) -> Result<Row, super::ApiError> {
+    app.db.album(id)?.ok_or_else(|| not_found(format!("沒有編號 {id} 的相簿")))
+}
+
+/// 生成參數的 album：名字（找不到就開新的）或編號（要存在）→ 換成編號；空的拿掉。
+/// /api/generate、/api/h3/generate 送出前呼叫，存進圖庫時 db.add_image_with_status 會照編號放進相簿
+pub(crate) fn resolve_album(app: &super::App, p: &mut serde_json::Map<String, Value>) -> Result<(), super::ApiError> {
+    let id = match p.get("album") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => match s.trim().parse::<i64>() {
+            Ok(n) if app.db.album_exists(n)? => Some(n),
+            _ => app.db.album_by_name(s, true)?,
+        },
+        Some(v) => {
+            let n = crate::py::int(v).ok_or_else(|| bad("album 要是相簿名稱或編號"))?;
+            if !app.db.album_exists(n)? {
+                return Err(bad(format!("沒有編號 {n} 的相簿（要開新的就直接給名字）")));
+            }
+            Some(n)
+        }
+    };
+    match id {
+        Some(n) => p.insert("album".into(), json!(n)),
+        None => p.remove("album"),
+    };
+    Ok(())
+}
+
+/// GET /api/albums：全部相簿（張數只算不在回收區的；cover＝封面圖編號，用 /thumb/{cover}）
+pub async fn albums(State(app): State<Shared>) -> ApiResult {
+    ok(json!({"albums": app.db.albums()?}))
+}
+
+/// POST /api/albums {name, note?, ids?}：開新相簿（同名已有就沿用那本，existed:true），ids 一起放進去
+pub async fn album_create(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let name = b.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if name.is_empty() {
+        return Err(bad("相簿要有名字"));
+    }
+    if name.chars().count() > 80 {
+        return Err(bad("相簿名字太長（最多 80 字）"));
+    }
+    let existed = app.db.album_by_name(name, false)?;
+    let id = match existed {
+        Some(id) => id,
+        None => app.db.album_by_name(name, true)?.ok_or_else(|| internal("開相簿失敗"))?,
+    };
+    if let Some(n) = b.get("note").and_then(Value::as_str) {
+        app.db.album_update(id, None, Some(n))?;
+    }
+    let added = app.db.album_add(id, &ids_of(b.get("ids"))?)?;
+    ok(json!({"ok": true, "existed": existed.is_some(), "added": added, "album": album_or_404(&app, id)?}))
+}
+
+/// GET /api/albums/{id}：相簿資訊＋裡面（不在回收區）的圖編號
+pub async fn album_info(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
+    let a = album_or_404(&app, id)?;
+    ok(json!({"album": a, "ids": app.db.album_image_ids(id)?}))
+}
+
+/// POST /api/albums/{id} {name?, note?, add?:[ids], remove?:[ids]}：改名、改備註、放進／拿出（圖本身不動）
+pub async fn album_update(State(app): State<Shared>, UrlPath(id): UrlPath<i64>, Body(b): Body) -> ApiResult {
+    let name = b.get("name").and_then(Value::as_str);
+    if name.is_some_and(|n| n.trim().chars().count() > 80) {
+        return Err(bad("相簿名字太長（最多 80 字）"));
+    }
+    if !app.db.album_update(id, name, b.get("note").and_then(Value::as_str))? {
+        return Err(not_found(format!("沒有編號 {id} 的相簿")));
+    }
+    let added = app.db.album_add(id, &ids_of(b.get("add"))?)?;
+    let removed = app.db.album_remove(id, &ids_of(b.get("remove"))?)?;
+    ok(json!({"ok": true, "added": added, "removed": removed, "album": album_or_404(&app, id)?}))
+}
+
+/// DELETE /api/albums/{id}?images=keep|trash：刪相簿。images=trash＝一鍵刪除：裡面的圖一起移到回收區
+/// （還能從回收區還原；也在別本相簿的圖一樣會進回收區）。預設 keep＝只拆相簿、圖留在圖庫
+pub async fn album_delete(
+    State(app): State<Shared>,
+    UrlPath(id): UrlPath<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    album_or_404(&app, id)?;
+    let trash = match q.get("images").map(String::as_str).unwrap_or("keep") {
+        "keep" => false,
+        "trash" => true,
+        o => return Err(bad(format!("images 要是 keep 或 trash（送來的是 {o}）"))),
+    };
+    let (mut trashed, mut failed, mut msg) = (0, vec![], None);
+    if trash {
+        let recs: Vec<Row> = app
+            .db
+            .images_by_ids(&app.db.album_image_ids(id)?)?
+            .into_iter()
+            .filter(|r| r.get("deleted").and_then(Value::as_i64) == Some(0))
+            .collect();
+        let a = app.clone();
+        (trashed, failed, msg) = blocking(move || each_ok(recs, |r| trash_one(&a, &r))).await;
+        if !failed.is_empty() {
+            // 有圖丟不進回收區：相簿先留著（剩下那幾張還找得到），讓使用者看錯誤再處理
+            return ok(json!({"ok": false, "trashed": trashed, "failed": failed, "error": msg, "album_deleted": false}));
+        }
+    }
+    app.db.album_delete(id)?;
+    ok(json!({"ok": true, "trashed": trashed, "failed": failed, "error": msg, "album_deleted": true}))
 }
 
 pub async fn trash_empty(State(app): State<Shared>) -> ApiResult {

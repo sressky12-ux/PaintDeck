@@ -79,6 +79,7 @@ fn gallery_query(g: &Value) -> GalleryQuery {
         date_from: g["date_from"].as_f64(),
         date_to: g["date_to"].as_f64(),
         sort: text("sort").unwrap(),
+        album: None,
     }
 }
 

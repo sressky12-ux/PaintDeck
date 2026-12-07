@@ -492,6 +492,7 @@ pub async fn generate(State(app): State<Shared>, Body(body): Body) -> ApiResult 
     }
     validate_generation(&app, &mut p)?;
     resolve_seed(&mut p)?;
+    super::api_gallery::resolve_album(&app, &mut p)?;
     submit(&app, p, count).await
 }
 
@@ -560,6 +561,25 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
     }
     if p.get("layout").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) && !(fam == families::MOSS && sampled) {
         out.push(format!("版面框只在 MOSS 的文生圖、圖生圖有作用：這次（{name}・{mode}）沒有套用"));
+    }
+    if p.get("artist_mixer").is_some_and(|am| {
+        truthy(Some(am))
+            && truthy(am.get("enabled"))
+            && am.get("chain").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+    }) && fam != families::ANIMA
+    {
+        out.push(format!("畫師混合器（Anima-Artist-Mixer）只在 Anima 家族有作用：這次（{name}）沒有套用"));
+    }
+    if mode == "upscale" {
+        if let Some(up) = p.get("upscale") {
+            let is_steppe = up
+                .get("upscaler")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.starts_with("steppe:"));
+            if is_steppe && truthy(up.get("refine")) {
+                out.push("Steppe 一步潛空間放大本身免二採：AI 精修細節已自動略過".into());
+            }
+        }
     }
     // 跟 graphs::sample 同一個條件：Qwen 2.1 的 Turbo 走固定的 ManualSigmas
     let model = p.get("model").and_then(Value::as_str).unwrap_or("").to_lowercase();
@@ -1314,5 +1334,11 @@ mod missing_tests {
         assert!(notes(turbo(20), "qwen21", "txt2img")[0].contains("步數 20"));
         assert!(notes(json!({"model": "qwen_image_2.1_int8.safetensors", "steps": 25}), "qwen21", "txt2img").is_empty());
         assert!(notes(json!({"model": "anima-turbo-v1.1.safetensors", "steps": 12}), "anima", "txt2img").is_empty());
+        let am = json!({"artist_mixer": {"enabled": true, "chain": "@wlop::0.7"}});
+        assert!(notes(am.clone(), "anima", "txt2img").is_empty());
+        assert!(notes(am, "moss", "txt2img")[0].contains("畫師混合器"));
+        assert!(notes(json!({"artist_mixer": {"enabled": false, "chain": "@wlop::0.7"}}), "moss", "txt2img").is_empty());
+        assert!(notes(json!({"upscale": {"upscaler": "steppe:wan21", "refine": true}}), "anima", "upscale")[0].contains("Steppe"));
+        assert!(notes(json!({"upscale": {"upscaler": "steppe:flux2", "refine": false}}), "moss", "upscale").is_empty());
     }
 }

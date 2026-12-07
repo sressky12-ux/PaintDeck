@@ -417,8 +417,87 @@ fn pin_frame(t: f64, length: i64) -> R<i64> {
     Ok(idx)
 }
 
-/// 組好的節點圖（nodes, info），跟 graphs::build 一樣。p 的欄位見 design\H3影片台_實作計畫.md Task 1；素材板見 design\H3素材板_設計.md
-pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Value>, Value)> {
+/// 兩段式切開編碼／生片模式（本機 32GB 記憶體避免 15GB 文字編碼器與 14GB 主模型同時駐留）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitMode {
+    Auto,
+    On,
+    Off,
+}
+
+/// 兩段式切開的輸出：第一段純編碼存成條件檔、第二段讀條件檔並取樣解碼（全程不載入 CLIPLoader）
+pub struct SplitBuild {
+    pub encode_nodes: Map<String, Value>,
+    pub sample_nodes: Map<String, Value>,
+    pub info: Value,
+    pub cond_output_name: String,
+    pub cond_emb_name: String,
+}
+
+pub fn split_mode(p: &Value) -> SplitMode {
+    match p.get("split_encode") {
+        None | Some(Value::Null) => SplitMode::Auto,
+        Some(Value::Bool(true)) => SplitMode::On,
+        Some(Value::Bool(false)) => SplitMode::Off,
+        Some(Value::String(v)) => match v.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => SplitMode::Auto,
+            "on" | "true" | "1" => SplitMode::On,
+            "off" | "false" | "0" => SplitMode::Off,
+            _ => SplitMode::Auto,
+        },
+        _ => SplitMode::Auto,
+    }
+}
+
+fn split_block_reason_plan(pl: &Plan, has_add_ref_latents: bool) -> Option<String> {
+    if !pl.refs.videos.is_empty() || !pl.refs.audios.is_empty() {
+        return Some("含參考影片或參考聲音時暫不支援兩段式切開".into());
+    }
+    if pl.uses_refs && pl.refs.images.len() > 8 {
+        return Some("超過 8 張參考圖暫不支援兩段式切開（AnimaH3AddRefLatents 上限 8 張）".into());
+    }
+    if pl.uses_refs && !pl.refs.images.is_empty() && !has_add_ref_latents {
+        return Some("本機缺少 AnimaH3AddRefLatents 節點，多圖參考暫不能兩段式切開".into());
+    }
+    None
+}
+
+/// 檢查參數是否支援兩段式切開（回 Ok(None)＝支援；Ok(Some(原因))＝不支援）
+pub fn split_block_reason(p: &Value, has_add_ref_latents: bool) -> R<Option<String>> {
+    let mode = match s(p, "h3_mode") {
+        "" => "t2v",
+        m => m,
+    };
+    if !MODES.contains(&mode) {
+        return err(format!("沒有這個玩法：{mode}"));
+    }
+    let length = frames(num(p, "seconds").unwrap_or(5.0));
+    let pl = if mode == "board" { board_plan(p)? } else { legacy_plan(p, mode, length)? };
+    Ok(split_block_reason_plan(&pl, has_add_ref_latents))
+}
+
+struct Prepared {
+    mode: String,
+    prompt: String,
+    length: i64,
+    pl: Plan,
+    two_pass: bool,
+    selflift: bool,
+    seed: i64,
+    refmods: Vec<String>,
+    pin_idx: Vec<(String, i64)>,
+    audio_idx: Vec<(String, i64)>,
+    w: i64,
+    h: i64,
+    final_wh: (i64, i64),
+    model_name: String,
+    loras: Vec<(String, f64)>,
+    steps: i64,
+    chunks: Option<i64>,
+    te: String,
+}
+
+fn prepare(p: &Value, input_dir: &Path, seed_offset: i64) -> R<Prepared> {
     let mode = match s(p, "h3_mode") {
         "" => "t2v",
         m => m,
@@ -452,10 +531,9 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
     let seed = num(p, "seed").map(|x| x as i64).unwrap_or(0) + seed_offset;
     let quality = s(p, "quality");
     let refmods = crate::refmod::names_of(p).or_else(err)?;
-    let refs = &pl.refs;
     if pl.uses_refs {
-        refs.check()?;
-        let miss = missing_refs(&prompt, refs.images.len(), refs.videos.len(), refs.audio_count());
+        pl.refs.check()?;
+        let miss = missing_refs(&prompt, pl.refs.images.len(), pl.refs.videos.len(), pl.refs.audio_count());
         if !miss.is_empty() {
             return err(format!("提示詞提到 {}，素材格子裡卻沒有：補上素材或改提示詞", miss.join("、")));
         }
@@ -485,16 +563,9 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         (w, h, (w, h))
     };
 
-    let mut g = G { nodes: Map::new(), n: 0 };
     let model_name = match s(p, "model") {
-        "" => MODEL,
-        m => m,
-    };
-    // GGUF 量化版（顯存小的卡）走 ComfyUI-GGUF 的載入節點
-    let mut model = if model_name.to_lowercase().ends_with(".gguf") {
-        g.add("UnetLoaderGGUF", json!({"unet_name": model_name}))
-    } else {
-        g.add("UNETLoader", json!({"unet_name": model_name, "weight_dtype": "default"}))
+        "" => MODEL.to_string(),
+        m => m.to_string(),
     };
     let mut loras: Vec<(String, f64)> = p["loras"]
         .as_array()
@@ -511,15 +582,46 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             loras.insert(0, (file.to_string(), 1.0));
         }
     }
-    // 官方 ref2va 沒有 Turbo：8 步以內自動補 DMD Turbo LoRA（10Eros 已經烤進去，不用）
     let steps = num(p, "steps").map(|x| x as i64).filter(|x| (1..=100).contains(x)).unwrap_or(8);
     if selflift && steps < 4 {
         return err("SelfLift 兩段取樣至少要 4 步（前一半低解析度、後一半原解析度）");
     }
-    if official_ref2va(model_name) && steps <= 10 && !truthy(p.get("no_turbo")) && !has(&loras, TURBO_REF2VA) {
+    if official_ref2va(&model_name) && steps <= 10 && !truthy(p.get("no_turbo")) && !has(&loras, TURBO_REF2VA) {
         loras.insert(0, (TURBO_REF2VA.to_string(), 1.0));
     }
-    for (name, st) in &loras {
+    let chunks = num(p, "ff_chunks").map(|x| x as i64).or(low_vram_model(&model_name).then_some(8));
+    let te = te_name(&p["te"]).map_err(GraphError)?.unwrap_or(TE).to_string();
+
+    Ok(Prepared {
+        mode: mode.to_string(),
+        prompt,
+        length,
+        pl,
+        two_pass,
+        selflift,
+        seed,
+        refmods,
+        pin_idx,
+        audio_idx,
+        w,
+        h,
+        final_wh,
+        model_name,
+        loras,
+        steps,
+        chunks,
+        te,
+    })
+}
+
+fn add_model_chain(g: &mut G, p: &Value, prep: &Prepared) -> Value {
+    // GGUF 量化版（顯存小的卡）走 ComfyUI-GGUF 的載入節點
+    let mut model = if prep.model_name.to_lowercase().ends_with(".gguf") {
+        g.add("UnetLoaderGGUF", json!({"unet_name": prep.model_name}))
+    } else {
+        g.add("UNETLoader", json!({"unet_name": prep.model_name, "weight_dtype": "default"}))
+    };
+    for (name, st) in &prep.loras {
         model = g.add("LoraLoaderModelOnly", json!({"model": model, "lora_name": name, "strength_model": st}));
     }
     // 加速（照 YZ金鱼工作流的順序）：INT8 注意力＋稀疏注意力（sol-attn），都是 ComfyUI 內建節點；
@@ -538,21 +640,20 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
     }
     // 顯存小的卡：feedforward 切塊算，峰值顯存變低、結果一樣（MiniMaxChunkFeedForward，節點在 ComfyUI-KJNodes，不是內建）。
     // GGUF、w4a8 本來就是給小顯存用的：沒指定就切 8（3070 8GB 實測過）；ff_chunks 1＝不切
-    let chunks = num(p, "ff_chunks").map(|x| x as i64).or(low_vram_model(model_name).then_some(8));
-    if let Some(c) = chunks.filter(|c| (2..=64).contains(c)) {
+    if let Some(c) = prep.chunks.filter(|c| (2..=64).contains(c)) {
         model = g.add("MiniMaxChunkFeedForward", json!({"model": model, "chunks": c, "seq_threshold": 4096}));
     }
-    let clip = g.add("CLIPLoader", json!({"clip_name": te_name(&p["te"]).map_err(GraphError)?.unwrap_or(TE), "type": "minimax", "device": "default"}));
-    let vae = g.add("VAELoader", json!({"vae_name": VAE}));
-    let avae = g.add("VAELoader", json!({"vae_name": AVAE}));
+    model
+}
 
-    if !pl.control.is_empty() {
+fn add_control(g: &mut G, p: &Value, prep: &Prepared, mut model: Value, vae: &Value) -> Value {
+    if !prep.pl.control.is_empty() {
         let patch = g.add("ModelPatchLoader", json!({"name": CONTROL_PATCH}));
-        let src = g.add("LoadVideo", json!({"file": pl.control}));
+        let src = g.add("LoadVideo", json!({"file": prep.pl.control}));
         let comp = g.add("GetVideoComponents", json!({"video": src}));
         // 截到要做的長度：前處理（SDPose）不用白跑整段
-        let cut = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": 0, "length": length}));
-        let ctl = control_video(&mut g, s(p, "control_type"), cut);
+        let cut = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": 0, "length": prep.length}));
+        let ctl = control_video(g, s(p, "control_type"), cut);
         let strength = num(p, "control_strength").unwrap_or(1.0);
         model = g.add(
             "MiniMaxH3FunControlNetApply",
@@ -563,9 +664,9 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         if !second.is_empty() {
             let src = g.add("LoadVideo", json!({"file": second}));
             let comp = g.add("GetVideoComponents", json!({"video": src}));
-            let cut = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": 0, "length": length}));
+            let cut = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": 0, "length": prep.length}));
             let kind = match s(p, "control2_type") { "" => "none", k => k };
-            let ctl = control_video(&mut g, kind, cut);
+            let ctl = control_video(g, kind, cut);
             let strength = num(p, "control2_strength").unwrap_or(0.7);
             model = g.add(
                 "MiniMaxH3FunControlNetApply",
@@ -573,41 +674,20 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             );
         }
     }
+    model
+}
 
-    // 條件＋空白潛空間
-    let (mut positive, latent) = if pl.uses_refs {
-        let size = if pl.max_size { "max" } else { "match" };
-        let mut inputs = json!({"clip": clip, "vae": vae, "audio_vae": avae, "prompt": prompt, "width": w, "height": h, "length": length, "ref_image_size": size});
-        for (i, img) in refs.images.iter().enumerate() {
-            let li = g.add("LoadImage", json!({"image": img}));
-            inputs[format!("ref_images.ref_image_{i}")] = li;
-        }
-        for (i, v) in refs.videos.iter().enumerate() {
-            let lv = g.add("LoadVideo", json!({"file": v}));
-            let comp = g.add("GetVideoComponents", json!({"video": lv}));
-            inputs[format!("ref_videos.ref_video_{i}")] = G::out(&comp, 0);
-            if refs.video_audio[i] {
-                inputs[format!("ref_video_audios.ref_video_audio_{i}")] = G::out(&comp, 1);
-            }
-        }
-        for (i, a) in refs.audios.iter().enumerate() {
-            let la = g.add("LoadAudio", json!({"audio": a}));
-            inputs[format!("ref_audios.ref_audio_{i}")] = la;
-        }
-        let c = g.add("MiniMaxH3ReferenceToVideo", inputs);
-        (G::out(&c, 0), G::out(&c, 1))
-    } else {
-        let mut inputs = json!({"clip": clip, "vae": vae, "prompt": prompt, "width": w, "height": h, "length": length});
-        if !pl.first.is_empty() {
-            inputs["first_frame"] = g.add("LoadImage", json!({"image": pl.first}));
-        }
-        if !pl.last.is_empty() {
-            inputs["last_frame"] = g.add("LoadImage", json!({"image": pl.last}));
-        }
-        let c = g.add("MiniMaxH3ImageToVideo", inputs);
-        (G::out(&c, 0), G::out(&c, 1))
-    };
+struct TailInputs {
+    model: Value,
+    vae: Value,
+    avae: Value,
+    positive: Value,
+    latent: Value,
+    split_encode: bool,
+}
 
+fn finish_graph(g: &mut G, p: &Value, prep: &Prepared, tail: TailInputs) -> Value {
+    let TailInputs { model, vae, avae, mut positive, latent, split_encode } = tail;
     // AddGuide：釘住的圖、聲音、接續、原影片
     let guide = |g: &mut G, positive: Value, image: Option<Value>, audio: Option<Value>, idx: i64| {
         let mut inputs = json!({"positive": positive, "latent": latent, "vae": vae, "audio_vae": avae, "frame_idx": idx});
@@ -619,35 +699,35 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         }
         g.add("MiniMaxH3AddGuide", inputs)
     };
-    for (img, idx) in &pin_idx {
+    for (img, idx) in &prep.pin_idx {
         let li = g.add("LoadImage", json!({"image": img}));
-        positive = guide(&mut g, positive, Some(li), None, *idx);
+        positive = guide(g, positive, Some(li), None, *idx);
     }
-    for (a, idx) in &audio_idx {
+    for (a, idx) in &prep.audio_idx {
         let la = g.add("LoadAudio", json!({"audio": a}));
-        positive = guide(&mut g, positive, None, Some(la), *idx);
+        positive = guide(g, positive, None, Some(la), *idx);
     }
-    if !pl.prev.is_empty() {
-        let lv = g.add("LoadVideo", json!({"file": pl.prev}));
+    if !prep.pl.prev.is_empty() {
+        let lv = g.add("LoadVideo", json!({"file": prep.pl.prev}));
         let comp = g.add("GetVideoComponents", json!({"video": lv}));
         let tail = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": -CONTINUE_FRAMES, "length": CONTINUE_FRAMES}));
         // 聲音只取上一段最後 CONTINUE_FRAMES 格那一截，對齊 tail；整條貼上去會從 0 秒重播上一段（連念錯的台詞一起傳下去）
         let secs = CONTINUE_FRAMES as f64 / FPS as f64;
-        let audio = pl.continue_audio.then(|| g.add("TrimAudioDuration", json!({"audio": G::out(&comp, 1), "start_index": -secs, "duration": secs})));
-        positive = guide(&mut g, positive, Some(tail), audio, 0);
+        let audio = prep.pl.continue_audio.then(|| g.add("TrimAudioDuration", json!({"audio": G::out(&comp, 1), "start_index": -secs, "duration": secs})));
+        positive = guide(g, positive, Some(tail), audio, 0);
     }
-    if !pl.source.is_empty() {
-        let lv = g.add("LoadVideo", json!({"file": pl.source}));
+    if !prep.pl.source.is_empty() {
+        let lv = g.add("LoadVideo", json!({"file": prep.pl.source}));
         let comp = g.add("GetVideoComponents", json!({"video": lv}));
         // 原影片當引導：先截到要做的格數（AddGuide 的引導比影片長會直接報錯）；聲音保留原片的（聲音 AddGuide 自己會截）
-        let cut = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": 0, "length": length}));
-        let audio = pl.keep_audio.then(|| G::out(&comp, 1));
-        positive = guide(&mut g, positive, Some(cut), audio, 0);
+        let cut = g.add("ImageFromBatch", json!({"image": G::out(&comp, 0), "batch_index": 0, "length": prep.length}));
+        let audio = prep.pl.keep_audio.then(|| G::out(&comp, 1));
+        positive = guide(g, positive, Some(cut), audio, 0);
     }
 
     // SelfLift 只接受 Euler
     let sampler = match s(p, "sampler") {
-        _ if selflift => "euler",
+        _ if prep.selflift => "euler",
         "" => "res_multistep",
         x => x,
     };
@@ -656,17 +736,17 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         x => x,
     };
     // RefMod（角色卡正面特寫做的，refmod.rs）：接在所有 AddGuide 之後、guider 之前，一般取樣、二采、SelfLift 都吃同一份條件
-    if !refmods.is_empty() {
-        let mods = g.add("MiniMaxH3RefModsLoader", crate::refmod::loader_inputs(&refmods));
+    if !prep.refmods.is_empty() {
+        let mods = g.add("MiniMaxH3RefModsLoader", crate::refmod::loader_inputs(&prep.refmods));
         positive = G::out(&g.add("MiniMaxH3RefModApply", crate::refmod::apply_inputs(positive, G::out(&mods, 0))), 0);
     }
-    let noise = g.add("RandomNoise", json!({"noise_seed": seed}));
+    let noise = g.add("RandomNoise", json!({"noise_seed": prep.seed}));
     let guider = g.add("BasicGuider", json!({"model": model, "conditioning": positive}));
     let ks = g.add("KSamplerSelect", json!({"sampler_name": sampler}));
-    let total = if two_pass { steps + REFINE_STEPS } else { steps };
+    let total = if prep.two_pass { prep.steps + REFINE_STEPS } else { prep.steps };
     let sched = g.add("BasicScheduler", json!({"model": model, "scheduler": scheduler, "steps": total, "denoise": 1.0}));
-    let samples = if two_pass {
-        let split = g.add("SplitSigmas", json!({"sigmas": sched, "step": steps}));
+    let samples = if prep.two_pass {
+        let split = g.add("SplitSigmas", json!({"sigmas": sched, "step": prep.steps}));
         let a = g.add("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": ks, "sigmas": G::out(&split, 0), "latent_image": latent}));
         let sep = g.add("LTXVSeparateAVLatent", json!({"av_latent": a}));
         let up = g.add(
@@ -678,13 +758,13 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         );
         let cat = g.add("LTXVConcatAVLatent", json!({"video_latent": up, "audio_latent": G::out(&sep, 1)}));
         g.add("SamplerCustomAdvanced", json!({"noise": noise, "guider": guider, "sampler": ks, "sigmas": G::out(&split, 1), "latent_image": cat}))
-    } else if selflift {
+    } else if prep.selflift {
         // SelfLiftH3Sampler（rogen84）：前半步數在 0.6 倍解析度算，放大後後半步數在原解析度收尾；值照 YZ金鱼工作流
         let neg = g.add("ConditioningZeroOut", json!({"conditioning": positive}));
         let sl = g.add(
             "SelfLiftH3Sampler",
             json!({"model": model, "positive": positive, "negative": neg, "vae": vae, "latent_image": latent, "sampler": ks, "sigmas": sched,
-                   "seed": seed, "cfg": 1.0, "transition_step": (steps / 2).max(1), "lowres_scale": 0.6, "rho": 0.0, "w_min": 0.5, "w_max": 1.0,
+                   "seed": prep.seed, "cfg": 1.0, "transition_step": (prep.steps / 2).max(1), "lowres_scale": 0.6, "rho": 0.0, "w_min": 0.5, "w_max": 1.0,
                    "upscaler_model": UPSCALER, "highres_tiling": false}),
         );
         G::out(&sl, 0)
@@ -703,10 +783,132 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             g.add("SaveImage", json!({"images": last, "filename_prefix": format!("AnimaWeb/_poster/{poster}-last")}));
         }
     }
-        let (fw, fh) = final_wh;
-    let info = json!({"prompt": prompt, "negative": "", "seed": seed, "width": fw, "height": fh, "mode": "video", "family": "h3",
-                      "h3_mode": mode, "frames": length, "fps": FPS, "preview": false, "two_pass": two_pass, "selflift": selflift, "model": model_name});
+    let (fw, fh) = prep.final_wh;
+    json!({"prompt": prep.prompt, "negative": "", "seed": prep.seed, "width": fw, "height": fh, "mode": "video", "family": "h3",
+           "h3_mode": prep.mode, "frames": prep.length, "fps": FPS, "preview": false, "two_pass": prep.two_pass, "selflift": prep.selflift,
+           "split_encode": split_encode, "model": prep.model_name})
+}
+
+/// 組好的節點圖（nodes, info），跟 graphs::build 一樣。p 的欄位見 design\H3影片台_實作計畫.md Task 1；素材板見 design\H3素材板_設計.md
+pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Value>, Value)> {
+    let prep = prepare(p, input_dir, seed_offset)?;
+    let mut g = G { nodes: Map::new(), n: 0 };
+    let model = add_model_chain(&mut g, p, &prep);
+    let clip = g.add("CLIPLoader", json!({"clip_name": prep.te, "type": "minimax", "device": "default"}));
+    let vae = g.add("VAELoader", json!({"vae_name": VAE}));
+    let avae = g.add("VAELoader", json!({"vae_name": AVAE}));
+    let model = add_control(&mut g, p, &prep, model, &vae);
+
+    // 條件＋空白潛空間
+    let (positive, latent) = if prep.pl.uses_refs {
+        let size = if prep.pl.max_size { "max" } else { "match" };
+        let mut inputs = json!({"clip": clip, "vae": vae, "audio_vae": avae, "prompt": prep.prompt, "width": prep.w, "height": prep.h, "length": prep.length, "ref_image_size": size});
+        for (i, img) in prep.pl.refs.images.iter().enumerate() {
+            let li = g.add("LoadImage", json!({"image": img}));
+            inputs[format!("ref_images.ref_image_{i}")] = li;
+        }
+        for (i, v) in prep.pl.refs.videos.iter().enumerate() {
+            let lv = g.add("LoadVideo", json!({"file": v}));
+            let comp = g.add("GetVideoComponents", json!({"video": lv}));
+            inputs[format!("ref_videos.ref_video_{i}")] = G::out(&comp, 0);
+            if prep.pl.refs.video_audio[i] {
+                inputs[format!("ref_video_audios.ref_video_audio_{i}")] = G::out(&comp, 1);
+            }
+        }
+        for (i, a) in prep.pl.refs.audios.iter().enumerate() {
+            let la = g.add("LoadAudio", json!({"audio": a}));
+            inputs[format!("ref_audios.ref_audio_{i}")] = la;
+        }
+        let c = g.add("MiniMaxH3ReferenceToVideo", inputs);
+        (G::out(&c, 0), G::out(&c, 1))
+    } else {
+        let mut inputs = json!({"clip": clip, "vae": vae, "prompt": prep.prompt, "width": prep.w, "height": prep.h, "length": prep.length});
+        if !prep.pl.first.is_empty() {
+            inputs["first_frame"] = g.add("LoadImage", json!({"image": prep.pl.first}));
+        }
+        if !prep.pl.last.is_empty() {
+            inputs["last_frame"] = g.add("LoadImage", json!({"image": prep.pl.last}));
+        }
+        let c = g.add("MiniMaxH3ImageToVideo", inputs);
+        (G::out(&c, 0), G::out(&c, 1))
+    };
+
+    let info = finish_graph(&mut g, p, &prep, TailInputs { model, vae, avae, positive, latent, split_encode: false });
     Ok((g.nodes, info))
+}
+
+/// 兩段式切開編碼／生片（本機 32GB RAM 救星）：
+/// 第一段只載 CLIPLoader（15GB）編碼後 SaveConditioning，跑完由呼叫端 /free 清空記憶體；
+/// 第二段不載 CLIPLoader，用 ConditioningLoader 讀回條件再載主模型取樣與解碼。
+pub fn build_split(p: &Value, input_dir: &Path, seed_offset: i64, cond_tag: &str, has_add_ref_latents: bool) -> R<SplitBuild> {
+    let prep = prepare(p, input_dir, seed_offset)?;
+    if let Some(reason) = split_block_reason_plan(&prep.pl, has_add_ref_latents) {
+        return err(reason);
+    }
+    let size = if prep.pl.max_size { "max" } else { "match" };
+
+    // 第一段：純文字＋視覺編碼（不載入 UNET／VAE）
+    let mut g1 = G { nodes: Map::new(), n: 0 };
+    let clip = g1.add("CLIPLoader", json!({"clip_name": prep.te, "type": "minimax", "device": "default"}));
+    let mut enc_inputs = json!({"clip": clip, "prompt": prep.prompt, "width": prep.w, "height": prep.h, "length": prep.length, "ref_image_size": size});
+    if prep.pl.uses_refs {
+        for (i, img) in prep.pl.refs.images.iter().enumerate() {
+            let li = g1.add("LoadImage", json!({"image": img}));
+            enc_inputs[format!("ref_images.ref_image_{i}")] = li;
+        }
+    } else {
+        let mut idx = 0usize;
+        if !prep.pl.first.is_empty() {
+            let li = g1.add("LoadImage", json!({"image": prep.pl.first}));
+            enc_inputs[format!("ref_images.ref_image_{idx}")] = li;
+            idx += 1;
+        }
+        if !prep.pl.last.is_empty() {
+            let li = g1.add("LoadImage", json!({"image": prep.pl.last}));
+            enc_inputs[format!("ref_images.ref_image_{idx}")] = li;
+        }
+    }
+    let encoded = g1.add("MiniMaxH3ReferenceToVideo", enc_inputs);
+    g1.add("SaveConditioning", json!({"conditioning": G::out(&encoded, 0), "filename_prefix": format!("conditioning/{cond_tag}")}));
+
+    // 第二段：載回條件＋主模型取樣＋解碼（完全不載入 CLIPLoader）
+    let cond_emb_name = format!("{cond_tag}.safetensors");
+    let cond_output_name = format!("{cond_tag}_00001_.safetensors");
+    let mut g2 = G { nodes: Map::new(), n: 0 };
+    let mut positive = g2.add("ConditioningLoader", json!({"conditioning_name": cond_emb_name}));
+    let vae = g2.add("VAELoader", json!({"vae_name": VAE}));
+    let avae = g2.add("VAELoader", json!({"vae_name": AVAE}));
+    let latent = g2.add("EmptyMiniMaxH3LatentAV", json!({"width": prep.w, "height": prep.h, "length": prep.length}));
+    if prep.pl.uses_refs {
+        if !prep.pl.refs.images.is_empty() {
+            let mut ref_in = json!({"positive": positive, "vae": vae, "latent": latent, "ref_image_size": size});
+            for (i, img) in prep.pl.refs.images.iter().enumerate() {
+                let li = g2.add("LoadImage", json!({"image": img}));
+                ref_in[format!("image_{}", i + 1)] = li;
+            }
+            positive = g2.add("AnimaH3AddRefLatents", ref_in);
+        }
+    } else {
+        if !prep.pl.first.is_empty() {
+            let li = g2.add("LoadImage", json!({"image": prep.pl.first}));
+            positive = g2.add("MiniMaxH3AddGuide", json!({"positive": positive, "latent": latent, "vae": vae, "audio_vae": avae, "image": li, "frame_idx": 0}));
+        }
+        if !prep.pl.last.is_empty() {
+            let li = g2.add("LoadImage", json!({"image": prep.pl.last}));
+            positive = g2.add("MiniMaxH3AddGuide", json!({"positive": positive, "latent": latent, "vae": vae, "audio_vae": avae, "image": li, "frame_idx": -1}));
+        }
+    }
+    let model = add_model_chain(&mut g2, p, &prep);
+    let model = add_control(&mut g2, p, &prep, model, &vae);
+    let info = finish_graph(&mut g2, p, &prep, TailInputs { model, vae, avae, positive, latent, split_encode: true });
+
+    Ok(SplitBuild {
+        encode_nodes: g1.nodes,
+        sample_nodes: g2.nodes,
+        info,
+        cond_output_name,
+        cond_emb_name,
+    })
 }
 
 /// 動作控制的前處理：pose（SDPose＋RT-DETR，照官方 video_minimax_h3_fun_controlnet_union 範本）、canny（核心 Canny 節點）、
@@ -1206,5 +1408,64 @@ mod tests {
         assert_eq!(node(&n, &b["inputs"]["control_video"])["class_type"], "ImageFromBatch");
         let guider = by_class(&n, "BasicGuider")[0];
         assert_eq!(node(&n, &guider["inputs"]["model"]), b);
+    }
+
+    #[test]
+    fn split_mode_parses_all_variants() {
+        assert_eq!(split_mode(&json!({})), SplitMode::Auto);
+        assert_eq!(split_mode(&json!({"split_encode": ""})), SplitMode::Auto);
+        assert_eq!(split_mode(&json!({"split_encode": "auto"})), SplitMode::Auto);
+        assert_eq!(split_mode(&json!({"split_encode": true})), SplitMode::On);
+        assert_eq!(split_mode(&json!({"split_encode": "on"})), SplitMode::On);
+        assert_eq!(split_mode(&json!({"split_encode": false})), SplitMode::Off);
+        assert_eq!(split_mode(&json!({"split_encode": "off"})), SplitMode::Off);
+    }
+
+    #[test]
+    fn build_split_separates_clip_and_unet_for_i2v_and_fl2v() {
+        let p = json!({
+            "h3_mode": "fl2v",
+            "prompt": "spin",
+            "first": "a.png",
+            "last": "b.png",
+            "model": MODEL_W4A8,
+            "seconds": 5,
+            "quality": "fast"
+        });
+        let sp = build_split(&p, &dir(), 0, "anima_h3_cond_test", true).unwrap();
+        assert_eq!(sp.cond_output_name, "anima_h3_cond_test_00001_.safetensors");
+        assert_eq!(sp.cond_emb_name, "anima_h3_cond_test.safetensors");
+        assert_eq!(sp.info["split_encode"], true);
+        // 第一段：只有 CLIPLoader＋ReferenceToVideo（不帶 VAE）＋SaveConditioning，絕對不載入 UNET／VAE
+        assert_eq!(by_class(&sp.encode_nodes, "CLIPLoader").len(), 1);
+        assert!(by_class(&sp.encode_nodes, "UNETLoader").is_empty());
+        assert!(by_class(&sp.encode_nodes, "VAELoader").is_empty());
+        let enc_ref = by_class(&sp.encode_nodes, "MiniMaxH3ReferenceToVideo")[0];
+        assert!(enc_ref["inputs"].get("vae").is_none());
+        assert_eq!(node(&sp.encode_nodes, &enc_ref["inputs"]["ref_images.ref_image_0"])["inputs"]["image"], "a.png");
+        assert_eq!(node(&sp.encode_nodes, &enc_ref["inputs"]["ref_images.ref_image_1"])["inputs"]["image"], "b.png");
+        assert_eq!(by_class(&sp.encode_nodes, "SaveConditioning")[0]["inputs"]["filename_prefix"], "conditioning/anima_h3_cond_test");
+        // 第二段：沒有 CLIPLoader，有 ConditioningLoader＋EmptyMiniMaxH3LatentAV＋兩個 AddGuide(0/-1)＋UNET＋切塊
+        assert!(by_class(&sp.sample_nodes, "CLIPLoader").is_empty());
+        assert_eq!(by_class(&sp.sample_nodes, "ConditioningLoader")[0]["inputs"]["conditioning_name"], "anima_h3_cond_test.safetensors");
+        assert_eq!(by_class(&sp.sample_nodes, "EmptyMiniMaxH3LatentAV").len(), 1);
+        let guides = by_class(&sp.sample_nodes, "MiniMaxH3AddGuide");
+        assert_eq!(guides.len(), 2);
+        let mut idxs: Vec<i64> = guides.iter().map(|g| g["inputs"]["frame_idx"].as_i64().unwrap()).collect();
+        idxs.sort_unstable();
+        assert_eq!(idxs, vec![-1, 0]);
+        assert_eq!(by_class(&sp.sample_nodes, "MiniMaxChunkFeedForward")[0]["inputs"]["chunks"], 8);
+    }
+
+    #[test]
+    fn build_split_ref2v_attaches_ref_latents_and_blocks_video_refs() {
+        let p_img = json!({"h3_mode": "ref2v", "prompt": "<Picture 1> walk", "refs": {"images": ["a.png"]}});
+        let sp = build_split(&p_img, &dir(), 0, "anima_h3_cond_ref", true).unwrap();
+        assert_eq!(by_class(&sp.sample_nodes, "AnimaH3AddRefLatents").len(), 1);
+        assert!(split_block_reason(&p_img, false).unwrap().is_some());
+
+        let p_vid = json!({"h3_mode": "ref2v", "prompt": "<Video 1> walk", "refs": {"videos": ["v.mp4"]}});
+        assert!(split_block_reason(&p_vid, true).unwrap().is_some());
+        assert!(build_split(&p_vid, &dir(), 0, "anima_h3_cond_vid", true).is_err());
     }
 }

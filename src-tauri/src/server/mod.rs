@@ -29,6 +29,7 @@ mod api_play;
 mod api_refmod;
 mod api_wardrobe;
 mod api_booru;
+mod api_plugins;
 mod api_posewear;
 mod api_pwproxy;
 mod api_runninghub;
@@ -566,6 +567,13 @@ pub fn router(app: Shared) -> Router {
                 .delete(api_gallery::image_delete),
         )
         .route("/api/images/batch", post(api_gallery::images_batch))
+        .route("/api/albums", get(api_gallery::albums).post(api_gallery::album_create))
+        .route(
+            "/api/albums/{id}",
+            get(api_gallery::album_info)
+                .post(api_gallery::album_update)
+                .delete(api_gallery::album_delete),
+        )
         .route("/api/trash/empty", post(api_gallery::trash_empty))
         .route("/api/export", post(api_gallery::export_zip))
         .route("/img/{id}", get(api_gallery::img))
@@ -623,6 +631,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/booru/status", get(api_booru::status))
         .route("/api/booru/install", post(api_booru::install))
         .route("/api/booru/x/{*rest}", get(api_booru::forward).post(api_booru::forward))
+        // 選用 ComfyUI 外掛：ComfyUI-Steppe（一步潛空間放大）與 Anima-Artist-Mixer（多畫師融合）
+        .route("/api/plugins/status", get(api_plugins::status))
+        .route("/api/plugins/{kind}/install", post(api_plugins::install))
         .route("/api/runninghub", get(api_runninghub::get))
         .route("/api/runninghub/config", post(api_runninghub::config))
         .route("/api/runninghub/test", post(api_runninghub::test))

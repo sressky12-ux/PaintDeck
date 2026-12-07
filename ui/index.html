@@ -224,7 +224,6 @@
       <div class="warn-line sm" id="promptWarn" hidden></div>
 
 
-      <label class="check inline batch-row" title="提示詞框每一行當成一句提示詞，各送一次（每句畫「張數」那麼多張）；開著時不跑「生成時自動改寫」"><input type="checkbox" id="batchLines"> 批次：每行一句提示詞，各畫一組</label>
     </section>
   </div>
     <div id="genRow" class="genrow">
@@ -384,7 +383,13 @@
         <div><span class="sub">放大模型</span><select id="upModel"></select></div>
         <div><span class="sub">倍率</span><select id="upScale"><option>1.5</option><option selected>2</option><option>3</option><option>4</option></select></div>
       </div>
-      <label class="check"><input type="checkbox" id="upRefine"> 放大後用 AI 精修細節（較慢，倍率 2 以下建議）</label>
+      <div id="upHffRow" hidden>
+        <span class="fader-row"><span class="name">高頻銳利度（hff）</span><output id="upHffOut" class="vfd"></output></span>
+        <input type="range" id="upHff" min="0" max="1" step="0.05" value="0.9" aria-label="高頻銳利度">
+        <div class="muted sm">Steppe 一步潛空間放大（免二採、不改臉、4.5～6 秒出 2K～3K；倍率支援 2x 或 4x，選 1.5／3 會自動取 2x）。</div>
+        <div class="row gap wrap" id="upSteppePluginBar" hidden><span class="muted sm">本機 ComfyUI 尚未載入 ComfyUI-Steppe</span><button class="akey sm" id="upSteppeInstallBtn" type="button">一鍵安裝外掛</button></div>
+      </div>
+      <label class="check" id="upRefineWrap"><input type="checkbox" id="upRefine"> 放大後用 AI 精修細節（較慢，倍率 2 以下建議）</label>
       <div id="upRefineRow" hidden><span class="fader-row"><span class="name">精修幅度</span><output id="upDenoiseOut" class="vfd"></output></span><input type="range" id="upDenoise" min="0.1" max="0.6" step="0.05" aria-label="精修幅度"></div>
     </section>
 
@@ -437,6 +442,15 @@
           <div class="span2"><span class="sub">放大模型</span><select id="hiresUpscaler"></select></div>
         </div>
       </details>
+      <details class="fold sw" id="steppeBox">
+        <summary><label class="check inline toggle"><input type="checkbox" id="steppeOn"><span>Steppe 一步放大<small>生成後無損 2x／4x，不改臉免二採</small></span></label></summary>
+        <div class="grid2">
+          <div><span class="sub">放大倍率</span><select id="steppeScale"><option value="2" selected>2x</option><option value="4">4x</option></select></div>
+          <div><span class="fader-row"><span class="name">銳利度（hff）</span><output id="steppeHffOut" class="vfd"></output></span><input type="range" id="steppeHff" min="0" max="1" step="0.05" value="0.9" aria-label="Steppe 銳利度"></div>
+        </div>
+        <div class="muted sm">畫完自動排一張獨立 Steppe 潛空間放大（原圖也會保留），依模型家族自動選 Wan 2.1（Anima／Qwen）或 FLUX.2（MOSS），8GB 顯卡穩跑不卡死。</div>
+        <div class="row gap wrap" id="steppePluginBar" hidden><span class="muted sm">尚未載入 ComfyUI-Steppe</span><button class="akey sm" id="steppeInstallBtn" type="button">一鍵安裝外掛</button></div>
+      </details>
       <details class="fold sw" id="controlBox">
         <summary><label class="check inline toggle"><input type="checkbox" id="ctrlOn"><span>構圖控制<small>照另一張圖的線條或深度</small></span></label></summary>
         <div class="grid2">
@@ -459,6 +473,13 @@
         <summary><label class="check inline toggle"><input type="checkbox" id="autoDetail"><span>生成後自動修臉<small>找出每張臉放大重畫（SAM3）</small></span></label></summary>
         <div><span class="fader-row"><span class="name">修臉重繪幅度</span><output id="detailDenoiseOut" class="vfd"></output></span><input type="range" id="detailDenoise" min="0.2" max="0.7" step="0.05" aria-label="修臉重繪幅度"></div>
         <div class="muted sm">每張圖畫完會再排一張「修細節」：臉的部分裁下來放大到約 100 萬像素重畫、再貼回去，原圖也會留著。第一次要載入偵測模型（SAM3.1，1.7GB），多等十幾秒。只想修某一張：大圖下面「玩法… → 修臉／修手」。</div>
+      </details>
+      <details class="fold sw" id="artistMixerBox">
+        <summary><label class="check inline toggle"><input type="checkbox" id="amOn"><span>畫師混合器<small>Anima 跨注意力多畫師融合</small></span></label></summary>
+        <div><span class="sub">畫師清單（一行一位，可用 ::權重）</span><textarea id="amChain" rows="3" placeholder="@fuzichoco::0.6&#10;@ningen mame::0.7&#10;@wlop::0.6"></textarea></div>
+        <div><span class="fader-row"><span class="name">融合強度</span><output id="amStrengthOut" class="vfd"></output></span><input type="range" id="amStrength" min="0.1" max="2" step="0.05" value="1" aria-label="畫師融合強度"></div>
+        <div class="muted sm">各畫師獨立編碼再注入 Cross-Attn，避免多個 @畫師 寫在同一句互相稀釋（僅 Anima 家族生效）。</div>
+        <div class="row gap wrap" id="amPluginBar" hidden><span class="muted sm">尚未載入 Anima-Artist-Mixer</span><button class="akey sm" id="amInstallBtn" type="button">一鍵安裝外掛</button></div>
       </details>
       <div class="row gap wrap play-tools">
         <button class="akey sm" id="xyOpen" data-ic="cmp" type="button" title="一次比較兩種設定：種子、步數、CFG、取樣器、LoRA 強度、提示詞替換…，畫完拼成一張表">X/Y 對照表</button>
@@ -600,7 +621,7 @@
 <main id="page-gallery" class="page">
   <section class="panel lib screws">
   <div class="toolbar">
-    <div class="piano row" id="galFilter" role="tablist" aria-label="圖庫範圍"><button data-f="all" class="on" data-ic="slides" type="button">全部</button><button data-f="fav" data-ic="star" type="button">收藏</button><button data-f="trash" data-ic="eject" type="button">回收區<span class="cnt" id="galTrashN"></span></button></div>
+    <div class="piano row" id="galFilter" role="tablist" aria-label="圖庫範圍"><button data-f="all" class="on" data-ic="slides" type="button">全部</button><button data-f="fav" data-ic="star" type="button">收藏</button><button data-f="albums" data-ic="multi" type="button" title="把圖分組收起來（一張圖可以放好幾本）；AI 跑測試圖可以直接指定相簿">相簿</button><button data-f="trash" data-ic="eject" type="button">回收區<span class="cnt" id="galTrashN"></span></button></div>
     <div class="scr search-scr"><span data-ic="search" class="sic"></span><input type="search" id="galQ" placeholder="搜尋提示詞、想法或種子…（按 / 跳到這裡）" aria-label="搜尋圖庫"></div>
     <button class="akey sm" id="galFiltToggle" type="button" aria-expanded="false">篩選<span class="cnt" id="galFiltN"></span></button>
     <span class="grow"></span>
@@ -624,6 +645,19 @@
     <button class="akey sm" id="galRepair" type="button" title="生圖站找不到檔案的圖，直接跟 ComfyUI 要回來（要先把 ComfyUI 開著）">修復遺失的圖</button>
     <button class="akey sm" id="galPrune" type="button" title="檔案已經不在硬碟上的圖，從圖庫拿掉（不動任何檔案）">清理遺失的紀錄</button>
   </div>
+  <!-- 相簿（js/gallery.js；後端 api_gallery.rs 的 album_*，資料表 albums／album_items） -->
+  <div class="notice bar-notice album-bar" id="galAlbumsBar" hidden>
+    <span>相簿是圖庫裡的分組：多選圖片按「加入相簿」，或請 AI 生圖時指定相簿（<code>album</code>）就會自動放進去。</span>
+    <button class="akey sm go" id="albumNew" type="button">＋ 新相簿</button>
+  </div>
+  <div class="notice bar-notice album-bar" id="galAlbumBar" hidden>
+    <button class="akey sm" id="albumBack" type="button" title="回到全部相簿">‹ 全部相簿</button>
+    <b id="albumName" translate="no"></b><span class="muted sm" id="albumCount"></span>
+    <span class="grow"></span>
+    <button class="akey sm" id="albumRename" type="button">改名</button>
+    <button class="akey sm" id="albumUnlink" type="button" title="只刪掉相簿這個分組，圖都留在圖庫">刪除相簿（留圖）</button>
+    <button class="akey sm warn" id="albumNuke" type="button" title="相簿連同裡面的圖一起移到回收區（之後還能從回收區還原）">一鍵刪除（連圖）</button>
+  </div>
   <div class="notice bar-notice" id="galTrashBar" hidden>
     <span>回收區的圖還在硬碟上（<code>output\AnimaWeb\_trash</code>）。<b>還原</b>＝放回圖庫；<b>永久刪除</b>＝丟進 Windows 資源回收筒（還能從那裡救回）。</span>
     <button class="akey sm warn" id="galEmpty" type="button">清空回收區</button>
@@ -644,6 +678,8 @@
       <button class="akey sm" data-sel="compare" data-ic="cmp" type="button" title="選兩張：滑桿比較">A／B 比較</button>
       <button class="akey sm" data-sel="multiref" data-ic="multi" type="button">加入多圖參考</button>
       <button class="akey sm" data-sel="zip" data-ic="floppy" type="button">匯出 zip</button>
+      <button class="akey sm" data-sel="album" data-ic="multi" type="button">加入相簿…</button>
+      <button class="akey sm" data-sel="unalbum" id="selUnalbum" type="button" title="只從這本相簿拿出來，圖留在圖庫" hidden>移出相簿</button>
       <button class="akey sm warn" data-sel="trash" data-ic="eject" type="button" title="Delete">移到回收區</button>
     </span>
     <span class="row gap wrap" id="selTrash" hidden>
@@ -1097,6 +1133,7 @@
             <div class="grid2">
               <div><span class="sub">模型</span><select id="h3Model"></select><div class="muted sm" id="h3ModelNote"></div></div>
               <div><span class="sub">低顯存（切塊算）</span><select id="h3Chunks"><option value="">自動（w4a8、GGUF 才切）</option><option value="8">開：切 8 塊（8～12GB 顯卡）</option><option value="1">關</option></select></div>
+              <div><span class="sub">兩段式省記憶體（本機）</span><select id="h3SplitEncode"><option value="">自動（w4a8、GGUF 自動切開）</option><option value="on">開：先編碼清記憶體再生片</option><option value="off">關（單圖直跑）</option></select></div>
               <div><span class="sub">步數</span><input type="number" id="h3Steps" min="1" max="60" value="8"></div>
               <div><span class="sub">取樣器</span><input type="text" id="h3Sampler" value="res_multistep" spellcheck="false"></div>
               <div><span class="sub">排程</span><input type="text" id="h3Scheduler" value="simple" spellcheck="false"></div>
@@ -1906,6 +1943,14 @@
 </div>
 
 <!-- 拍攝單：送出前健檢、挑資產（js/shotsheet.js） -->
+<!-- 加入相簿（js/gallery.js 的 pickAlbum） -->
+<div class="modal" id="albumPickModal" hidden>
+  <div class="dialog">
+    <div class="row between"><b id="albumPickTitle">加入相簿</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="album-pick-list" id="albumPickList"></div>
+    <div class="row gap"><input type="text" id="albumPickNew" maxlength="80" placeholder="或開一本新相簿：輸入名字" aria-label="新相簿名字" class="grow"><button class="akey sm go" id="albumPickCreate" type="button">建立並加入</button></div>
+  </div>
+</div>
 <div class="modal" id="shCheckModal" hidden>
   <div class="dialog">
     <div class="row between"><b>送出前健檢</b></div>

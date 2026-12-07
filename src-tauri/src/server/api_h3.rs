@@ -304,6 +304,41 @@ pub(super) async fn local_chunk_node(app: &Shared) -> bool {
     app.comfy.object_info("MiniMaxChunkFeedForward").await.is_ok()
 }
 
+/// 兩段式切開編碼／生片需要的 ComfyUI 內建節點（SaveConditioning＋ConditioningLoader）在不在
+async fn local_split_nodes(app: &Shared) -> bool {
+    app.comfy.object_info("SaveConditioning").await.is_ok() && app.comfy.object_info("ConditioningLoader").await.is_ok()
+}
+
+/// 多圖參考兩段式需要的繪匣附帶節點（AnimaH3AddRefLatents）在不在
+async fn local_ref_latents_node(app: &Shared) -> bool {
+    app.comfy.object_info("AnimaH3AddRefLatents").await.is_ok()
+}
+
+/// 本機是否啟用兩段式切開：
+/// - Off：一律不切
+/// - On：檢查節點與玩法支援度，缺了直接報錯講原因
+/// - Auto：低顯存模型（w4a8／GGUF）且本機有節點＋玩法支援時自動切開，避免 32GB 記憶體爆分頁檔
+fn resolve_local_split(p: &Value, model: &str, has_split_nodes: bool, has_ref_latents: bool) -> Result<bool, String> {
+    match h3::split_mode(p) {
+        h3::SplitMode::Off => Ok(false),
+        h3::SplitMode::On => {
+            if !has_split_nodes {
+                return Err("本機 ComfyUI 缺少 SaveConditioning／ConditioningLoader 節點，無法開啟兩段式切開：請更新 ComfyUI，或改為「關」".into());
+            }
+            if let Some(reason) = h3::split_block_reason(p, has_ref_latents).map_err(|e| e.0)? {
+                return Err(format!("{reason}；請把「兩段式省記憶體」改為自動或關"));
+            }
+            Ok(true)
+        }
+        h3::SplitMode::Auto => {
+            if !h3::low_vram_model(model) || !has_split_nodes {
+                return Ok(false);
+            }
+            Ok(h3::split_block_reason(p, has_ref_latents).ok().flatten().is_none())
+        }
+    }
+}
+
 /// 切塊節點沒裝：自動切（沒指定）就改成不切，免得整張圖送出去才失敗；使用者自己開了就講清楚要裝什麼
 fn fit_chunks(p: &mut Map<String, Value>, has_node: bool) -> Result<(), String> {
     if has_node {
@@ -541,6 +576,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         (false, vec![], vec![], vec![], false)
     };
     let local_chunk = online && local_chunk_node(&app).await;
+    let local_split = online && local_split_nodes(&app).await;
     let local_pick = pick_local_model(&local_models);
     ok(json!({
         "templates": templates,
@@ -552,7 +588,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         "cloud_loras": cloud_loras,
         "cloud_selflift": cloud_selflift,
         "local": {"online": online, "nodes": local_nodes, "models": local_models, "loras": local_loras, "h3_loras": local_h3_loras, "selflift": local_selflift,
-                  "chunk": local_chunk, "pick": local_pick},
+                  "chunk": local_chunk, "split_encode": local_split, "pick": local_pick},
         "defaults": {"model": h3::MODEL, "official_ref2va": h3::OFFICIAL_REF2VA, "steps": 8, "sampler": "res_multistep", "scheduler": "simple",
                      "seconds": 5, "quality": "std", "aspect": "16:9", "mode_loras": h3::MODE_LORAS.iter().map(|(m, f, t)| json!({"mode": m, "file": f, "trigger": t})).collect::<Vec<_>>()},
     }))
@@ -599,6 +635,11 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     p.insert("mode".into(), json!("video"));
     p.insert("video_engine".into(), json!("h3"));
     p.insert("save_last".into(), json!(true));
+    // 相簿：放在最外層或 params 裡都收（名字或編號），存進圖庫時放進那本
+    if let Some(a) = b.get("album").filter(|a| !a.is_null()) {
+        p.insert("album".into(), a.clone());
+    }
+    super::api_gallery::resolve_album(&app, &mut p)?;
     // 先驗素材檔名（防路徑穿越）：還沒連雲端就擋掉
     let names = media_names(&Value::Object(p.clone()));
     if let Some(n) = names.iter().find(|n| !media_name_ok(n)) {
@@ -634,6 +675,8 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         }
     }
     let refmod_files = super::api_refmod::asset_files(&app, &refmods).map_err(bad)?;
+    let mut local_split = false;
+    let mut local_has_ref_latents = false;
     if rhub {
         super::api_runninghub::ready(&app).map_err(bad)?;
         if !refmods.is_empty() {
@@ -658,6 +701,14 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         };
         check_local_files(&app, model, h3::te_name(&p["te"]).map_err(bad)?.unwrap_or(h3::TE)).await.map_err(bad)?;
         super::api_refmod::ensure_local(&app, &refmods).await.map_err(bad)?;
+        let has_split_nodes = local_split_nodes(&app).await;
+        local_has_ref_latents = local_ref_latents_node(&app).await;
+        local_split = resolve_local_split(&p, model, has_split_nodes, local_has_ref_latents).map_err(bad)?;
+        if local_split {
+            let (pp, input) = (p.clone(), app.paths.input.clone());
+            let has_ref = local_has_ref_latents;
+            blocking(move || h3::build_split(&pp, &input, 0, "check", has_ref).map(|_| ())).await.map_err(|e| bad(e.0))?;
+        }
     }
     let task = format!("h3-{:x}", super::api_director::random_seed());
     let token = CancellationToken::new();
@@ -666,13 +717,22 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         app.agent.cloud.touch();
     }
     app.h3.put(&task, token.clone());
-    emit(&app, &task, "queued", if cloud || rhub { "準備上傳素材…" } else { "送到本機 ComfyUI…" }, json!({"count": count, "mode": mode}));
+    let init_msg = if cloud || rhub {
+        "準備上傳素材…"
+    } else if local_split {
+        "兩段式省記憶體：準備第 1／2 段編碼…"
+    } else {
+        "送到本機 ComfyUI…"
+    };
+    emit(&app, &task, "queued", init_msg, json!({"count": count, "mode": mode}));
     let (a, t) = (app.clone(), task.clone());
     crate::diagnostics::spawn(async move {
         let r = if rhub {
             run_rh(&a, &t, &p, count, &token).await
         } else if cloud {
             run_cloud(&a, &t, &p, count, &names, &refmod_files, &token).await
+        } else if local_split {
+            run_local_split(&a, &t, &p, count, local_has_ref_latents, &token).await
         } else {
             run_local(&a, &p, count).await
         };
@@ -757,6 +817,114 @@ async fn run_local(app: &Shared, p: &Value, count: i64) -> Result<Value, String>
         params["prompt_resolved"] = info["prompt"].clone();
         let pid = app.comfy.submit(&Value::Object(nodes), &json!({"anima_params": params})).await.map_err(|e| e.0)?;
         app.db.add_job(&pid, &params, &info).map_err(|e| e.to_string())?;
+        app.comfy.sync_job(&pid).await;
+        jobs.push(pid);
+    }
+    *app.last_family.lock().unwrap_or_else(|e| e.into_inner()) = "h3".into();
+    Ok(json!({"jobs": jobs}))
+}
+
+/// 清理超過兩小時未刪的兩段式暫存條件檔（避免 Windows mmap 鎖定殘留累積）
+fn sweep_stale_conds(emb_dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(emb_dir) else { return };
+    let cutoff = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(7200));
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else { continue };
+        if !s.starts_with("anima_h3_cond_") || !s.ends_with(".safetensors") {
+            continue;
+        }
+        let old = entry.metadata().ok().and_then(|m| m.modified().ok()).zip(cutoff).is_some_and(|(m, c)| m < c);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// 等本機 ComfyUI 單一編碼工作跑完（支援使用者中途按停止）
+async fn wait_local_encode(app: &Shared, pid: &str, token: &CancellationToken) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+    loop {
+        if token.is_cancelled() {
+            let _ = app.comfy.post("/interrupt", &json!({})).await;
+            return Err("已停止".into());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = app.comfy.post("/interrupt", &json!({})).await;
+            return Err("第 1 段編碼逾時（超過 10 分鐘）".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let Ok(hist) = app.comfy.get(&format!("/history/{pid}")).await else { continue };
+        let Some(entry) = hist.get(pid) else { continue };
+        let status = entry["status"]["status_str"].as_str().unwrap_or("");
+        if status == "error" {
+            let msgs = entry["status"]["messages"].to_string();
+            return Err(format!("第 1 段編碼失敗：{msgs}"));
+        }
+        return Ok(());
+    }
+}
+
+/// 本機兩段式切開編碼／生片：
+/// 1) 只載 32B 文字編碼器編完存進 SaveConditioning（count > 1 共用同一份條件檔）
+/// 2) 搬進 models\embeddings 後立刻 POST /free 徹底釋放 15GB 記憶體
+/// 3) 送出第 2 段（不載 CLIPLoader）並進繪匣任務與圖庫
+async fn run_local_split(app: &Shared, task: &str, p: &Value, count: i64, has_ref_latents: bool, token: &CancellationToken) -> Result<Value, String> {
+    app.pe.release_for_generation().await;
+    let _ = app.comfy.post("/free", &json!({"unload_models": true, "free_memory": true})).await;
+
+    let emb_dir = app.paths.comfy_root.join("models").join("embeddings");
+    let emb_for_sweep = emb_dir.clone();
+    let _ = blocking(move || {
+        let _ = std::fs::create_dir_all(&emb_for_sweep);
+        sweep_stale_conds(&emb_for_sweep);
+    })
+    .await;
+
+    let cond_tag = format!("anima_h3_cond_{:012x}", super::api_director::random_seed() as u64 & 0xffff_ffff_ffff);
+    let (pp0, input0, tag0) = (one(p, 0), app.paths.input.clone(), cond_tag.clone());
+    let first_split = blocking(move || h3::build_split(&pp0, &input0, 0, &tag0, has_ref_latents)).await.map_err(|e| e.0)?;
+
+    emit(app, task, "running", "第 1／2 段：32B 文字編碼中…", json!({}));
+    let enc_pid = app.comfy.submit(&Value::Object(first_split.encode_nodes), &json!({})).await.map_err(|e| e.0)?;
+    wait_local_encode(app, &enc_pid, token).await?;
+
+    emit(app, task, "running", "暫存條件並釋放 32B 文字編碼器記憶體…", json!({}));
+    let bytes = app
+        .comfy
+        .view(&first_split.cond_output_name, "conditioning", "output")
+        .await
+        .map_err(|e| format!("讀取第 1 段編碼檔失敗：{}", e.0))?;
+    let emb_path = emb_dir.join(&first_split.cond_emb_name);
+    let out_tmp = app.paths.output.join("conditioning").join(&first_split.cond_output_name);
+    blocking(move || -> Result<(), String> {
+        std::fs::create_dir_all(&emb_dir).map_err(|e| format!("建立 embeddings 資料夾失敗：{e}"))?;
+        std::fs::write(&emb_path, &bytes).map_err(|e| format!("寫入暫存條件檔失敗：{e}"))?;
+        let _ = std::fs::remove_file(&out_tmp);
+        Ok(())
+    })
+    .await?;
+
+    // 關鍵：把 15GB Qwen3-VL 徹底清出 RAM＋VRAM 再載入 13GB 影片模型
+    let _ = app.comfy.post("/free", &json!({"unload_models": true, "free_memory": true})).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    if token.is_cancelled() {
+        return Err("已停止".into());
+    }
+    let _ = app.comfy.object_info("ConditioningLoader").await;
+
+    emit(app, task, "running", "第 2／2 段：排入本機 ComfyUI 生片…", json!({}));
+    let mut jobs: Vec<String> = vec![];
+    for i in 0..count {
+        let pp = one(p, i);
+        let (q, input, tag) = (pp.clone(), app.paths.input.clone(), cond_tag.clone());
+        let sp = blocking(move || h3::build_split(&q, &input, i, &tag, has_ref_latents)).await.map_err(|e| e.0)?;
+        let mut params = pp.clone();
+        params["seed"] = sp.info["seed"].clone();
+        params["prompt_resolved"] = sp.info["prompt"].clone();
+        params["split_encode"] = json!(true);
+        let pid = app.comfy.submit(&Value::Object(sp.sample_nodes), &json!({"anima_params": params})).await.map_err(|e| e.0)?;
+        app.db.add_job(&pid, &params, &sp.info).map_err(|e| e.to_string())?;
         app.comfy.sync_job(&pid).await;
         jobs.push(pid);
     }
@@ -1121,5 +1289,30 @@ mod tests {
         assert!(t.contains("- <Picture 1>: the character") && t.contains("body_swap:") && t.ends_with("換成我的角色"));
         assert_eq!(writer_of("fl2v"), ("FL2VA", "agent_h3_base"));
         assert_eq!(clean_prompt("```text\nhello\n```"), "hello");
+    }
+
+    #[test]
+    fn resolve_local_split_rules() {
+        let i2v = json!({"h3_mode": "i2v", "prompt": "x", "first": "h3_a.png"});
+        let ref_vid = json!({"h3_mode": "ref2v", "prompt": "<Video 1>", "refs": {"videos": ["h3_v.mp4"]}});
+        // Auto：w4a8／GGUF 且有節點時自動開；int8 不自動切
+        assert!(resolve_local_split(&i2v, h3::MODEL_W4A8, true, true).unwrap());
+        assert!(resolve_local_split(&i2v, "10Eros-Q4.gguf", true, true).unwrap());
+        assert!(!resolve_local_split(&i2v, h3::MODEL, true, true).unwrap());
+        assert!(!resolve_local_split(&i2v, h3::MODEL_W4A8, false, true).unwrap());
+        // Auto 遇到不支援兩段式的參考影片 → 靜默回退單圖（false）
+        assert!(!resolve_local_split(&ref_vid, h3::MODEL_W4A8, true, true).unwrap());
+        // Off：一律關
+        let mut off = i2v.clone();
+        off["split_encode"] = json!("off");
+        assert!(!resolve_local_split(&off, h3::MODEL_W4A8, true, true).unwrap());
+        // On：強制開（缺節點或不支援玩法時回錯）
+        let mut on = i2v.clone();
+        on["split_encode"] = json!("on");
+        assert!(resolve_local_split(&on, h3::MODEL, true, true).unwrap());
+        assert!(resolve_local_split(&on, h3::MODEL, false, true).is_err());
+        let mut on_vid = ref_vid.clone();
+        on_vid["split_encode"] = json!("on");
+        assert!(resolve_local_split(&on_vid, h3::MODEL_W4A8, true, true).is_err());
     }
 }

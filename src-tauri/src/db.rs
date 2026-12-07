@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS prompt_lib (
 CREATE TABLE IF NOT EXISTS meta (
   k TEXT PRIMARY KEY, v TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS albums (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  created REAL, updated REAL
+);
+CREATE TABLE IF NOT EXISTS album_items (
+  album INTEGER NOT NULL, image INTEGER NOT NULL, added REAL,
+  PRIMARY KEY (album, image)
+);
+CREATE INDEX IF NOT EXISTS album_items_image ON album_items(image);
 ";
 
 /// 提示詞庫列表要的欄位（縮圖另外抓：/api/lib/{id}/thumb）
@@ -108,6 +117,8 @@ pub struct GalleryQuery {
     pub date_from: Option<f64>,
     pub date_to: Option<f64>,
     pub sort: String,
+    /// 只看某本相簿裡的圖（albums.id）
+    pub album: Option<i64>,
 }
 
 impl Default for GalleryQuery {
@@ -125,6 +136,7 @@ impl Default for GalleryQuery {
             date_from: None,
             date_to: None,
             sort: "new".into(),
+            album: None,
         }
     }
 }
@@ -444,6 +456,23 @@ impl Db {
         params: &Value,
         job: Option<&str>,
     ) -> DbResult<(i64, bool)> {
+        let r = self.insert_image(filename, subfolder, typ, info, params, job)?;
+        // 生成參數帶了相簿（/api/generate 的 album，送出前已換成編號）：存進圖庫時順手放進那本
+        if let Some(a) = params.get("album").and_then(Value::as_i64) {
+            self.album_add(a, &[r.0])?;
+        }
+        Ok(r)
+    }
+
+    fn insert_image(
+        &self,
+        filename: &str,
+        subfolder: &str,
+        typ: &str,
+        info: &Value,
+        params: &Value,
+        job: Option<&str>,
+    ) -> DbResult<(i64, bool)> {
         let g = |k: &str| to_sql(info.get(k));
         let idea = if truthy(info.get("idea")) {
             g("idea")
@@ -490,6 +519,107 @@ impl Db {
             }
             other => other.map(|id| (id, true)),
         }
+    }
+
+    // ---------------------------------------------------------------- 相簿（圖庫裡的分組；一張圖可以在好幾本）
+    /// 全部相簿：張數只算還在圖庫的（不算回收區），封面＝最新加入的那張
+    pub fn albums(&self) -> DbResult<Vec<Row>> {
+        self.q(
+            "SELECT a.id, a.name, a.note, a.created, a.updated,                (SELECT COUNT(*) FROM album_items x JOIN images i ON i.id=x.image WHERE x.album=a.id AND i.deleted=0) AS count,                (SELECT x.image FROM album_items x JOIN images i ON i.id=x.image WHERE x.album=a.id AND i.deleted=0                   ORDER BY x.added DESC, x.image DESC LIMIT 1) AS cover              FROM albums a ORDER BY a.updated DESC, a.id DESC",
+            [],
+        )
+    }
+
+    pub fn album(&self, id: i64) -> DbResult<Option<Row>> {
+        Ok(self.albums()?.into_iter().find(|r| r.get("id").and_then(Value::as_i64) == Some(id)))
+    }
+
+    /// 照名字找相簿（去頭尾空白、大小寫要一樣）；create：找不到就開一本新的
+    pub fn album_by_name(&self, name: &str, create: bool) -> DbResult<Option<i64>> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        if let Some(r) = self.q1("SELECT id FROM albums WHERE name=? ORDER BY id LIMIT 1", [name])? {
+            return Ok(r["id"].as_i64());
+        }
+        if !create {
+            return Ok(None);
+        }
+        let t = now();
+        self.run("INSERT INTO albums(name, created, updated) VALUES(?,?,?)", params![name, t, t]).map(Some)
+    }
+
+    pub fn album_exists(&self, id: i64) -> DbResult<bool> {
+        Ok(self.q1("SELECT id FROM albums WHERE id=?", [id])?.is_some())
+    }
+
+    /// 改名字、備註（沒給的不動）；回傳有沒有這本
+    pub fn album_update(&self, id: i64, name: Option<&str>, note: Option<&str>) -> DbResult<bool> {
+        if !self.album_exists(id)? {
+            return Ok(false);
+        }
+        if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            self.run("UPDATE albums SET name=? WHERE id=?", params![n, id])?;
+        }
+        if let Some(n) = note {
+            self.run("UPDATE albums SET note=? WHERE id=?", params![n, id])?;
+        }
+        self.run("UPDATE albums SET updated=? WHERE id=?", params![now(), id])?;
+        Ok(true)
+    }
+
+    /// 放進相簿（已經在裡面的不重複）；回傳新放進去幾張
+    pub fn album_add(&self, id: i64, images: &[i64]) -> DbResult<usize> {
+        if images.is_empty() || !self.album_exists(id)? {
+            return Ok(0);
+        }
+        let t = now();
+        let n = self.with_conn(|c| -> DbResult<usize> {
+            let mut st = c.prepare_cached("INSERT OR IGNORE INTO album_items(album, image, added) VALUES(?,?,?)")?;
+            let mut n = 0;
+            for &i in images {
+                n += st.execute(params![id, i, t])?;
+            }
+            Ok(n)
+        })?;
+        self.run("UPDATE albums SET updated=? WHERE id=?", params![t, id])?;
+        Ok(n)
+    }
+
+    /// 從相簿拿出來（圖本身不動）；回傳拿掉幾張
+    pub fn album_remove(&self, id: i64, images: &[i64]) -> DbResult<usize> {
+        if images.is_empty() {
+            return Ok(0);
+        }
+        let mut args = vec![id];
+        args.extend(images);
+        let n = self.with_conn(|c| {
+            c.execute(
+                &format!("DELETE FROM album_items WHERE album=? AND image IN ({})", qmarks(images.len())),
+                params_from_iter(args),
+            )
+        })?;
+        Ok(n)
+    }
+
+    /// 相簿裡還在圖庫（沒進回收區）的圖編號
+    pub fn album_image_ids(&self, id: i64) -> DbResult<Vec<i64>> {
+        Ok(self
+            .q(
+                "SELECT x.image AS id FROM album_items x JOIN images i ON i.id=x.image WHERE x.album=? AND i.deleted=0",
+                [id],
+            )?
+            .iter()
+            .filter_map(|r| r["id"].as_i64())
+            .collect())
+    }
+
+    /// 刪掉相簿本身（裡面的圖不動，要一起丟回收區由呼叫端先做）
+    pub fn album_delete(&self, id: i64) -> DbResult<bool> {
+        self.run("DELETE FROM album_items WHERE album=?", [id])?;
+        let n = self.with_conn(|c| c.execute("DELETE FROM albums WHERE id=?", [id]))?;
+        Ok(n > 0)
     }
 
     pub fn image(&self, iid: i64) -> DbResult<Option<Row>> {
@@ -548,6 +678,10 @@ impl Db {
         if let Some(d) = g.date_to {
             wh.push("created<?");
             args.push(Sql::Real(d));
+        }
+        if let Some(a) = g.album {
+            wh.push("id IN (SELECT image FROM album_items WHERE album=?)");
+            args.push(Sql::Integer(a));
         }
         let w = format!(" WHERE {}", wh.join(" AND "));
         let total = self
@@ -847,6 +981,47 @@ mod tests {
         assert_eq!(db.q1("SELECT deleted FROM images WHERE id=?", [a]).unwrap().unwrap()["deleted"], json!(2));
         let r = db.image(b).unwrap().unwrap();
         assert_eq!((r["prompt"].as_str(), r["job"].as_str()), (Some("new"), Some("job-b")));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn albums_group_images_and_follow_generate_params() {
+        let dir = std::env::temp_dir().join(format!("anima_db_album_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        let info = json!({"mode": "txt2img", "prompt": "p"});
+        let a = db.album_by_name(" 測試 ", true).unwrap().unwrap();
+        assert_eq!(db.album_by_name("測試", false).unwrap(), Some(a));
+        assert_eq!(db.album_by_name("沒有", false).unwrap(), None);
+        // 生成參數帶 album 編號：存進圖庫時自動放進去
+        let x = db.add_image("x.png", "AnimaWeb", "output", &info, &json!({"album": a}), Some("j1")).unwrap();
+        let y = db.add_image("y.png", "AnimaWeb", "output", &info, &json!({}), Some("j2")).unwrap();
+        let z = db.add_image("z.png", "AnimaWeb", "output", &info, &json!({}), Some("j3")).unwrap();
+        // 同一張再收一次不重複
+        db.add_image("x.png", "AnimaWeb", "output", &info, &json!({"album": a}), Some("j1")).unwrap();
+        assert_eq!(db.album_add(a, &[y, x]).unwrap(), 1);
+        let g = |album| db.gallery(&GalleryQuery { album: Some(album), ..Default::default() }).unwrap().0;
+        assert_eq!(g(a), 2);
+        assert_eq!(db.album(a).unwrap().unwrap()["count"], json!(2));
+        // 回收區的不算張數、不列編號
+        db.run("UPDATE images SET deleted=1 WHERE id=?", [y]).unwrap();
+        assert_eq!(db.album(a).unwrap().unwrap()["count"], json!(1));
+        assert_eq!(db.album_image_ids(a).unwrap(), vec![x]);
+        assert_eq!(db.album_remove(a, &[x]).unwrap(), 1);
+        assert_eq!(g(a), 0);
+        // 不存在的相簿：放不進去、改不了
+        assert_eq!(db.album_add(a + 99, &[z]).unwrap(), 0);
+        assert!(!db.album_update(a + 99, Some("x"), None).unwrap());
+        assert!(db.album_update(a, Some("改名"), None).unwrap());
+        assert_eq!(db.album(a).unwrap().unwrap()["name"], json!("改名"));
+        assert!(db.album_delete(a).unwrap());
+        assert!(db.albums().unwrap().is_empty());
+        assert_eq!(db.q1("SELECT COUNT(*) AS n FROM album_items", []).unwrap().unwrap()["n"], json!(0));
+        // 圖本身都還在
+        assert!(db.image(z).unwrap().is_some());
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

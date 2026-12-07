@@ -49,7 +49,7 @@ export function forModel(text) {
 }
 
 // ---------------------------------------------------------------- 介面
-export function init({ prompt, wrap, mount, toggle, batch, save }) {
+export function init({ prompt, wrap, mount, toggle, save }) {
   let on = !!store.get("promptSecOn", false);
   let selfSet = false;
   const boxes = new Map();
@@ -84,11 +84,10 @@ export function init({ prompt, wrap, mount, toggle, batch, save }) {
   }
 
   function apply() {
-    const blocked = batch.checked;  // 「每行一句」批次跟分段互斥：分段會把一句拆成好幾行
-    const show = on && !blocked;
+    const show = on;
     toggle.classList.toggle("on", show);
     toggle.setAttribute("aria-pressed", show ? "true" : "false");
-    toggle.title = blocked ? "「每行一句」批次開著時不能分段" : "大框／小框切換：分成畫風、角色、姿勢、鏡頭幾格寫，大框會同步";
+    toggle.title = "大框／小框切換：分成畫風、角色、姿勢、鏡頭幾格寫，大框會同步";
     wrap.hidden = show;
     mount.hidden = !show;
     if (show) {
@@ -114,11 +113,9 @@ export function init({ prompt, wrap, mount, toggle, batch, save }) {
   });
 
   toggle.onclick = () => {
-    if (batch.checked) return;
     on = !on;
     store.set("promptSecOn", on);
     apply();
   };
-  batch.addEventListener("change", apply);
   apply();
 }

@@ -37,5 +37,4 @@
 /* 透明背景的圖（一鍵去背）在大圖裡看得出透明 */
 #lbImg.alpha, #viewImg.alpha { background: repeating-conic-gradient(#d6d6d6 0 25%, #fff 0 50%) 0 0 / 24px 24px; }
 /* 「批次：每行一句」在提示詞框下面 */
-.batch-row { font-size: 12px; margin-top: 2px; }
 .play-tools { margin-top: 4px; }

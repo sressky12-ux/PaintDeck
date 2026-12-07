@@ -53,7 +53,7 @@
 
 `anima_generate` 就是包這個 API。請求是 `{params, count}`，回 `{jobs:[{job, seed, skipped_loras?, notes?}]}`。`skipped_loras`＝家族不合被略過的 LoRA 檔名；`notes`＝開了卻不會生效的設定（白話句子，2026-11-13 起；`anima_generate` 也會原樣回 `skipped_loras`、`notes`），**有 notes 就照實轉告使用者**。任務在背景跑，`anima_jobs {jobs, wait:true}` 等結果。
 
-共用欄位：`mode`、`model`、`prompt`、`negative`、`seed`、`steps`、`cfg`、`sampler`、`scheduler`、`width`、`height`、`loras:[{name, strength}]`、`turbo_lora`（非 Turbo 的 Anima 掛加速 LoRA 的檔名，或 false）、`idea`（記在圖庫的「想法」，方便之後找）。
+共用欄位：`mode`、`model`、`prompt`、`negative`、`seed`、`steps`、`cfg`、`sampler`、`scheduler`、`width`、`height`、`loras:[{name, strength}]`、`turbo_lora`（非 Turbo 的 Anima 掛加速 LoRA 的檔名，或 false）、`idea`（記在圖庫的「想法」，方便之後找）、`album`（相簿名稱或編號：名稱找不到就自動開一本，畫好的圖存進圖庫時直接放進那本；`anima_generate` 也可以把 `album` 寫在最外層。`/api/h3/generate` 一樣收 `album`）。**AI 跑測試圖請一律帶 `album`**（例如「測試 2026-12-08 LoRA 強度」），使用者事後可以整本看、整本一鍵刪。
 MOSS 另外可給 `moss_te:"4b"`（文字編碼器改用 Qwen3.5-4B＋投影轉接器，省記憶體、畫面跟 9B 有點不同；要 `text_encoders/Qwen3.5-4B_int8_convrot.safetensors`、`moss_encoder_adapters/moss_qwen35_4b_to_9b_1600_train.safetensors` 和繪匣附的 `anima_moss_nodes` 節點，所有模式都能用）。去直條色帶：`loras` 掛 `moss\Excellent-Loras\SFT伪影修复\moss_image_sft_banding_fix_L37-41_bf16.safetensors` 強度 1.0（只對 SFT 模型有用）。
 
 | mode | 做什麼 | 要多給的欄位 |
@@ -64,7 +64,7 @@ MOSS 另外可給 `moss_te:"4b"`（文字編碼器改用 Qwen3.5-4B＋投影轉�
 | outpaint | 擴圖 | `init_image`、`outpaint:{top, bottom, left, right, feather}`（像素） |
 | multiref | Anima＋SnapRef 角色參考（1～8 張） | `refs:[{"image":"角色.png","strength":1}]`、`snapref:{"mode":"char","fidelity":1}`。模式有 `cs`（角色＋畫風）、`char`（角色）、`style`（畫風，需要 v2s）。Strength 0～2、Fidelity 0～1，預設都是 1。輸出取 `width`、`height`，提示詞只寫場景和動作。可指定 `snapref.adapter`，選項見 `GET /api/snapref`。省略 steps／cfg 時，turbo 用 10／1，其他模型用 20／4.5。 |
 | multiref | 多圖參考（qwen21 最多 10 張；mmimage 最多 16 張，提示詞用 `<Picture 1>`） | `refs:[{image, role?}]`（第 1 張決定構圖和尺寸）、`size_mode:"auto"`、`pixels`（輸出像素數，例如原圖寬×高）、`ref_pixels`。提示詞用 `<image1>`、`<image2>` 指名 |
-| upscale | 放大 | `init_image`、`upscale:{upscaler, scale, refine, denoise}` |
+| upscale | 放大 | `init_image`、`upscale:{upscaler, scale, refine, denoise, hff?}`。`upscaler` 可傳 `steppe:wan21`（Anima／Qwen 2.1／Krea 2）、`steppe:flux2`（MOSS／FLUX.2）或 `steppe:auto` 走 ComfyUI-Steppe 一步潛空間放大（免二採、不改臉，`scale` 支援 2 或 4，`hff` 預設 0.9） |
 | sheet | 角色設定圖（多視圖） | `sheet:{req, ref, engine?("auto"\|"qwen21"\|"mmimage")}` |
 | diff | 差分（同一張改表情、小地方） | `init_image`、`diff:{req, engine?("auto"\|"qwen21"\|"mmimage")}`，看生成頁的「影像工具」 |
 | detail | 修臉修手（另一個 API：POST /api/detail） | `{params:原圖參數, init_image, what:"face"\|"hand"\|"both", threshold?, denoise?, extra?}`；一張圖裡每張臉、每隻手都會找（每種最多 8 個，大的先修；2026-11-17 以前只會修分數最高的 1 個） |
@@ -73,6 +73,7 @@ MOSS 另外可給 `moss_te:"4b"`（文字編碼器改用 Qwen3.5-4B＋投影轉�
 
 附加功能：
 - `hires:{enabled:true, scale:1.5, denoise:0.4, upscaler}`：高解析修復（txt2img、img2img）。
+- `artist_mixer:{enabled:true, chain:"@fuzichoco::0.6\n@wlop::0.7", strength?:1.0, combine_mode?:"output_avg", fusion_mode?:"interpolate"}`：Anima 跨注意力多畫師融合（僅 Anima 家族有效；需安裝 `Anima-Artist-Mixer` 外掛）。外掛狀態查詢：`GET /api/plugins/status`；一鍵安裝：`POST /api/plugins/{steppe|artist_mixer}/install`。
 - `control:{enabled:true, type:"any"|"lineart"|"scribble"|"depth"|"pose", preprocess:"canny"|"depth"|"pose"|"none", strength, end, image, invert}`：構圖控制，**只對 anima 的 txt2img／img2img 有效**，其他家族會被忽略。`type:"pose"` 用 `anima-lllite-pose-1`（吃 DWPose 樣式的彩色骨架圖，黑底；官方說效果比其他種弱，當「大致的姿勢」用）；`preprocess:"pose"` 從一般照片／圖自動抽骨架（SAM3 框人→SDPose 抽點→畫成骨架，要有 `sdpose_wholebody_fp16.safetensors` 與 SAM3）；自己畫好的骨架圖用 `preprocess:"none"`。
 - `pose_control`：Qwen 姿勢參考，只對 qwen21 有效。
 - `layout:[{type:"character"|"object"|"text", desc, text?, tags?:[...], palette?:[...], box:[x0,y0,x1,y1]}]` 是 MOSS 的版面框，座標是 0～1 的比例。可另傳 `layout_summary:{meta?:[...], canvas?:"single"|"multi_panel"|"collage", palette?:[...]}` 描述全圖。`meta`、`tags` 和兩處 `palette` 都是字串陣列。
@@ -95,6 +96,13 @@ ComfyUI 只讀它自己 input 資料夾裡的檔：
 - 我的最愛：`POST /api/image/<id> {fav:true}`。
 - 批次：`POST /api/images/batch {action:"fav"|"unfav"|"restore"|"trash"|"purge", ids:[…]}`。trash＝移到回收區，purge＝永久刪除（都要確認）。
 - 篩選選單的值：`GET /api/gallery/facets`。
+- **相簿**（圖庫頂列「相簿」；一張圖可以在好幾本，圖庫裡刪圖不會留在相簿的張數裡）：MCP 用 `anima_albums`。
+  - `GET /api/albums` → `{albums:[{id, name, note, count, cover, created, updated}]}`（`count` 不算回收區；`cover` 是封面圖編號，`/thumb/<cover>`）。
+  - `POST /api/albums {name, note?, ids?}` 開新相簿（同名已有就沿用，回 `existed:true`），`ids` 一起放進去；回 `{album, added}`。
+  - `GET /api/albums/<id>` → `{album, ids}`（裡面不在回收區的圖編號）。
+  - `POST /api/albums/<id> {name?, note?, add?:[ids], remove?:[ids]}` 改名、放進、拿出（圖本身不動）。
+  - `DELETE /api/albums/<id>?images=keep|trash`：keep（預設）＝只拆相簿；trash＝**一鍵刪除**，裡面的圖一起移到回收區（可還原；也在別本相簿的圖一樣會移走）。有圖移不進回收區時相簿先留著，回 `{ok:false, album_deleted:false, failed, error}`。屬刪除，要先問使用者。
+  - 只看某本：`GET /api/gallery?album=<id>`（`anima_gallery {album}` 收編號或名稱）。
 - 匯出 zip：`POST /api/export {ids:[…]}`。
 - 圖檔裡（PNG metadata）存著完整參數，讀回來重畫最準。
 - **檔案不見了**：圖庫紀錄只記 ComfyUI 的相對位置（`output\<subfolder>\<檔名>`）。換過 ComfyUI、ComfyUI 自己用 `--output-directory` 指到別的資料夾、或沿用舊資料但 ComfyUI 搬家時，整庫會顯示「檔案不見了」。`POST /api/gallery/repair_missing` 會直接跟正在跑的 ComfyUI（`/view`）把檔案要回來、寫回預期的位置（ComfyUI 要開著；非破壞性，最多一次修 500 張，回 `missing`／`repaired`／`still`）。ComfyUI 手上也沒有的才算真的遺失，那時再用 `POST /api/gallery/prune_missing` 把紀錄從圖庫拿掉。`/img/<id>`、`/thumb/<id>` 在檔案找不到時也會自己試著要一次。
@@ -265,7 +273,7 @@ ComfyUI 只讀它自己 input 資料夾裡的檔：
 - `GET /api/h3/info`：39 個舊範本（每個有說明、要填的欄位和英文預設值，可以參考寫法）、模式、雲端狀態、可用模型與 LoRA、`local.selflift`／`cloud_selflift`。
 - 素材：`POST /api/h3/media {gallery_id}` 或 `{file_name, data_b64}` → `{name, kind, w, h, secs, audio}`。
 - 寫提示詞（可選）：`POST /api/h3/write {idea, mode, seconds, media:[{label, role, name?}], brain:"9b"|"35b"|"cloud"}` → `{prompt}`。素材板：`mode:"board"`（再給 `path`、`plan`）→ `{plan:{summary, style, notes, shots:[{start, camera, picture, lines:[{speaker, to, lang, text, offscreen}], sound}], soundscape, music}}`（腦袋沒照格式回時是 `{prompt}`）；分鏡要自己組成官方格式（網頁 `ui\js\h3.js` 的 `assemble()`），或你自己直接寫完整提示詞。
-- 生成：`POST /api/h3/generate {params, count, where:"cloud"|"local"|"runninghub"}` → `{ok, task}`。`where` 沒給＝`cloud`（雲端沒開會回錯誤，要在本機拍一定要寫 `where:"local"`）；`count` 預設 1、最多 4（超過不報錯，只拍 4 支）。params：`h3_mode, template, prompt, seconds, aspect, quality, items?, lora_mode?, first?, last?, prev?, continue_audio?, source?, src_wh?, keep_audio?, refs:{images, videos, video_audio, audios}, keys:[{image, secs}], control_type?, control_strength?, model?, te?（ComfyUI 文字編碼器檔名）, steps(8), sampler("res_multistep"), scheduler("simple"), two_pass?, selflift?（SelfLift 兩段取樣：前半 0.6 倍解析度、後半原解析度，取樣器強制 euler、至少 4 步，不能跟 two_pass 一起；要裝 SelfLiftH3Sampler 節點，`/api/h3/info` 的 `local.selflift`／`cloud_selflift` 看有沒有）, speedup?（INT8 注意力＋sol-attn 稀疏注意力）, ff_chunks?（低顯存切塊：沒給＝w4a8、GGUF 自動切 8，1＝不切；節點是 ComfyUI-KJNodes 的 MiniMaxChunkFeedForward，沒裝時自動的改成不切、自己給 ≥2 會回錯誤）, seed, loras`。本機（where local）沒給 model 時挑本機最省顯存的：10Eros w4a8 → GGUF → 預設 int8；`/api/h3/info` 的 `local.pick` 是會挑到的那顆、`local.chunk` 是切塊節點在不在。進度 websocket type `h3`；完成後影片進圖庫。停：`POST /api/h3/stop {task}`。
+- 生成：`POST /api/h3/generate {params, count, where:"cloud"|"local"|"runninghub"}` → `{ok, task}`。`where` 沒給＝`cloud`（雲端沒開會回錯誤，要在本機拍一定要寫 `where:"local"`）；`count` 預設 1、最多 4（超過不報錯，只拍 4 支）。params：`h3_mode, template, prompt, seconds, aspect, quality, items?, lora_mode?, first?, last?, prev?, continue_audio?, source?, src_wh?, keep_audio?, refs:{images, videos, video_audio, audios}, keys:[{image, secs}], control_type?, control_strength?, model?, te?（ComfyUI 文字編碼器檔名）, steps(8), sampler("res_multistep"), scheduler("simple"), two_pass?, selflift?（SelfLift 兩段取樣：前半 0.6 倍解析度、後半原解析度，取樣器強制 euler、至少 4 步，不能跟 two_pass 一起；要裝 SelfLiftH3Sampler 節點，`/api/h3/info` 的 `local.selflift`／`cloud_selflift` 看有沒有）, speedup?（INT8 注意力＋sol-attn 稀疏注意力）, ff_chunks?（低顯存切塊：沒給＝w4a8、GGUF 自動切 8，1＝不切；節點是 ComfyUI-KJNodes 的 MiniMaxChunkFeedForward，沒裝時自動的改成不切、自己給 ≥2 會回錯誤）, split_encode?（本機兩段式省記憶體：`"auto"`／省略＝w4a8、GGUF 且本機有 `SaveConditioning`＋`ConditioningLoader` 時自動先編碼存檔 → `/free` 釋放 32B 編碼器 → 載入主模型生片；`"on"`／`true` 強制開、`"off"`／`false` 關；含參考影片／聲音或逾 8 張參考圖暫不支援，自動模式靜默回退單圖）, seed, loras`。本機（where local）沒給 model 時挑本機最省顯存的：10Eros w4a8 → GGUF → 預設 int8；`/api/h3/info` 的 `local.pick` 是會挑到的那顆、`local.chunk` 是切塊節點在不在、`local.split_encode` 是兩段式節點在不在。進度 websocket type `h3`；完成後影片進圖庫。停：`POST /api/h3/stop {task}`。
 - **角色的聲音**：素材板的角色圖可以寫聲音描述（例：「少女聲，偏低，性感知性」），網頁組提示詞時照官方格式寫在那個人每句台詞的 `<d>` 前面（`says in …: <d>…</d>`），不放角色定義（放那裡會被 H3 當台詞念出來）。要每支片同一把聲音：把一段聲音放進素材板當「取音色」（聲音 `use:"ref"`、`role:"voice"`、給 S1…）。
 - **聲音庫**（角色的專屬聲音存起來）：`GET /api/voices` → `{voices:[{id, name, desc, file, source, created}], tts:{ready, why?, voice_field?}}`；`POST /api/voices {name, desc, file_name, data_b64}` 存一段；`GET /api/voices/{id}/file` 拿檔案（再送 `/api/h3/media {file_name, data_b64}` 放進素材板）；`DELETE /api/voices/{id}` 搬到 `待刪除\聲音庫`；`POST /api/voices/tts {name, desc, text}` 用 TTS 工作流照描述做一段、存進聲音庫（要先 `POST /api/voices/tts_workflow {file_name, data_b64}` 匯入 ComfyUI 的 TTS 工作流：文字欄位寫 `{{text}}`、聲音描述欄位寫 `{{voice}}`、要有 SaveAudio 這類節點；還沒用真的 TTS 節點實測過）。
 - **RunningHub**（2026-10-27）：`where:"runninghub"` 把整份節點圖丟上 RunningHub 跑（不用開機器，照秒扣 RH 幣：48GB 每秒 0.4、24GB 0.2；免費帳號也有 API Key、一次一個任務）。設定：`GET /api/runninghub`、`POST /api/runninghub/config {key?, site:"ai"|"cn", instance:"plus"|"ultra"|"default", models:{我們的檔名: 那邊的檔名}, workflow_id?}`（金鑰只存不回）、`POST /api/runninghub/test` → `{coins, running}`（不花錢）。沒選模型時自動用 RunningHub 有的 `minimax_h3_hybrid_fl2va_ref2va_b25-49-int8`＋Turbo LoRA。RefMod 不能用（要用雲端顯卡）；長片要在長片存檔設 `where:"runninghub"`（見下方長片）。

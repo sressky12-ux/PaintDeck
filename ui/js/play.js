@@ -52,6 +52,7 @@ export function menu(rec, btn) {
   menuEl = el("div", { class: "play-menu", role: "menu" },
     item("擴圖", "把畫面往上下左右延伸出去（生成頁的「擴圖」模式）", leaveLb(() => gen.imageAction("outpaint", rec))),
     item("變體（4 張）", "同樣的設定、低重繪，畫 4 張相似但不一樣的", () => vary(rec)),
+    item("Steppe 一步放大（2x）", "免二採無損潛空間 2x 放大，不改臉、4.5～6 秒直出", () => steppeUpscale(rec)),
     item("修臉", "自動找出每張臉，放大重畫細節再貼回去", () => detail(rec, "face")),
     item("修手", "自動找出每隻手，放大重畫再貼回去", () => detail(rec, "hand")),
     item("修臉＋修手", "臉和手一起修", () => detail(rec, "both")),
@@ -83,6 +84,35 @@ export async function vary(rec) {
     track(res.jobs);
     toast(f === "mmimage" ? "已送出 4 張變體（MiniMax 參考改圖、換種子）" : `已送出 4 張變體（重繪 ${p.denoise}、換種子）`, "ok");
   } catch (e) { toast("變體失敗：" + e.message, "err"); }
+}
+
+export async function steppeUpscale(rec, quiet = false) {
+  try {
+    const p = await fullParams(rec);
+    if (["rembg", "xy", "video", "upscale"].includes(p.mode)) return !quiet && toast("這張圖不適用 Steppe 放大", "err");
+    const f = famOf(p.model);
+    const r = await toInput(rec);
+    const scale = +($("#steppeScale")?.value || 2);
+    const hff = +($("#steppeHff")?.value || 0.9);
+    const upscaler = f === "moss" || f === "flux" ? "steppe:flux2" : "steppe:wan21";
+    const res = await api("/api/generate", {
+      json: {
+        params: {
+          mode: "upscale",
+          model: p.model || curModel(),
+          family: f,
+          prompt: "",
+          negative: "",
+          init_image: r.name,
+          seed: null,
+          upscale: { upscaler, scale, hff, refine: false },
+        },
+        count: 1,
+      },
+    });
+    track(res.jobs);
+    if (!quiet) toast(`已送出 Steppe ${scale}x 一步潛空間放大`, "ok");
+  } catch (e) { if (!quiet) toast("Steppe 放大失敗：" + e.message, "err"); }
 }
 
 // ---------------------------------------------------------------- 修臉／修手（SAM3 找位置 → 每處裁下來放大重畫 → 貼回）
@@ -451,7 +481,10 @@ function progress() {
 /** main.js 收到新圖時呼叫（要在 gen.onImage 之前） */
 export function onImage(job, rec) {
   if (run?.jobs.has(job)) { run.cells.set(run.jobs.get(job), rec); progress(); check(); }
-  else if (gen.S.pending.has(job) && ["txt2img", "img2img", "multiref"].includes(rec?.mode) && $("#autoDetail")?.checked && !rec?.params?.xy) detail(rec, "face", true);
+  else if (gen.S.pending.has(job) && ["txt2img", "img2img", "multiref"].includes(rec?.mode) && !rec?.params?.xy) {
+    if ($("#autoDetail")?.checked) detail(rec, "face", true);
+    if ($("#steppeOn")?.checked) steppeUpscale(rec, true);
+  }
 }
 /** main.js 收到任務結束時呼叫（要在 gen.onFinish 之前）：失敗、取消的格子也算完成 */
 export function onFinish(m) {

@@ -704,6 +704,18 @@ input.flip-in.go { animation: flipit .28s ease-in-out; }
 .gallery .g { break-inside: avoid; margin-bottom: 12px; position: relative; cursor: pointer; padding: 5px 5px 16px; background: var(--mount); border-radius: 3px;
   box-shadow: 0 2px 0 var(--mount-side), 0 4px 8px rgba(0,0,0,.28); transition: transform .12s; }
 .gallery .g:hover { transform: translateY(-2px) rotate(-.4deg); }
+/* 相簿 */
+.album-bar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--tile, 200px), 1fr)); gap: 14px; padding: 4px; }
+.album-card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 10px; text-align: left; cursor: pointer;
+  background: var(--mount); border: 0; border-radius: 3px; color: inherit; box-shadow: 0 2px 0 var(--mount-side), 0 4px 8px rgba(0,0,0,.28), 6px 6px 0 -2px var(--mount-side); transition: transform .12s; }
+.album-card:hover, .album-card:focus-visible { transform: translateY(-2px); }
+.album-card .cover { aspect-ratio: 1; width: 100%; object-fit: cover; display: block; background: var(--screen); }
+.album-card .cover.none { display: grid; place-items: center; color: var(--label-dim); font-size: .8rem; }
+.album-card b { font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #f4efe2; }
+.album-card .n { font: .8rem var(--f-data); color: var(--label-dim); }
+.album-pick-list { display: grid; gap: 6px; max-height: 50vh; overflow: auto; margin: .5rem 0; }
+.album-pick-list button { display: flex; justify-content: space-between; gap: .5rem; text-align: left; }
 .gallery .g img { width: 100%; height: auto; display: block; }
 /* 收藏鈕：收藏了一直看得到；沒收藏的 ☆ 滑鼠移上去（或鍵盤選到）才出現 */
 .gallery .g .fav { position: absolute; top: 7px; right: 7px; min-width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%;
@@ -2152,7 +2164,6 @@ html.solo .unit { grid-template-rows: minmax(0, 1fr); }
 #promptBox > .lbl .tools select { flex: 0 1 auto; max-width: 7rem; }
 #promptBox > .lbl::after { display: none; }
 #promptBox .stage-add { border: 1px dashed var(--case-lo); font-size: .75rem; }
-#promptBox .batch-row { justify-self: end; font-size: .72rem; }
 .prompt-tabs, #viewSrc { display: flex; gap: .35rem; flex: none; align-items: center; }
 #page-gen #viewSrc .akey { min-height: 0; height: 1.15rem; padding-block: 0; padding-inline: .45rem; font-size: .72rem; line-height: 1; }   /* 讀數列一行高，切換鍵不要把它撐高、壓到觀景窗 */
 .prompt-tabs { margin-bottom: .25rem; }
@@ -2185,6 +2196,11 @@ html.solo .unit { grid-template-rows: minmax(0, 1fr); }
 #genRow { padding: .2rem 0 .35rem; flex-wrap: nowrap; position: sticky; bottom: 0; z-index: 2; background: var(--case-2); }   /* 卡片被參考圖、負面詞撐高要捲時，生成鍵黏在卡底 */
 .stage-refs #refTray:not(:has(.ref-card)) { display: none; }   /* 還沒有參考圖：標題列的「＋參考圖」就夠了 */   /* 窄的時候膠囊列自己換行，生成鍵留在右邊（整排換行會把生成鍵擠到下一行、卡片要捲才看得到） */
 #capRow { flex: 1 1 0; min-width: 0; }
+#capRow .cap-chip { flex: 0 0 auto; white-space: nowrap; }   /* 膠囊不准被壓：不然字會一個一個直排（右欄窄的時候） */
+/* 右欄（stage-split）窄：膠囊列自己一行，遠端／停／生成在下一行，生成鍵撐滿 */
+.stage-split #genRow { flex-wrap: wrap; row-gap: .45rem; }
+.stage-split #capRow { flex: 1 1 100%; }
+.stage-split #genBtn { flex: 1 1 10rem; }
 #genBtn { flex: 0 1 10rem; min-width: 7.5rem; padding: .4rem .85rem; min-height: 3.25rem; }
 #capRow .v { max-width: 11rem; }
 #capRow [data-cap=source]::before, #capRow [data-cap=pe]::before { content: ""; width: .4rem; height: .4rem; border-radius: 50%; background: var(--ph-green); }

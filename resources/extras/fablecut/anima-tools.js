@@ -200,6 +200,15 @@ function pickModel(st, family) {
   return names.find((n) => /anima-turbo/i.test(n)) || names.find((n) => /turbo/i.test(n)) || names.find((n) => /w4a8/i.test(n)) || names[0] || "";
 }
 
+/** 相簿編號或名稱 → 編號（名稱要完全一樣） */
+async function albumId(v) {
+  if (v === undefined || v === null || v === "") throw new Error("要給 album（相簿編號或名稱）");
+  if (Number.isInteger(v) || /^\d+$/.test(String(v).trim())) return Number(v);
+  const hit = (await api("GET", "/api/albums")).albums.find((x) => x.name === String(v).trim());
+  if (!hit) throw new Error(`沒有叫「${v}」的相簿（anima_albums 看全部）`);
+  return hit.id;
+}
+
 async function withDefaults(params) {
   const p = { ...params };
   const filled = {};
@@ -334,7 +343,7 @@ const TOOLS = [
   {
     name: "anima_generate",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "送生成任務（生成頁那套：txt2img、img2img、inpaint、outpaint、multiref、upscale、strip、sheet、diff、detail、rembg、video）。Anima multiref 用 SnapRef：1～8 張 refs[{image,strength?}]、snapref:{mode:cs|char|style,fidelity,adapter?}；提示詞只寫場景和動作。params 照 POST /api/generate 的格式；model、steps、cfg、sampler、scheduler、width、height、negative 沒給會照模型家族補生成頁的預設（回傳會列出補了什麼）。wait=true（預設）等到畫完再回圖庫編號；look=true 順便回縮圖讓你看。詳細參數看 anima_docs section \"生成\"。",
+    description: "送生成任務（生成頁那套：txt2img、img2img、inpaint、outpaint、multiref、upscale、strip、sheet、diff、detail、rembg、video）。Anima multiref 用 SnapRef：1～8 張 refs[{image,strength?}]、snapref:{mode:cs|char|style,fidelity,adapter?}；提示詞只寫場景和動作。params 照 POST /api/generate 的格式；model、steps、cfg、sampler、scheduler、width、height、negative 沒給會照模型家族補生成頁的預設（回傳會列出補了什麼）。wait=true（預設）等到畫完再回圖庫編號；look=true 順便回縮圖讓你看。album＝相簿名稱（沒有就自動開一本）或編號：畫好的圖自動放進那本，跑測試圖建議都帶（例如 \"測試 2026-12-08 LoRA 對照\"），之後用 anima_albums 整本看或一鍵刪除。詳細參數看 anima_docs section \"生成\"。",
     inputSchema: {
       type: "object",
       properties: {
@@ -343,6 +352,7 @@ const TOOLS = [
         wait: { type: "boolean", description: "等畫完（預設 true）" },
         timeout_s: { type: "integer", description: "最多等幾秒（預設 600）" },
         look: { type: "boolean", description: "畫完回縮圖（最多 4 張）" },
+        album: { type: ["string", "integer"], description: "放進哪本相簿：名稱（沒有就開新的）或相簿編號" },
       },
       required: ["params"],
     },
@@ -363,13 +373,30 @@ const TOOLS = [
   {
     name: "anima_gallery",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: "搜尋圖庫（最新的在前）：q 搜提示詞、mode（txt2img／img2img／video…；comic＝漫畫台的整頁）、model、family、lora、fav、from／to（Unix 秒）、trash（回收區）。回傳精簡清單：編號、時間、模式、尺寸、提示詞開頭、想法、我的最愛。要看圖用 anima_image。",
+    description: "搜尋圖庫（最新的在前）：q 搜提示詞、mode（txt2img／img2img／video…；comic＝漫畫台的整頁）、model、family、lora、fav、from／to（Unix 秒）、trash（回收區）、album（相簿編號或名稱，只看那本）。回傳精簡清單：編號、時間、模式、尺寸、提示詞開頭、想法、我的最愛。要看圖用 anima_image。",
     inputSchema: {
       type: "object",
       properties: {
         q: { type: "string" }, mode: { type: "string" }, model: { type: "string" }, family: { type: "string" }, lora: { type: "string" },
         fav: { type: "boolean" }, trash: { type: "boolean" }, from: { type: "number" }, to: { type: "number" },
         sort: { type: "string", description: "new（預設）／old…" }, limit: { type: "integer", description: "預設 20，最多 100" }, offset: { type: "integer" },
+        album: { type: ["string", "integer"], description: "只看這本相簿（編號或名稱）" },
+      },
+    },
+  },
+  {
+    name: "anima_albums",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    description: "圖庫的相簿（分組；一張圖可以在好幾本）。action：list（預設，全部相簿：編號、名稱、張數、封面圖編號）、create {name, ids?}（同名已有就沿用）、add／remove {album, ids}（放進／拿出，圖本身不動）、rename {album, name}、delete {album, images:\"keep\"|\"trash\"}（keep＝只拆相簿；trash＝一鍵刪除，裡面的圖一起移到回收區，可以從回收區還原）。delete 要先問使用者，同意後帶 confirm:true。生圖時用 anima_generate 的 album 直接放進相簿；整本看圖用 anima_gallery {album}。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "create", "add", "remove", "rename", "delete"] },
+        album: { type: ["string", "integer"], description: "相簿編號或名稱" },
+        name: { type: "string", description: "create／rename 的名字" },
+        ids: { type: "array", items: { type: "integer" }, description: "圖庫編號" },
+        images: { type: "string", enum: ["keep", "trash"], description: "delete 時裡面的圖怎麼辦（預設 keep）" },
+        confirm: { type: "boolean", description: "使用者已經同意刪除" },
       },
     },
   },
@@ -442,6 +469,7 @@ async function call(name, a) {
     case "anima_generate": {
       if (!a.params || typeof a.params !== "object") throw new Error("要給 params");
       const { p, filled, family } = await withDefaults(a.params);
+      if (a.album !== undefined && a.album !== "") p.album = a.album;
       const r = await api("POST", "/api/generate", { params: p, count: a.count || 1 });
       const ids = (r.jobs || []).map((j) => j.job);
       const head = { family, model: p.model, filled_defaults: filled, jobs: r.jobs, skipped_loras: r.jobs?.[0]?.skipped_loras || undefined, notes: r.jobs?.[0]?.notes || undefined };
@@ -463,7 +491,9 @@ async function call(name, a) {
         prompt: j.summary && String(j.summary.prompt || "").slice(0, 80), avg_seconds: j.avg_seconds })));
     }
     case "anima_gallery": {
+      const album = a.album === undefined || a.album === "" ? undefined : await albumId(a.album);
       const r = await api("GET", "/api/gallery" + qs({
+        album,
         q: a.q, mode: a.mode, model: a.model, family: a.family, lora: a.lora, fav: a.fav ? 1 : undefined, trash: a.trash ? 1 : undefined,
         from: a.from, to: a.to, sort: a.sort, limit: Math.min(a.limit || 20, 100), offset: a.offset,
       }));
@@ -490,6 +520,33 @@ async function call(name, a) {
     case "anima_upload": {
       if (!a.path || !fs.existsSync(a.path)) throw new Error(`找不到檔案：${a.path}`);
       return json(await upload(a.path, a.kind));
+    }
+    case "anima_albums": {
+      const act = a.action || "list";
+      if (act === "list") return json((await api("GET", "/api/albums")).albums);
+      if (act === "create") {
+        if (!a.name) throw new Error("create 要給 name");
+        return json(await api("POST", "/api/albums", { name: a.name, ids: a.ids }));
+      }
+      const id = await albumId(a.album);
+      if (act === "add" || act === "remove") {
+        if (!Array.isArray(a.ids) || !a.ids.length) throw new Error(`${act} 要給 ids（圖庫編號）`);
+        return json(await api("POST", `/api/albums/${id}`, { [act]: a.ids }));
+      }
+      if (act === "rename") {
+        if (!a.name) throw new Error("rename 要給 name");
+        return json(await api("POST", `/api/albums/${id}`, { name: a.name }));
+      }
+      if (act === "delete") {
+        const images = a.images === "trash" ? "trash" : "keep";
+        if (a.confirm !== true) {
+          const info = await api("GET", `/api/albums/${id}`);
+          return `沒有送出：會刪除相簿「${info.album.name}」` + (images === "trash" ? `，裡面的 ${info.ids.length} 張圖一起移到回收區（可以從回收區還原）` : "（圖留在圖庫）") +
+            "。\n先問使用者，同意後帶 confirm:true 再呼叫一次。";
+        }
+        return json(await api("DELETE", `/api/albums/${id}` + qs({ images })));
+      }
+      throw new Error("action 要是 list、create、add、remove、rename、delete");
     }
     case "anima_api": {
       const method = String(a.method || "GET").toUpperCase();

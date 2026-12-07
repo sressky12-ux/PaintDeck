@@ -465,7 +465,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
           <tr><td>MiniMax H3 Image 高精度（選配）</td><td>大顯卡用的 int8／bf16 主模型、int8 文字編碼器、官方 27B 提示詞擴寫器。8GB 顯卡不用裝</td><td>106GB</td><td>—</td></tr>
           <tr><td>MOSS 省記憶體文字編碼器（選配）</td><td>Qwen3.5-4B＋轉接器：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體</td><td>4.8GB</td><td>—</td></tr>
           <tr><td>MOSS LoRA 合集（選配）</td><td>gordonz 整理的 MOSS LoRA 合集 80 顆：畫風、照片風、臉模、滑桿、加速、去色帶、動漫轉寫實，每顆都有中文備註。電腦裡已經有同一顆（大小和 SHA256 都一樣）就不重下</td><td>14GB</td><td>—</td></tr>
-          <tr><td colspan="4">擴圖、變體、塗鴉畫布、X/Y 對照表、批次提示詞不用另外下載。「H3 影片」包很大，它和兩個 MOSS 選配包選「完整版」也不會自動勾，要在自己電腦做影片請自己勾；不想下載也可以在 H3 影片台開雲端做。</td></tr>
+          <tr><td colspan="4">擴圖、變體、塗鴉畫布、X/Y 對照表不用另外下載。「H3 影片」包很大，它和兩個 MOSS 選配包選「完整版」也不會自動勾，要在自己電腦做影片請自己勾；不想下載也可以在 H3 影片台開雲端做。</td></tr>
         </tbody>
       </table></div>
       <h3>影片模型</h3>
@@ -712,7 +712,6 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
           <tr><td>一鍵去背</td><td>「玩法…」</td><td>去背模型 BiRefNet（功能包「一鍵去背」）</td></tr>
           <tr><td>塗鴉畫布</td><td>「附加」的「塗鴉畫布」、輸入圖旁的「畫草圖」</td><td>不用另外下載</td></tr>
           <tr><td>X/Y 對照表</td><td>「附加」的「X/Y 對照表」</td><td>不用另外下載</td></tr>
-          <tr><td>批次提示詞</td><td>提示詞框下面的勾選框</td><td>不用另外下載</td></tr>
         </tbody>
       </table></div>
 
@@ -794,17 +793,6 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
         <li>有幾格失敗也照樣拼，那一格會寫「失敗」。</li>
       </ul>
 
-      <h3>批次提示詞：一次排很多句</h3>
-      <ol class="how">
-        <li>在提示詞框裡，一行寫一句提示詞。</li>
-        <li>勾提示詞框下面的 <b>批次：每行一句提示詞，各畫一組</b>。</li>
-        <li>按「生成」：每一行各畫「張數」那麼多張。例如 5 行、張數 4，就是 20 張，全部排進任務面板。</li>
-      </ol>
-      <ul class="tips">
-        <li>一次最多 50 行。</li>
-        <li>勾著批次時，「生成時自動改寫」不會跑（改寫會把整框換成一段）。</li>
-        <li>用完記得取消勾選，不然下次寫好幾行的提示詞，會被拆成好幾句分開畫。</li>
-      </ul>
       <p class="note"><b>修臉、去背、差分說找不到模型：</b>修臉要 <code>sam3.1_multiplex_fp16.safetensors</code>（放 <code>models\checkpoints</code>），去背要 <code>birefnet.safetensors</code>（放 <code>models\background_removal</code>），差分要 Qwen 2.1 官方 Turbo。安裝精靈勾「修臉／修手」「一鍵去背」「Qwen 2.1 編輯」就會下載（基本版都有）；已經裝好的，到「設定」→「安裝與修復…」補勾再按一次安裝。</p>
     </div>
   </section>
@@ -864,6 +852,8 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
         <li>按 <kbd>/</kbd> 跳到搜尋框，可以搜提示詞、想法或種子。「篩選」可以挑模式、模型家族、LoRA、日期。</li>
         <li>圖多的時候會分頁：右上角選每頁 10／30／50／100 張，<kbd>←</kbd> <kbd>→</kbd> 換頁。</li>
         <li>刪掉的圖先進「回收區」，還救得回來。在回收區裡再刪，才會丟進 Windows 的資源回收筒。</li>
+        <li><b>相簿</b>：頂列「相簿」可以把圖分組收起來，一張圖可以放好幾本。按「多選」選好圖，再按「加入相簿…」，挑一本或輸入名字開新的。打開一本相簿可以改名、「移出相簿」（圖留在圖庫），也可以「刪除相簿（留圖）」或「一鍵刪除（連圖）」：後者會把裡面的圖一起移到回收區，還救得回來。</li>
+        <li>請 AI（熔爐、MCP）幫你跑測試圖時，請它帶上相簿名稱（<code>album</code>），畫好的圖會自動放進那本，看完整本一鍵刪掉就好。</li>
         <li>直接在 ComfyUI 畫的圖也會出現，篩選裡的模式叫「其他（ComfyUI）」。</li>
       </ul>
     </div>
