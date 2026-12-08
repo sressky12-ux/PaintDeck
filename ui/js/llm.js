@@ -102,7 +102,7 @@ function paintProfiles() {
     box.append(el("div", { class: "llm-card" },
       el("div", { class: "llm-card-h" }, el("b", {}, p.name), p.id === D.default ? el("span", { class: "llm-tag" }, "預設") : "",
         el("span", { class: "muted sm" }, providerName(p.provider))),
-      el("div", { class: "muted sm" }, `${p.model || "（還沒填模型）"}・${p.has_key ? "金鑰已設定" : "沒有金鑰"}・${visionText(p.vision)}`),
+      el("div", { class: "muted sm" }, `${p.model || "（還沒填模型）"}・${p.has_key ? "金鑰已設定" : "沒有金鑰"}・${visionText(p.vision)}${p.local_gpu ? (p.launch ? "・本機模型（繪匣管開關）" : "・本機模型") : ""}`),
       el("div", { class: "row gap wrap" },
         el("button", { class: "akey sm", type: "button", onclick: () => editProfile(p) }, "編輯"),
         el("button", { class: "akey sm", type: "button", onclick: () => testProfile(p.id) }, "測試"),
@@ -122,6 +122,9 @@ function editProfile(p) {
   F("lfName").value = p?.name || "";
   F("lfUrl").value = p?.url ?? (D.providers.find((x) => x.id === sel.value)?.url || "");
   F("lfModel").value = p?.model || "";
+  F("lfLocal").checked = p ? !!p.local_gpu : sel.value === "strata";
+  F("lfLaunch").value = p?.launch || "";
+  F("lfLaunchRow").hidden = !F("lfLocal").checked;
   F("lfKey").value = "";
   F("lfKey").placeholder = p?.has_key ? "已設定（要換才貼新的；清空按右邊）" : "貼上金鑰（加密存在這台電腦）";
   F("lfMsg").textContent = "";
@@ -131,7 +134,8 @@ function editProfile(p) {
 
 async function saveProfile(extra = {}) {
   const body = { id: F("lfId").value, provider: F("lfProvider").value, name: F("lfName").value.trim() || providerName(F("lfProvider").value),
-    url: F("lfUrl").value.trim(), model: F("lfModel").value.trim(), ...extra };
+    url: F("lfUrl").value.trim(), model: F("lfModel").value.trim(),
+    local_gpu: F("lfLocal").checked, launch: F("lfLocal").checked ? F("lfLaunch").value.trim() : "", ...extra };
   if (F("lfKey").value.trim()) body.key = F("lfKey").value.trim();
   const r = await api("/api/llm/profile", { json: body });
   F("lfId").value = r.id;
@@ -307,7 +311,13 @@ async function paintKeys() {
 
 export function init() {
   F("llmAdd").onclick = () => editProfile(null);
-  F("lfProvider").onchange = () => { const p = D.providers.find((x) => x.id === F("lfProvider").value); if (p && p.url) F("lfUrl").value = p.url; if (!F("lfName").value.trim()) F("lfName").value = p?.name || ""; };
+  F("lfProvider").onchange = () => {
+    const p = D.providers.find((x) => x.id === F("lfProvider").value);
+    if (p && p.url) F("lfUrl").value = p.url;
+    if (!F("lfName").value.trim()) F("lfName").value = p?.name || "";
+    if (p?.id === "strata") { F("lfLocal").checked = true; F("lfLaunchRow").hidden = false; }
+  };
+  F("lfLocal").onchange = () => { F("lfLaunchRow").hidden = !F("lfLocal").checked; };
   F("lfSave").onclick = async () => { try { await saveProfile(); F("lfMsg").textContent = "存好了"; } catch (e) { F("lfMsg").textContent = e.message; } };
   F("lfTest").onclick = async () => { try { const r = await saveProfile(); await testProfile(r.id); } catch (e) { F("lfMsg").textContent = e.message; } };
   F("lfClearKey").onclick = async () => { if (!F("lfId").value || !confirm("清掉這組的金鑰？")) return; try { await saveProfile({ key: "" }); F("lfMsg").textContent = "金鑰清掉了"; } catch (e) { F("lfMsg").textContent = e.message; } };

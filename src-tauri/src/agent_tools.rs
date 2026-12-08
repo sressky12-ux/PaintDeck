@@ -118,6 +118,8 @@ static DANGER: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"^/api/civitai/download$", "從 Civitai 下載檔案"),
         // 2026-10-29 下載中心：MCP 那邊（anima-tools.js 的 DANGER）同一天一起加
         (r"^/api/hub/download$", "從 C 站或魔塔下載模型檔"),
+        // 2026-12-08 下載清單：MCP 那邊（anima-tools.js 的 DANGER）同一天一起加
+        (r"^/api/downloads/retry$", "重新下載失敗或取消的模型檔"),
         (r"^/api/hub/modelscope$", "改魔塔金鑰"),
         // 2026-11-02 API 頁：MCP 那邊（anima-tools.js 的 DANGER）同一天一起加
         (r"^/api/llm/(profile|preset|routes)(/[a-z]+)?$", "改 API 頁的大模型連線、指令預設或對照表，或送一次測試（會花一點點 token）"),
@@ -538,6 +540,7 @@ mod tests {
         assert_eq!(lv("GET", "/api/skills", json!({})), Level::Normal);
         // 下載中心：下載、改金鑰要確認；搜尋、看金鑰有沒有填不用
         assert_eq!(lv("POST", "/api/hub/download", json!({})), Level::Confirm);
+        assert_eq!(lv("POST", "/api/downloads/retry", json!({})), Level::Confirm);
         assert_eq!(lv("POST", "/api/hub/modelscope", json!({})), Level::Confirm);
         assert_eq!(lv("GET", "/api/hub/modelscope", json!({})), Level::Normal);
         assert_eq!(lv("GET", "/api/hub/search", json!({})), Level::Normal);

@@ -780,6 +780,7 @@
     <select id="loraCategory" aria-label="用途分類"><option value="">全部分類</option></select>
     <select id="loraTag" aria-label="標籤"><option value="">常用標籤</option></select>
     <label class="check inline"><input type="checkbox" id="loraFav"> 只看收藏</label>
+    <select id="loraSort" aria-label="排序" title="LoRA 庫和生成頁的挑選視窗用同一個排序"><option value="fav">收藏優先＋名稱</option><option value="new">最新下載</option><option value="name">名稱 A→Z</option></select>
     <span class="vfd g" id="loraTotal"></span>
     <span class="grow"></span>
     <button class="akey sm" id="loraView" type="button" title="改成一行一個的列表">☰ 列表</button>
@@ -818,6 +819,11 @@
   </div>
   <div class="chips pad" id="hubTags" role="group" aria-label="魔塔的分類" hidden></div>
   <div class="muted sm pad" id="hubNote"></div>
+  <!-- 下載清單（js/hub.js 的 paintDl）：C 站 LoRA（/api/downloads）＋其他（/api/models/downloads）都列在這，換頁、重新搜尋也看得到；取消、重試、清除 -->
+  <details class="hub-dl" id="hubDl" open hidden>
+    <summary><b>下載清單</b> <span class="muted sm" id="hubDlSum"></span><span class="grow"></span><button class="akey sm" id="hubDlClear" type="button" title="從清單拿掉已經完成、失敗、取消的（不會動到檔案）">清除已結束</button></summary>
+    <div class="hub-dl-list" id="hubDlList"></div>
+  </details>
   <div class="lib-scroll">
     <div class="cards" id="hubGrid"></div>
     <div class="center"><button class="akey" id="hubMore" type="button" hidden>載入更多</button></div>
@@ -1576,6 +1582,10 @@
         <label class="llm-f wide">模型<input id="lfModel" class="sm" spellcheck="false" list="lfModels" placeholder="按「抓模型清單」挑，或自己打"></label>
         <datalist id="lfModels"></datalist>
         <label class="llm-f wide">金鑰<input id="lfKey" type="password" class="sm" autocomplete="off" spellcheck="false"></label>
+        <label class="llm-f wide"><span><input id="lfLocal" type="checkbox"> 本機模型（跟 ComfyUI 搶顯存）</span>
+          <small class="muted">改寫前先叫 ComfyUI 卸載模型。Strata、LM Studio、Ollama 這類跑在這台電腦的選這個</small></label>
+        <label class="llm-f wide" id="lfLaunchRow">啟動指令（選填）<input id="lfLaunch" class="sm" spellcheck="false" placeholder="例：&quot;C:\Strata\strata.exe&quot; serve">
+          <small class="muted">填了：改寫時沒開就由繪匣開、等它載好；按生成前繪匣會把它關掉讓出顯存（Strata 沒有卸載模型的 API，只能關程式）。沒填：只讓 ComfyUI 讓位，你自己開的不會被關</small></label>
         <div class="row gap wrap"><button class="akey sm go" id="lfSave" type="button">儲存</button><button class="akey sm" id="lfFetch" type="button" title="先儲存，再向服務商要模型清單">抓模型清單</button><button class="akey sm" id="lfTest" type="button" title="先儲存，再送一次測試：連得上、金鑰對、模型存在、看不看得到圖（會花一點點 token）">測試</button><button class="akey sm warn" id="lfClearKey" type="button">清掉金鑰</button><span class="sp"></span><button class="akey sm" id="lfClose" type="button">收起來</button></div>
         <div class="muted sm" id="lfMsg"></div>
       </div>
@@ -1979,7 +1989,7 @@
 <div class="modal" id="loraPicker" hidden>
   <div class="dialog wide">
     <div class="row between"><b id="lpTitle">選擇 LoRA 卡匣</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
-    <div class="row gap"><input type="search" id="lpQ" placeholder="搜尋…" aria-label="搜尋 LoRA"><label class="check inline"><input type="checkbox" id="lpTrig" checked> 自動加入觸發詞</label><span class="grow"></span><button class="akey sm" id="lpView" type="button">☰ 列表</button></div>
+    <div class="row gap"><input type="search" id="lpQ" placeholder="搜尋…" aria-label="搜尋 LoRA"><label class="check inline"><input type="checkbox" id="lpTrig" checked> 自動加入觸發詞</label><span class="grow"></span><select id="lpSort" class="sm" aria-label="排序" title="跟 LoRA 庫的排序同步"><option value="fav">收藏優先＋名稱</option><option value="new">最新下載</option><option value="name">名稱 A→Z</option></select><button class="akey sm" id="lpView" type="button">☰ 列表</button></div>
     <div class="cards compact" id="lpGrid"></div>
     <div class="row gap lp-foot" id="lpFoot" hidden><span class="muted sm" id="lpCount"></span><span class="grow"></span><button class="akey" id="lpAdd" type="button" disabled>加入</button></div>
   </div>

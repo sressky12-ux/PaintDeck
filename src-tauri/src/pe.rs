@@ -2930,6 +2930,13 @@ impl Service {
 
     /// 按下生成前呼叫：GPU／部分模式的 llama-server 占著顯存，ComfyUI 會爆或變很慢，先關掉（正在改寫就等它寫完）
     pub async fn release_for_generation(&self) -> bool {
+        // 繪匣自己開的本機模型服務（Strata 等）也關掉；正在改寫就等它寫完
+        if crate::localsvc::has_children() {
+            let _g = self.lock.lock().await;
+            crate::localsvc::release();
+        } else {
+            crate::localsvc::release();
+        }
         let Some(core) = self.core.clone() else {
             return false;
         };
@@ -4350,6 +4357,11 @@ impl Service {
 
     /// 外接 API 送一次（走使用者代理的 ext client）。有的模型不准關思考（GLM 5.3）或不認得 thinking 欄位：400 時拿掉再送一次
     async fn send_api(&self, r: &Remote, mut b: Value, em: &Emitter, zh: bool) -> Result<(String, String, Value), Fail> {
+        // 本機模型（Strata 等）：先讓 ComfyUI 讓出顯存，需要時由繪匣開服務（localsvc.rs）
+        if crate::localsvc::lookup(&r.base).is_some() {
+            em.emit("status", json!({"phase": "loading", "msg": "讓 ComfyUI 讓出顯存、等本機模型…"})).await?;
+            crate::localsvc::prepare(&r.base, &self.comfy, &self.http).await.map_err(Fail::Error)?;
+        }
         // 400 分階段撤回不相容的欄位；空回／拒答的重送跟外層格式檢查共用額度。
         let rewrite = take_rewrite_flag(&mut b);
         let mut added_safety = rewrite && crate::brains::add_gemini_settings(&mut b, &r.base, &r.provider);

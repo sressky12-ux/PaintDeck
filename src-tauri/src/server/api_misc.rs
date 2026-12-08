@@ -241,6 +241,19 @@ pub async fn lora_meta(State(app): State<Shared>, Body(body): Body) -> ApiResult
     ok(meta)
 }
 
+/// LoRA 什麼時候放進來的（Unix 秒）：建立時間和修改時間取晚的那個。
+/// 下載的檔＝下載完成那一刻（修改時間）；手動複製進來的檔 Windows 會保留舊的修改時間，要看建立時間
+pub(super) fn lora_added(roots: &[PathBuf], name: &str) -> Option<f64> {
+    let m = std::fs::metadata(lora_file(roots, name).ok()?).ok()?;
+    let secs = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64())
+    };
+    match (secs(m.created()), secs(m.modified())) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// LoRA 檔在哪：name 是 ComfyUI 清單裡的名字（可能帶子資料夾，例 `sub\x.safetensors`），只能指到 LoRA 資料夾裡面
 fn lora_file(roots: &[PathBuf], name: &str) -> Result<PathBuf, String> {
     // Windows 的 ComfyUI 給的 LoRA 名稱是 sub\x.safetensors；Linux 的 Path 不認 \，換成 /（..\ 一樣擋得到）
@@ -616,6 +629,53 @@ pub async fn downloads(State(app): State<Shared>) -> ApiResult {
         .cloned()
         .collect::<Vec<_>>();
     ok(json!(all))
+}
+
+/// 下載清單的一筆：{source: "civitai"（C 站 LoRA，id＝/api/downloads 的 key）| "models"（其他，id＝/api/models/downloads 的 id）, id}
+fn dl_target(body: &Value) -> Result<(String, String), super::ApiError> {
+    let source = body.get("source").and_then(Value::as_str).unwrap_or("").to_string();
+    let id = match body.get("id") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return Err(bad("缺少 id")),
+    };
+    if !matches!(source.as_str(), "civitai" | "models") {
+        return Err(bad("source 要是 civitai 或 models"));
+    }
+    Ok((source, id))
+}
+
+/// POST /api/downloads/cancel {source, id}：取消下載中的那一筆（下載到一半的部分會刪掉）
+pub async fn download_cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let (source, id) = dl_target(&body)?;
+    let done = if source == "civitai" {
+        app.civitai.cancel(&id)
+    } else {
+        super::api_models::cancel_download(id.parse().map_err(|_| bad("id 要是數字"))?)
+    };
+    if !done {
+        return Err(bad("這一筆已經不在下載中了"));
+    }
+    ok(json!({"ok": true}))
+}
+
+/// POST /api/downloads/retry {source, id}：失敗或取消的那一筆重新下載（.part 還在就接著下載），回 {ok, source, id（新的）}
+pub async fn download_retry(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let (source, id) = dl_target(&body)?;
+    let new = if source == "civitai" {
+        app.civitai.retry(&id).map(|k| json!(k))
+    } else {
+        super::api_models::retry_download(&app, id.parse().map_err(|_| bad("id 要是數字"))?).map(|i| json!(i))
+    };
+    let new = new.ok_or_else(|| bad("找不到這一筆的下載資料（生圖站重開過？）：請到下載中心重新按下載"))?;
+    ok(json!({"ok": true, "source": source, "id": new}))
+}
+
+/// POST /api/downloads/clear：兩份下載清單都拿掉已經結束（完成、失敗、取消）的
+pub async fn downloads_clear(State(app): State<Shared>) -> ApiResult {
+    app.civitai.clear_finished();
+    super::api_models::clear_finished_downloads();
+    ok(json!({"ok": true}))
 }
 
 #[cfg(test)]

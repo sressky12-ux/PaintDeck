@@ -1,6 +1,6 @@
 //! 狀態、設定、生成、任務面板、系統狀態（對照舊版 server.py 同名的函式）。
 use super::{api_bundle, api_wf, bad, blocking, internal, not_found, ok, ApiResult, Body, Shared, VERSION};
-use crate::families::{self, ANIMA, FAMILY_NAMES};
+use crate::families::{self, ANIMA, FAMILY_NAMES, MOSS};
 use crate::graphs;
 use crate::py::{self, now, truthy};
 use crate::settings;
@@ -116,6 +116,10 @@ pub(crate) async fn query_node_models(
                 }
             }
             m.insert("family".into(), json!(lfam[n.as_str()]));
+            // 放進來的時間：LoRA 庫「最新下載」排序用（遠端節點的 LoRA 本機沒有檔，不給）
+            if let Some(t) = (!is_remote).then(|| super::api_misc::lora_added(&lora_roots, n)).flatten() {
+                m.insert("added".into(), json!(t.round()));
+            }
             Value::Object(m)
         })
         .collect();
@@ -409,13 +413,19 @@ fn mmimage_defaults(p: &mut Map<String, Value>) {
     }
 }
 
-async fn snapref_capabilities(comfy: &crate::comfy::Comfy) -> Result<Value, super::ApiError> {
-    let node = match comfy.object_info("SnapRefSimple").await {
+async fn snapref_capabilities(comfy: &crate::comfy::Comfy, fam: &str) -> Result<Value, super::ApiError> {
+    // Anima 用 SnapRefSimple；MOSS 用 SnapRefMoss（沒有模式，權重在 models\snapref_moss）
+    let class = if fam == MOSS { "SnapRefMoss" } else { "SnapRefSimple" };
+    let node = match comfy.object_info(class).await {
         Ok(node) => node,
-        Err(e) if e.0.contains("沒有 SnapRefSimple 節點") => Value::Null,
+        Err(e) if e.0.contains(&format!("沒有 {class} 節點")) => Value::Null,
         Err(e) => return Err(bad(format!("無法讀取 SnapRef 節點資訊：{e}"))),
     };
     let mut options = graphs::snapref_options(&node);
+    if fam == MOSS {
+        options["family"] = json!(MOSS);
+        return Ok(options);
+    }
     // 官方節點在權重資料夾為空時仍會列出這個檔名。
     if options["adapters"] == json!(["snapref_v1a.safetensors"]) {
         let loras = comfy.options("LoraLoader", "lora_name").await.map_err(|e| bad(e.0))?;
@@ -424,15 +434,24 @@ async fn snapref_capabilities(comfy: &crate::comfy::Comfy) -> Result<Value, supe
     Ok(options)
 }
 
-pub async fn snapref(State(app): State<Shared>) -> ApiResult {
-    ok(snapref_capabilities(&app.comfy).await?)
+/// GET /api/snapref[?family=moss]
+pub async fn snapref(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
+    ok(snapref_capabilities(&app.comfy, q.get("family").map_or(ANIMA, String::as_str)).await?)
 }
 
 async fn prepare_snapref(app: &Shared, prep: &mut Prepared) -> Result<(), super::ApiError> {
+    if prep.flow.is_none() && prep.fam == MOSS && prep.p.get("mode") == Some(&json!("multiref")) {
+        let comfy = prep.p.get("node").and_then(Value::as_str).and_then(|id| app.pool.get(id))
+            .unwrap_or_else(|| app.comfy.clone());
+        graphs::resolve_moss_snapref(&mut prep.p, &snapref_capabilities(&comfy, MOSS).await?).map_err(build_error)?;
+        for k in ["width", "height"] {
+            if prep.p.get(k).is_none_or(Value::is_null) { return Err(bad(format!("SnapRef 缺少輸出尺寸：{k}"))); }
+        }
+    }
     if prep.flow.is_none() && prep.fam == ANIMA && prep.p.get("mode") == Some(&json!("multiref")) {
         let comfy = prep.p.get("node").and_then(Value::as_str).and_then(|id| app.pool.get(id))
             .unwrap_or_else(|| app.comfy.clone());
-        graphs::resolve_snapref(&mut prep.p, &snapref_capabilities(&comfy).await?).map_err(build_error)?;
+        graphs::resolve_snapref(&mut prep.p, &snapref_capabilities(&comfy, ANIMA).await?).map_err(build_error)?;
         let turbo = prep.p["model"].as_str().unwrap_or("").to_ascii_lowercase().contains("turbo");
         for (k, v) in [("steps", json!(if turbo { 10 } else { 20 })), ("cfg", json!(if turbo { 1.0 } else { 4.5 }))] {
             if prep.p.get(k).is_none_or(Value::is_null) { prep.p.insert(k.into(), v); }

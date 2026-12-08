@@ -594,6 +594,34 @@ impl Graph {
 /// LLLite：(patch 檔名, 控制圖, 遮罩, 強度, 開始, 結束)
 type Lllite = (&'static str, Ref, Option<Ref>, f64, f64, f64);
 
+/// MOSS 角色參考轉接器 SnapRef-Moss PRE1（社群 Apache-2.0，繪匣附帶節點 resources\extras\ComfyUI-SnapRef-Moss；
+/// 2026-12-08 實測 MOSS Base int8 也能用）。走多圖參考模式，跟 Anima 的 SnapRefSimple 共用 refs／snapref 欄位
+pub const SNAPREF_MOSS_ADAPTER: &str = "snapref_moss_v1_pre1_fp8.safetensors";
+pub const SNAPREF_MOSS_MAX: usize = 4;
+
+/// 多圖參考＋MOSS：refs 前 4 張（strength＝各張權重 0～2）、snapref.fidelity（0～1）、snapref.adapter；
+/// 不是這種情況或沒圖＝None
+fn moss_snapref(p: &Value) -> Option<Value> {
+    if s(p.get("mode"), "") != "multiref" {
+        return None;
+    }
+    let refs: Vec<(&str, f64)> = p.get("refs")?.as_array()?.iter()
+        .filter_map(|r| r["image"].as_str().filter(|x| !x.is_empty() && *x != "none").map(|x| (x, f(r.get("strength"), 1.0).clamp(0.0, 2.0))))
+        .take(SNAPREF_MOSS_MAX)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let cfg = &p["snapref"];
+    let mut kw = json!({"adapter": s(cfg.get("adapter"), SNAPREF_MOSS_ADAPTER), "strength": f(cfg.get("strength"), 1.0).clamp(0.0, 2.0),
+                        "fidelity": f(cfg.get("fidelity"), 1.0).clamp(0.0, 1.0)});
+    for (i, (img, w)) in refs.into_iter().enumerate() {
+        kw[format!("reference_{}", i + 1)] = json!(img);
+        kw[format!("weight_{}", i + 1)] = json!(w);
+    }
+    Some(kw)
+}
+
 fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     let model_name = s(p.get("model"), "");
     if g.sdxl() {
@@ -697,6 +725,12 @@ fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
         }
     }
     if g.moss() {
+        // SnapRef 接在 LoRA 後、取樣設定前（2026-12-08 實測的接法）
+        if let Some(mut kw) = moss_snapref(p) {
+            kw["model"] = m;
+            kw["vae"] = g.vae();
+            m = g.add("SnapRefMoss", kw);
+        }
         // 原生 MOSS 的時間步倍率是 1：不能用 ModelSamplingSD3（它固定乘 1000，2026-10-17 實測整張變雜訊），AuraFlow 這個是倍率 1
         m = g.add("ModelSamplingAuraFlow", json!({"model": m, "shift": MOSS_SHIFT}));
         // 官方：負面那一路跳過第 22 層（CFG 1 時沒有負面那一路，不用接）
@@ -1353,6 +1387,23 @@ pub fn resolve_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
     Ok(())
 }
 
+/// MOSS 多圖參考送出前：節點、權重要裝好；沒指定權重用第一個 snapref_moss 權重
+pub fn resolve_moss_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
+    if options["installed"] != true {
+        return err("ComfyUI 沒有 SnapRef-Moss 節點：重開繪匣會自動放進 custom_nodes，再重開 ComfyUI");
+    }
+    let adapters = options["adapters"].as_array().filter(|a| !a.is_empty())
+        .ok_or_else(|| GraphError(format!("沒有 SnapRef-Moss 權重：到「安裝與修復」補下載 MOSS（或手動放 {SNAPREF_MOSS_ADAPTER} 到 models\\snapref_moss）")))?;
+    let cfg = p.entry("snapref").or_insert_with(|| json!({})).as_object_mut()
+        .ok_or_else(|| GraphError("snapref 必須是物件".into()))?;
+    cfg.remove("mode");
+    let adapter = cfg.entry("adapter").or_insert_with(|| adapters[0].clone());
+    if !adapters.contains(adapter) {
+        return err(format!("找不到指定的 SnapRef-Moss 權重：{adapter}"));
+    }
+    Ok(())
+}
+
 fn snap_number(value: Option<&Value>, max: f64, label: &str) -> R<f64> {
     match value {
         None => Ok(1.0),
@@ -1668,11 +1719,22 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
             let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
             img = g.decode(&samples, w, h);
         }
+        "multiref" if g.moss() => {
+            let n = p["refs"].as_array().map_or(0, |a| a.iter().filter(|r| truthy(r.get("image"))).count());
+            if !(1..=SNAPREF_MOSS_MAX).contains(&n) {
+                return err(format!("MOSS 的角色參考（SnapRef）需要 1～{SNAPREF_MOSS_MAX} 張同一個角色的參考圖"));
+            }
+            let model = model_chain(&mut g, p, vec![]);
+            (w, h) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
+            let (pos, neg, lat) = (g.text(&prompt), g.text(&negative), g.empty_latent(w, h));
+            let samples = sample(&mut g, &model, &pos, &neg, &lat, p, seed, 1.0, None, (w, h));
+            img = g.decode(&samples, w, h);
+        }
         "multiref" if g.mmimage() => (img, w, h) = mmimage_graph(&mut g, p, input_dir, "multiref", &prompt, seed)?,
         "multiref" => {
             // 多圖參考（Qwen 2.1 最多 10 張；MiniMax H3 Image 走上方分支最多 16 張）
             if !q {
-                return err("多圖參考支援 Qwen 2.1、MiniMax H3 Image 與 Anima（SnapRef）模型，請先切換模型");
+                return err("多圖參考支援 Qwen 2.1、MiniMax H3 Image、Anima 與 MOSS（SnapRef）模型，請先切換模型");
             }
             let refs: Vec<&Value> = match p.get("refs") {
                 Some(Value::Array(a)) => a
@@ -2571,6 +2633,37 @@ mod tests {
     }
 
     #[test]
+    fn moss_multiref_uses_snapref_after_loras() {
+        // 2026-12-08 實測 SnapRef-Moss PRE1：MOSS Base int8 也能用；接在 LoRA 後、ModelSamplingAuraFlow 前
+        let dir = std::env::temp_dir();
+        let p = json!({"mode": "multiref", "family": "moss", "model": "moss_image_base_int8_convrot.safetensors", "prompt": "a girl", "negative": "",
+                       "seed": 1, "steps": 25, "cfg": 3, "sampler": "euler", "scheduler": "sgm_uniform", "width": 1536, "height": 1024,
+                       "loras": [{"name": "moss/style.safetensors", "strength": 0.8, "enabled": true}],
+                       "refs": [{"image": "face.png"}, {"image": "body.png", "strength": 0.5}],
+                       "snapref": {"fidelity": 0.7}});
+        let (n, info) = build(&p, &dir, 0).unwrap();
+        assert_eq!((info["width"].as_i64(), info["height"].as_i64()), (Some(1536), Some(1024)));
+        let (id, sr) = n.iter().find(|(_, v)| v["class_type"] == "SnapRefMoss").unwrap();
+        let i = &sr["inputs"];
+        assert_eq!((i["reference_1"].as_str(), i["reference_2"].as_str(), i["weight_2"].as_f64()), (Some("face.png"), Some("body.png"), Some(0.5)));
+        assert!(i.get("reference_3").is_none());
+        assert_eq!((i["strength"].as_f64(), i["fidelity"].as_f64(), i["adapter"].as_str()), (Some(1.0), Some(0.7), Some(SNAPREF_MOSS_ADAPTER)));
+        assert_eq!(n[i["model"][0].as_str().unwrap()]["class_type"], "LoraLoaderModelOnly");
+        let ms = n.values().find(|v| v["class_type"] == "ModelSamplingAuraFlow").unwrap();
+        assert_eq!(ms["inputs"]["model"][0].as_str(), Some(id.as_str()));
+        assert!(!n.values().any(|v| v["class_type"] == "VAEEncode"), "從空白畫");
+        // 一般文生圖就算帶了 refs 也不接
+        let mut t = p.clone();
+        t["mode"] = json!("txt2img");
+        let (n, _) = build(&t, &dir, 0).unwrap();
+        assert!(!n.values().any(|v| v["class_type"] == "SnapRefMoss"));
+        // 超過 4 張擋下
+        let mut many = p.clone();
+        many["refs"] = json!([{"image":"a.png"},{"image":"b.png"},{"image":"c.png"},{"image":"d.png"},{"image":"e.png"}]);
+        assert!(build(&many, &dir, 0).unwrap_err().0.contains("1～4"));
+    }
+
+    #[test]
     fn moss_img2img_and_no_multiref() {
         let dir = std::env::temp_dir();
         let img = dir.join("aw_test_moss_i2i.png");
@@ -2597,7 +2690,7 @@ mod tests {
         assert_eq!(n.values().find(|v| v["class_type"] == "KSampler").unwrap()["inputs"]["denoise"], 1.0);
         let mut m = p.clone();
         m["mode"] = json!("multiref");
-        assert!(build(&m, &dir, 0).unwrap_err().0.contains("支援 Qwen 2.1"));
+        assert!(build(&m, &dir, 0).unwrap_err().0.contains("SnapRef"), "MOSS 多圖參考走 SnapRef，沒給參考圖要擋");
         let _ = std::fs::remove_file(img);
     }
 

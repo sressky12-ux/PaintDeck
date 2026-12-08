@@ -63,6 +63,7 @@ MOSS 另外可給 `moss_te:"4b"`（文字編碼器改用 Qwen3.5-4B＋投影轉�
 | inpaint | 局部重繪 | `init_image`、`mask`（遮罩檔名，白色＝要重畫）、`denoise`（預設 1.0）、`inpaint:{method, area:"full"\|"masked", grow, blur, padding}`。**只重畫遮罩附近要寫 `area:"masked"`**，預設是整張 |
 | outpaint | 擴圖 | `init_image`、`outpaint:{top, bottom, left, right, feather}`（像素） |
 | multiref | Anima＋SnapRef 角色參考（1～8 張） | `refs:[{"image":"角色.png","strength":1}]`、`snapref:{"mode":"char","fidelity":1}`。模式有 `cs`（角色＋畫風）、`char`（角色）、`style`（畫風，需要 v2s）。Strength 0～2、Fidelity 0～1，預設都是 1。輸出取 `width`、`height`，提示詞只寫場景和動作。可指定 `snapref.adapter`，選項見 `GET /api/snapref`。省略 steps／cfg 時，turbo 用 10／1，其他模型用 20／4.5。 |
+| multiref | MOSS＋SnapRef-Moss 角色參考（同一個角色 1～4 張） | `refs:[{"image":"臉.png","strength":1},{"image":"全身.png"}]`（strength＝這張相對其他張的權重 0～2）、`snapref:{"fidelity":1, "strength"?:1}`（Fidelity 0～1：調低讓提示詞多一點空間；Strength 0～2 整體讀多少）。輸出取 `width`、`height`，從空白畫；提示詞只寫場景、動作、要換的衣服，長相交給參考圖。可掛 MOSS LoRA（畫風 LoRA 一起用最像）。權重 `models\snapref_moss\snapref_moss_v1_pre1_fp8.safetensors`（MOSS 包），節點 ComfyUI-SnapRef-Moss 由繪匣附帶。選項見 `GET /api/snapref?family=moss`。2026-12-08 實測：MOSS Base int8 可用；兩個不同角色放一起會融合成一個人 |
 | multiref | 多圖參考（qwen21 最多 10 張；mmimage 最多 16 張，提示詞用 `<Picture 1>`） | `refs:[{image, role?}]`（第 1 張決定構圖和尺寸）、`size_mode:"auto"`、`pixels`（輸出像素數，例如原圖寬×高）、`ref_pixels`。提示詞用 `<image1>`、`<image2>` 指名 |
 | upscale | 放大 | `init_image`、`upscale:{upscaler, scale, refine, denoise, hff?}`。`upscaler` 可傳 `steppe:wan21`（Anima／Qwen 2.1／Krea 2）、`steppe:flux2`（MOSS／FLUX.2）或 `steppe:auto` 走 ComfyUI-Steppe 一步潛空間放大（免二採、不改臉，`scale` 支援 2 或 4，`hff` 預設 0.9） |
 | sheet | 角色設定圖（多視圖） | `sheet:{req, ref, engine?("auto"\|"qwen21"\|"mmimage")}` |
@@ -150,6 +151,11 @@ ComfyUI 只讀它自己 input 資料夾裡的檔：
 - 不要的 LoRA：`POST /api/loras/delete {name}`（移到 `<資料>\待刪除\LoRA\`，不是真的刪；要確認；有任務在排隊時不給搬）。
 - 換 LoRA 預覽圖：上傳 `POST /api/loras/preview?name=<LoRA 檔名>&nsfw=1`（multipart，欄位一個圖檔；PNG／JPG／WebP，縮成長邊 640 的 JPEG 存成 `<資料>\previews\custom_<8 碼>.jpg`；`nsfw` 不給＝一般）；用圖庫的圖：`POST /api/loras/preview/set {name, id, nsfw?}`；換回原本（C 站抓的那張）：`POST /api/loras/preview/set {name, reset:true}`。原本的預覽圖記在備註的 `preview_orig`，不會被蓋掉；回傳 `{ok, meta}`。網頁：LoRA 庫卡片「換預覽圖」、圖拖到卡片上、生成結果／圖庫「設為 LoRA 預覽圖」。LoRA 庫和生成頁挑選視窗另有「☰ 列表」檢視。Anima 的加速 LoRA（檔名含 turbo）不在一般 LoRA 清單（`/api/state` 的 `models.loras`），在 `models.turbo_loras`；挑選視窗搜 turbo／加速／speed 會提示去生成頁和助手生圖設定的「加速」選單。
 - Civitai 搜尋：`GET /api/civitai/search?query=…&base=Anima&sort=Most Downloaded&period=AllTime&nsfw=1&tag=&cursor=`；下載：`POST /api/civitai/download {modelId, versionId, base}`（要確認），進度 `GET /api/downloads`。
+- **下載清單：取消、重試、清除**（網頁在下載中心上方的「下載清單」，2026-12-08 起）：兩份清單——C 站 LoRA 在 `GET /api/downloads`（陣列，每筆 `key`＝版本編號、`source:"civitai"`、`status` starting|downloading|done|error|cancelled、`done`、`total`、`name`、`file`、`error`、`started`），其他（下載中心的主模型／VAE、魔塔、貼網址、安裝清單的檔）在 `GET /api/models/downloads`（`{downloads:[{id, source:"models", status run|done|error|cancelled|need_kind, …}]}`）。
+  - 取消：`POST /api/downloads/cancel {source:"civitai"|"models", id}`（C 站用 key 字串，其他用數字 id）。只有下載中的能取消；取消後狀態 `cancelled`，**下載到一半的 .part 會刪掉**（斷線失敗的 .part 則留著等重試）。
+  - 重試：`POST /api/downloads/retry {source, id}` → `{ok, source, id}`（新的 id；C 站的 key 不變）。失敗、取消的都能重試，.part 還在就接著下載；生圖站重開過就沒有原本的參數，要回下載中心重新按。屬「下載大檔」，要確認。
+  - 清除：`POST /api/downloads/clear`：兩份清單都拿掉已經結束的（不動檔案）。
+- LoRA 清單（`GET /api/state` 的 `models.loras`）每筆多 `added`（Unix 秒，檔案放進來的時間＝建立／修改時間取晚的；遠端節點的沒有），LoRA 庫「最新下載」排序用。
 - 模型總覽：`GET /api/models/inventory`；外部模型資料夾 `GET /api/models/dirs`。
 - 下載中心（C 站／魔塔 ModelScope／RunningHub，網頁的「下載中心」）：`GET /api/hub/sources`（來源、各來源的種類、站內家族、金鑰有沒有填）；搜尋 `GET /api/hub/search?source=civitai|modelscope|runninghub&kind=lora|model|vae|workflow&q=&family=anima|qwen21|moss|sdxl…&sort=&page=|cursor=&nsfw=1&tag=`（每筆有 family、usable＝生圖站內建流程畫得了、installed、cover、images＝最多 6 張樣張 {url, nsfw}、triggers、likes；魔塔另有 gens＝用它生過幾張圖、base＝作者標的底模名稱、family_guess＝魔塔沒有 Anima 標籤、看名字猜是 Anima（作者常標成 SD 1.5／SDXL）；魔塔的 `sort`＝popular（預設）|newest|recommend|stars，recommend、stars 翻頁會重複、跳過一些（魔塔本身的問題），要整批翻完用 popular 或 newest；`tag` 只有魔塔吃，是分類標籤代號，清單在 `GET /api/hub/tags?source=modelscope` → `{tags:[{tag, label, group}]}`，魔塔只有一小部分模型有標分類，配底模常常搜不到；魔塔的檔案清單另查 `GET /api/hub/files?source=modelscope&id=作者/名稱`）；下載 `POST /api/hub/download {source, id, kind, family, base, version, title, triggers, file:{name, path, size, sha256, url}}`（要確認；C 站 LoRA 進度在 ws 的 download 事件，其他在 `GET /api/models/downloads`，有 SHA256 會核對）；工作流檔 `POST /api/hub/workflow {source, id, version?}` → `{file_name, data_b64}`，再用 `POST /api/image/workflows` 匯入（回應的 `missing_models` 是這台沒有的模型）；在 RunningHub 跑 `POST /api/hub/rh_run {id, prompt?, image?, dry?}`（花 RH 幣、要確認；先用 dry:true 看懂了什麼、每秒幾個幣），停止 `POST /api/hub/rh_stop {task}`，進度是 ws 的 hubrun 事件；魔塔金鑰 `GET,POST /api/hub/modelscope {key}`（改要確認）、`POST /api/hub/modelscope/test`。
 - 匯入的生圖工作流：`GET /api/image/workflows`；影片工作流：`GET /api/video/workflows`。
@@ -447,7 +453,7 @@ KohakuMoss 採 Apache 2.0 加命名條款，衍生產品名稱須含 Kohaku，�
 | 生圖助手 | `POST /api/agent/base/model {id, model}`（助手頁直接換生圖模型，步數等照家族預設；Anima 換 Anima 時加速 LoRA 照開；MOSS 換 MOSS 時固定 LoRA 裡有 `moss_speed_dmd` 就保持 10 步。助手頁的生圖設定另有「加速」選單，改的是 `settings.base.turbo_lora`＋步數、CFG；輸入框下面的「⚡ 加速」開關（`#agSpeed`）Anima 一樣改 `turbo_lora`，MOSS 是在 `settings.base.loras` 加／拿 DMD 加速 LoRA 0.35＋10／25 步；都走 `/api/agent/session/settings`）；`POST /api/agent/loras/learn {base, brain?, names?, redo?, probe?}`（讓助手認識 LoRA：讀說明、必要時試畫比較，沒預覽圖的順便存預覽）、`POST /api/agent/loras/stop` |
 | 雲端閒置自動關機 | `POST /api/agent/cloud/idle {minutes}`（確認；5～240 分鐘） |
 | Civitai 底模清單 | `GET /api/civitai/bases`（搜尋篩選用的 base model 名稱） |
-| 下載中心 | `GET /api/hub/sources`、`GET /api/hub/search`、`GET /api/hub/files`、`GET /api/hub/tags`、`POST /api/hub/download`（確認）、`POST /api/hub/workflow`、`POST /api/hub/rh_run`（花錢、確認）、`POST /api/hub/rh_stop`、`GET,POST /api/hub/modelscope`（改要確認）、`POST /api/hub/modelscope/test`；細節看「LoRA、模型、Civitai」那節 |
+| 下載中心 | `GET /api/hub/sources`、`GET /api/hub/search`、`GET /api/hub/files`、`GET /api/hub/tags`、`POST /api/hub/download`（確認）、`POST /api/hub/workflow`、`POST /api/hub/rh_run`（花錢、確認）、`POST /api/hub/rh_stop`、`GET,POST /api/hub/modelscope`（改要確認）、`POST /api/hub/modelscope/test`、下載清單 `POST /api/downloads/cancel`、`POST /api/downloads/retry`（確認）、`POST /api/downloads/clear`；細節看「LoRA、模型、Civitai」那節 |
 | 讀圖片參數 | `POST /api/image/meta`（multipart 一個圖檔，不存檔）→ `{params, source, workflow, notes}`。看得懂生圖站、ComfyUI（含 SamplerCustomAdvanced／CFGGuider、Qwen 文字編碼、Primitive 文字）、WebUI／C 站原圖（PNG 的 parameters、JPEG／WebP 的 EXIF UserComment）、NovelAI、SwarmUI、Fooocus；`source` 是 anima／comfyui／webui／novelai／other，`workflow`＝圖裡有 ComfyUI 工作流（可用 `POST /api/image/workflows` 的 data_b64 匯入）。WebUI 的模型、LoRA 名稱沒有副檔名，要自己對到這台的檔。`/api/upload` 回的 `params` 也是同一套 |
 | 資產庫的圖 | `POST /api/assets/{id}/apply`、`POST /api/assets/{id}/to_input`、`GET /api/assets/file/{name}` |
 | 提示詞庫排序 | `POST /api/lib/order {ids}`、`POST /api/lib/folder`、`POST /api/lib/used` |
@@ -481,6 +487,7 @@ KohakuMoss 採 Apache 2.0 加命名條款，衍生產品名稱須含 Kohaku，�
 - 同一個 ComfyUI 同時載 Anima＋Qwen 會把 32GB 記憶體吃光卡住：換家族前 `POST /api/free`（漫畫台、生成會自己處理大部分情況）。
 - 影片生成前會自動釋放顯存，第一次載入模型比較久（幾十秒到幾分鐘）。
 - AI 改寫的 llama-server 吃 5～6GB 顯存，按生成前生圖站會自動關掉它。
+- API 頁的連線勾「本機模型」（Strata、LM Studio、Ollama 這類跑在同一台的 OpenAI 相容服務；服務商選「Strata（本機）」會自動勾，網址 `http://127.0.0.1:8080/v1`）：改寫前先叫 ComfyUI `/free` 讓出顯存（生過圖後第一次改寫才等）。填了「啟動指令」（`POST /api/llm/profile` 的 `launch`、`local_gpu:true`）時，服務沒開由繪匣開、等 `/models` 回應（最多 5 分鐘），按生成前把繪匣開的那個整棵程序關掉（Strata 沒有卸載模型的 API）；使用者自己開的不碰。
 - 9B 小模型分不清左右、會漏看，精細的判斷用 35B 或你自己看圖。
 
 

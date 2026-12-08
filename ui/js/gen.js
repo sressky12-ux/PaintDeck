@@ -98,7 +98,8 @@ function snapSamplerDefaults() {
   if (!samplerSpecified.steps) F("steps").value = turbo ? 10 : 20;
   if (!samplerSpecified.cfg) F("cfg").value = turbo ? 1 : 4.5;
 }
-const snapActive = () => fam() === "anima" && S.mode === "img2img" && effectiveMode() === "multiref";
+const SNAP_FAMS = ["anima", "moss"]; // Anima＝SnapRefSimple；MOSS＝SnapRef-Moss（沒有模式、最多 4 張）
+const snapActive = () => SNAP_FAMS.includes(fam()) && S.mode === "img2img" && effectiveMode() === "multiref";
 
 function drawSnapControls() {
   const reason = !snapCaps ? "正在讀取 SnapRef 模式…" : snapCaps.error ||
@@ -106,6 +107,7 @@ function drawSnapControls() {
   F("snapStatus").textContent = reason;
   F("snapStatus").hidden = !reason;
   for (const b of $$("[data-snap]")) {
+    b.hidden = fam() === "moss";
     const incompatible = b.dataset.snap === "style" && snapSettings.adapter &&
       !snapCaps?.style_adapters?.includes(snapSettings.adapter);
     b.disabled = !!reason || incompatible || !snapCaps.modes.includes(b.dataset.snap);
@@ -118,18 +120,18 @@ function drawSnapControls() {
 
 function syncSnapPanel() {
   const active = snapActive();
-  F("snapUse").hidden = fam() !== "anima" || S.mode !== "img2img";
+  F("snapUse").hidden = !SNAP_FAMS.includes(fam()) || S.mode !== "img2img";
   F("snapEnable").classList.toggle("on", active);
   F("snapRedraw").classList.toggle("on", !active);
   F("snapRedraw").disabled = refs.get().length > 1;
   F("snapRedraw").title = F("snapRedraw").disabled ? "請先移除第 2 張以後的參考圖" : "";
   F("snapPanel").hidden = !active;
-  F("snapChar").disabled = refs.get().length >= 8;
+  F("snapChar").disabled = refs.get().length >= refs.maxRefs(fam());
   if (active && !snapVisible) {
     beforeSnap = { model: F("model").value, steps: F("steps").value, cfg: F("cfg").value };
-    snapSamplerDefaults();
+    if (fam() === "anima") snapSamplerDefaults();
     snapCaps = null;
-    api("/api/snapref").then(c => { snapCaps = c; drawSnapControls(); })
+    api("/api/snapref?family=" + fam()).then(c => { snapCaps = c; drawSnapControls(); })
       .catch(e => { snapCaps = { error: e.message }; drawSnapControls(); });
   }
   if (!active && snapVisible && beforeSnap?.model === F("model").value) {
@@ -1070,6 +1072,7 @@ export function effectiveMode() {
     return n >= 2 ? "multiref" : "img2img";
   }
   if (f === "anima") return snapEnabled || n >= 2 ? "multiref" : "img2img";
+  if (f === "moss") return snapEnabled ? "multiref" : "img2img"; // MOSS 只有開了角色參考才走多圖
   if (f === "qwen21" || f === "mmimage") return n >= 2 ? "multiref" : "img2img";
   return "img2img";
 }
@@ -1839,7 +1842,7 @@ export function applyParams(p, withMode = true) {
   if (p.layout?.length) F("layBox").open = true;
   renderLoras(); modelHint();
   for (const o of $$("#page-gen output, #page-taglib output, #capLayer output")) { const inp = o.closest("label, div, section")?.querySelector("input[type=range]"); if (inp) o.textContent = inp.value; }
-  snapEnabled = p.mode === "multiref" && fam() === "anima";
+  snapEnabled = p.mode === "multiref" && SNAP_FAMS.includes(fam());
   snapSettings = { mode: "cs", fidelity: 1, ...p.snapref };
   if (p.mode === "multiref" && p.refs) {
     const list = p.refs.map(r => ({ ...r, name: r.image, role: r.role || "person" }));

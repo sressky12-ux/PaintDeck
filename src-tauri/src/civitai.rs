@@ -11,7 +11,9 @@ use crate::dl;
 use crate::hub::Hub;
 use regex::Regex;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -165,6 +167,17 @@ pub struct Civitai {
     http: reqwest::Client,
     /// versionId（或 modelId）→ 下載狀態，保留加入順序
     pub downloads: Mutex<Map<String, Value>>,
+    /// 下載 key → 取消旗標＋重試要的參數（模型編號、版本、底模、檔名）
+    jobs: Mutex<HashMap<String, (Arc<AtomicBool>, Req)>>,
+}
+
+/// 重新下載要的參數
+#[derive(Clone)]
+struct Req {
+    model: i64,
+    version: Option<i64>,
+    base: String,
+    file: Option<String>,
 }
 
 impl Civitai {
@@ -192,6 +205,7 @@ impl Civitai {
             settings_path: settings_path.to_path_buf(),
             http,
             downloads: Mutex::new(Map::new()),
+            jobs: Mutex::new(HashMap::new()),
         })
     }
 
@@ -355,22 +369,68 @@ impl Civitai {
             ) {
                 return key;
             }
+            // 重新下載：舊的那筆拿掉再放到最後（清單照開始的順序）
+            all.shift_remove(&key);
             all.insert(
                 key.clone(),
-                json!({"key": key, "status": "starting", "name": "", "done": 0, "total": 0}),
+                json!({"key": key, "source": "civitai", "status": "starting", "name": "", "done": 0, "total": 0,
+                       "started": crate::py::now()}),
             );
         }
+        let stop = Arc::new(AtomicBool::new(false));
+        let req = Req { model: model_id, version: version_id, base: base.to_string(), file: file.clone() };
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), (stop.clone(), req));
         let (me, k, b) = (self.clone(), key.clone(), base.to_string());
         tokio::spawn(async move {
-            if let Err(e) = me.download(model_id, version_id, &k, &b, file.as_deref()).await {
+            if let Err(e) = me.download(model_id, version_id, &k, &b, file.as_deref(), &stop).await {
+                let cancelled = stop.load(Ordering::SeqCst);
                 let st = me.update(&k, |s| {
-                    s.insert("status".into(), json!("error"));
-                    s.insert("error".into(), json!(e));
+                    s.insert("status".into(), json!(if cancelled { "cancelled" } else { "error" }));
+                    s.insert("error".into(), json!(if cancelled { "已取消".to_string() } else { e }));
                 });
                 me.broadcast(&st);
             }
         });
         key
+    }
+
+    /// 取消下載中的那一筆（已經下載的部分會刪掉）；不是下載中的回 false
+    pub fn cancel(&self, key: &str) -> bool {
+        let running = matches!(
+            self.downloads.lock().unwrap_or_else(|e| e.into_inner()).get(key).and_then(|s| s["status"].as_str()),
+            Some("starting" | "downloading")
+        );
+        if !running {
+            return false;
+        }
+        if let Some((stop, _)) = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+            stop.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    /// 失敗或取消的那一筆重新下載（有 .part 的話接著下載）；找不到原本的參數回 None
+    pub fn retry(self: &Arc<Self>, key: &str) -> Option<String> {
+        let req = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|(_, r)| r.clone())?;
+        Some(self.start_download_file(req.model, req.version, &req.base, req.file))
+    }
+
+    /// 從清單拿掉已經結束（完成、失敗、取消）的那幾筆
+    pub fn clear_finished(&self) {
+        let mut all = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<String> = all
+            .iter()
+            .filter(|(_, v)| !matches!(v["status"].as_str(), Some("starting" | "downloading")))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &gone {
+            all.shift_remove(k);
+        }
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        for k in &gone {
+            jobs.remove(k);
+        }
     }
 
     async fn download(
@@ -380,10 +440,14 @@ impl Civitai {
         key: &str,
         base: &str,
         file: Option<&str>,
+        stop: &AtomicBool,
     ) -> Result<(), String> {
         let m = self
             .get_json(&format!("{API}/models/{model_id}"), &[])
             .await?;
+        if stop.load(Ordering::SeqCst) {
+            return Err("已取消".into());
+        }
         let v = version_for(&m, base, version_id)
             .ok_or_else(|| format!("這個模型沒有 {base} 版本"))?
             .clone();
@@ -425,9 +489,10 @@ impl Civitai {
             let tag = v["id"].as_i64().map(|i| i.to_string());
             let job = dl::Job {
                 tag: tag.as_deref(),
+                cancel: Some(stop),
                 ..dl::Job::new(&self.http, &url)
             };
-            dl::fetch(&job, dl::Dest::Path(dest.clone()), &mut |done, total| {
+            let r = dl::fetch(&job, dl::Dest::Path(dest.clone()), &mut |done, total| {
                 let st = self.update(key, |s| {
                     s.insert("done".into(), json!(done));
                     if let Some(t) = total {
@@ -436,7 +501,14 @@ impl Civitai {
                 });
                 self.broadcast(&st);
             })
-            .await?;
+            .await;
+            if let Err(e) = r {
+                // 使用者按了取消：下載到一半的 .part 一起丟掉（斷線失敗的留著，重試會接著下載）
+                if stop.load(Ordering::SeqCst) {
+                    let _ = tokio::fs::remove_file(dl::part_path(&dest, tag.as_deref())).await;
+                }
+                return Err(e);
+            }
         }
         // 觸發詞、說明、預覽圖（尺度最低的那張）
         let mut imgs: Vec<&Value> = v["images"]

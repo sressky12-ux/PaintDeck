@@ -30,6 +30,7 @@ pub mod image_wf;
 pub mod imgmeta;
 pub mod job;
 pub mod launcher;
+pub mod localsvc;
 pub mod lora_cover;
 pub mod modelhub;
 pub mod maint;

@@ -22,7 +22,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 
 pub(super) fn models_root(app: &Shared) -> PathBuf {
@@ -455,6 +456,90 @@ fn dl_set(id: u64, f: impl FnOnce(&mut Map<String, Value>)) {
     }
 }
 
+/// 下載 id → 取消旗標（dl::Job.cancel）
+static STOPS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+/// 下載 id → 重新下載要的參數（下載清單的「重試」）
+static RETRY: Mutex<Vec<(u64, Retry)>> = Mutex::new(Vec::new());
+
+#[derive(Clone)]
+enum Retry {
+    /// 貼網址下載
+    Url { url: String, kind: String },
+    /// 下載中心（C 站主模型／VAE、魔塔）
+    Known { k: Known, mismatch: Option<&'static str> },
+    /// 位置、大小已知的檔（讀圖用的 mmproj 之類）
+    To { url: String, dest: PathBuf, size: u64, sha256: Option<String> },
+}
+
+fn stop_flag(id: u64) -> Arc<AtomicBool> {
+    let mut g = STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, f)) = g.iter().find(|(i, _)| *i == id) {
+        return f.clone();
+    }
+    let f = Arc::new(AtomicBool::new(false));
+    g.push((id, f.clone()));
+    f
+}
+
+fn remember_retry(id: u64, r: Retry) {
+    let mut g = RETRY.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|(i, _)| *i != id);
+    g.push((id, r));
+}
+
+/// 下載沒成功：使用者按了取消＝狀態 cancelled，下載到一半的 .part 一起刪掉；其他失敗＝error（.part 留著，重試接著下載）
+fn dl_fail(id: u64, e: String) {
+    let cancelled = stop_flag(id).load(Ordering::SeqCst);
+    dl_set(id, |d| {
+        d.remove("note");
+        if cancelled {
+            if let Some(p) = d.get("_part").and_then(Value::as_str) {
+                let _ = std::fs::remove_file(p);
+            }
+            d.insert("status".into(), json!("cancelled"));
+            d.insert("error".into(), json!("已取消"));
+        } else {
+            d.insert("status".into(), json!("error"));
+            d.insert("error".into(), json!(e));
+        }
+    });
+}
+
+/// 取消下載中的那一筆；不是下載中的回 false
+pub(super) fn cancel_download(id: u64) -> bool {
+    let running = DLS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| d["id"] == id && d["status"] == "run");
+    if running {
+        stop_flag(id).store(true, Ordering::SeqCst);
+    }
+    running
+}
+
+/// 失敗、取消的那一筆重新下載（.part 還在就接著下載），回傳新的 id；沒有可重試的參數回 None
+pub(super) fn retry_download(app: &Shared, id: u64) -> Option<u64> {
+    let r = RETRY.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, r)| r.clone())?;
+    if DLS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| d["id"] == id && d["status"] == "run") {
+        return Some(id);
+    }
+    // 舊的那筆從清單拿掉（新的一筆會接在最後）
+    DLS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d["id"] != id);
+    RETRY.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| *i != id);
+    Some(match r {
+        Retry::Url { url, kind } => start_url_download(app, url, kind),
+        Retry::Known { k, mismatch } => start_known_download(app, k, None, mismatch),
+        Retry::To { url, dest, size, sha256 } => download_to(url, dest, size, sha256),
+    })
+}
+
+/// 從清單拿掉已經結束（完成、失敗、取消）的那幾筆
+pub(super) fn clear_finished_downloads() {
+    let mut g = DLS.lock().unwrap_or_else(|e| e.into_inner());
+    let gone: Vec<u64> = g.iter().filter(|d| d["status"] != "run").filter_map(|d| d["id"].as_u64()).collect();
+    g.retain(|d| d["status"] == "run");
+    drop(g);
+    RETRY.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| !gone.contains(i));
+    STOPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| !gone.contains(i));
+}
+
 /// 網頁上的網址 → 真的下載網址。Hugging Face 的 /blob/ 換 /resolve/；Civitai 模型頁換成下載 API
 pub fn download_url(raw: &str) -> Result<String, String> {
     let u = reqwest::Url::parse(raw.trim()).map_err(|_| "網址看不懂：要是 https:// 開頭的完整網址".to_string())?;
@@ -519,13 +604,18 @@ fn dl_begin_tagged(url: &str, tag: String) -> (u64, bool) {
             return (old, true);
         }
     }
-    let id = g.iter().filter_map(|d| d["id"].as_u64()).max().unwrap_or(0) + 1;
+    // 編號一路往上數、不重用：清除或重試把舊紀錄拿掉之後，網頁手上的舊編號不會對到新的下載
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::SeqCst).max(g.iter().filter_map(|d| d["id"].as_u64()).max().unwrap_or(0) + 1);
     running.retain(|(t, _)| *t != tag);
     running.push((tag, id));
+    STOPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| *i != id);
     // 網址只留給人看的部分（不會有金鑰：Civitai 金鑰放在標頭）
     let shown = reqwest::Url::parse(url).map(|u| format!("{}{}", u.host_str().unwrap_or(""), u.path())).unwrap_or_default();
     let mut m = Map::new();
     m.insert("id".into(), json!(id));
+    m.insert("source".into(), json!("models"));
+    m.insert("started".into(), json!(crate::py::now()));
     m.insert("url".into(), json!(shown));
     m.insert("status".into(), json!("run"));
     m.insert("done".into(), json!(0));
@@ -541,25 +631,21 @@ pub(crate) fn download_to(url: String, dest: PathBuf, size: u64, sha256: Option<
     if already {
         return id;
     }
+    remember_retry(id, Retry::To { url: url.clone(), dest: dest.clone(), size, sha256: sha256.clone() });
     let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     dl_set(id, |d| {
         d.insert("name".into(), json!(name));
         d.insert("total".into(), json!(size));
     });
     tokio::spawn(async move {
-        let r = fetch_to(id, &url, &dest, size, sha256.as_deref()).await;
-        dl_set(id, |d| match r {
-            Ok(()) => {
+        match fetch_to(id, &url, &dest, size, sha256.as_deref()).await {
+            Ok(()) => dl_set(id, |d| {
                 d.remove("note"); // 「核對中」只在下載中顯示
                 d.insert("status".into(), json!("done"));
                 d.insert("result".into(), json!({"placed": true, "path": dest.to_string_lossy(), "name": name}));
-            }
-            Err(e) => {
-                d.remove("note");
-                d.insert("status".into(), json!("error"));
-                d.insert("error".into(), json!(e));
-            }
-        });
+            }),
+            Err(e) => dl_fail(id, e),
+        }
     });
     id
 }
@@ -599,7 +685,11 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
         .build()
         .map_err(|e| e.to_string())?;
     let tmp = PathBuf::from(format!("{}.verify", dest.display()));
-    let job = dl::Job { size: Some(size), ..dl::Job::new(&client, url) };
+    let stop = stop_flag(id);
+    dl_set(id, |d| {
+        d.insert("_part".into(), json!(dl::part_path(&tmp, None).to_string_lossy()));
+    });
+    let job = dl::Job { size: Some(size), cancel: Some(&stop), ..dl::Job::new(&client, url) };
     dl::fetch(&job, dl::Dest::Path(tmp.clone()), &mut |done, total| {
         dl_set(id, |d| {
             d.insert("done".into(), json!(done));
@@ -626,12 +716,18 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
 pub async fn download(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let url = download_url(body["url"].as_str().unwrap_or("")).map_err(bad)?;
     let kind = body["kind"].as_str().unwrap_or("").to_string();
+    ok(json!({"ok": true, "id": start_url_download(&app, url, kind)}))
+}
+
+/// 貼網址下載的本體（重試也走這裡）：回傳下載清單的 id
+fn start_url_download(app: &Shared, url: String, kind: String) -> u64 {
     let (id, already) = dl_begin(&url);
     if already {
-        return ok(json!({"ok": true, "id": id}));
+        return id;
     }
+    remember_retry(id, Retry::Url { url: url.clone(), kind: kind.clone() });
     let key = settings::civitai_key(&settings::load(&app.paths.settings));
-    let (dir, models) = (incoming(&app), models_root(&app));
+    let (dir, models) = (incoming(app), models_root(app));
     tokio::spawn(async move {
         // 以前失敗留下的 .part 留著等續傳，不自動刪（規則：不刪使用者硬碟上的檔；dl::sweep 留著備用）
         let r = fetch(id, &url, &key, &dir).await;
@@ -646,13 +742,10 @@ pub async fn download(State(app): State<Shared>, Body(body): Body) -> ApiResult 
                     d.insert("result".into(), res);
                 });
             }
-            Err(e) => dl_set(id, |d| {
-                d.insert("status".into(), json!("error"));
-                d.insert("error".into(), json!(e));
-            }),
+            Err(e) => dl_fail(id, e),
         }
     });
-    ok(json!({"ok": true, "id": id}))
+    id
 }
 
 /// 下載到 dir 裡（先寫 檔名.記號.part，下載完才改名）。斷線會自動接著下載，用法和重試規則見 dl.rs；
@@ -666,10 +759,12 @@ async fn fetch(id: u64, url: &str, civitai_key: &str, dir: &Path) -> Result<Path
         .build()
         .map_err(|e| e.to_string())?;
     let tag = dl::tag(url);
+    let stop = stop_flag(id);
     let job = dl::Job {
         // Civitai 的金鑰放在標頭（dl 只會送給 civitai.com），不在網址裡
         bearer: Some(civitai_key).filter(|k| !k.is_empty() && url.contains("civitai.com")),
         tag: Some(&tag),
+        cancel: Some(&stop),
         ..dl::Job::new(&client, url)
     };
     // 檔名要看伺服器的回應（Content-Disposition、轉址後網址的最後一段）才知道
@@ -687,6 +782,7 @@ async fn fetch(id: u64, url: &str, civitai_key: &str, dir: &Path) -> Result<Path
         dl_set(id, |d| {
             d.insert("name".into(), json!(name));
             d.insert("total".into(), json!(h.total));
+            d.insert("_part".into(), json!(dl::part_path(&dir.join(&name), Some(&tag)).to_string_lossy()));
         });
         Ok(dir.join(&name))
     }));
@@ -702,6 +798,7 @@ async fn fetch(id: u64, url: &str, civitai_key: &str, dir: &Path) -> Result<Path
 }
 
 /// 下載中心（api_hub）要下載的一個檔：網址、檔名、大小、SHA256 都是來源（C 站、魔塔）的清單給的
+#[derive(Clone)]
 pub(crate) struct Known {
     pub url: String,
     pub name: String,
@@ -738,6 +835,7 @@ pub(super) fn start_known_download(app: &Shared, k: Known, done: Option<OnPlaced
     if already {
         return id;
     }
+    remember_retry(id, Retry::Known { k: k.clone(), mismatch });
     let name = super::basename(&k.name);
     dl_set(id, |d| {
         d.insert("name".into(), json!(name));
@@ -764,11 +862,7 @@ pub(super) fn start_known_download(app: &Shared, k: Known, done: Option<OnPlaced
                     d.insert("result".into(), res);
                 });
             }
-            Err(e) => dl_set(id, |d| {
-                d.remove("note");
-                d.insert("status".into(), json!("error"));
-                d.insert("error".into(), json!(e));
-            }),
+            Err(e) => dl_fail(id, e),
         }
     });
     id
@@ -786,7 +880,12 @@ async fn fetch_known(id: u64, k: &Known, dest: &Path, mismatch: Option<&str>) ->
         .build()
         .map_err(|e| e.to_string())?;
     let tag = dl::tag(&k.url);
+    let stop = stop_flag(id);
+    dl_set(id, |d| {
+        d.insert("_part".into(), json!(dl::part_path(dest, Some(&tag)).to_string_lossy()));
+    });
     let job = dl::Job {
+        cancel: Some(&stop),
         bearer: k.bearer.as_deref(),
         cookie: k.cookie.as_deref(),
         // 自訂核對會在傳輸完成後驗大小，讓錯檔走同一條清除與錯誤回報流程。
@@ -828,7 +927,13 @@ async fn fetch_known(id: u64, k: &Known, dest: &Path, mismatch: Option<&str>) ->
 
 pub async fn downloads() -> ApiResult {
     let g = DLS.lock().unwrap_or_else(|e| e.into_inner());
-    ok(json!({"downloads": g.iter().rev().take(30).cloned().collect::<Vec<_>>()}))
+    let list: Vec<Map<String, Value>> = g
+        .iter()
+        .rev()
+        .take(30)
+        .map(|d| d.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), v.clone())).collect())
+        .collect();
+    ok(json!({"downloads": list}))
 }
 
 pub(super) fn any_downloading() -> bool {

@@ -19,6 +19,8 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("kimi", "Kimi（月之暗面）", "https://api.moonshot.cn/v1"),
     ("qwen", "通義千問（百煉）", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
     ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+    // 本機推論引擎（mach10x/strata，跑 Qwen4 等），OpenAI 相容、預設 8080；選它會自動勾「本機模型」
+    ("strata", "Strata（本機）", "http://127.0.0.1:8080/v1"),
     ("custom", "自訂", ""),
 ];
 
@@ -40,6 +42,9 @@ pub struct Profile {
     pub model: String,
     pub key: Option<String>,
     pub vision: Option<VisionSeen>,
+    /// 本機模型（跟 ComfyUI 搶顯存）：改寫前讓 ComfyUI 讓出顯存；有 launch 時繪匣負責開、生圖前關（localsvc.rs）
+    pub local_gpu: bool,
+    pub launch: String,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -81,7 +86,8 @@ impl Profile {
     /// 給網頁看：金鑰只說有沒有填
     pub fn view(&self) -> Value {
         json!({"id": self.id, "name": self.name, "provider": self.provider, "url": self.url, "model": self.model,
-               "has_key": self.key.is_some(), "vision": self.vision_known(), "ready": self.ready()})
+               "has_key": self.key.is_some(), "vision": self.vision_known(), "ready": self.ready(),
+               "local_gpu": self.local_gpu, "launch": self.launch})
     }
     fn to_disk(&self) -> Result<Value, String> {
         let mut m = Map::new();
@@ -93,6 +99,12 @@ impl Profile {
         }
         if let Some(v) = &self.vision {
             m.insert("vision".into(), json!({"for": v.r#for, "ok": v.ok}));
+        }
+        if self.local_gpu {
+            m.insert("local_gpu".into(), json!(true));
+        }
+        if !self.launch.is_empty() {
+            m.insert("launch".into(), json!(self.launch));
         }
         Ok(Value::Object(m))
     }
@@ -110,6 +122,8 @@ impl Profile {
             model: s(v, "model"),
             key,
             vision: vision_of(v.get("vision")),
+            local_gpu: v.get("local_gpu").and_then(Value::as_bool).unwrap_or(false),
+            launch: s(v, "launch"),
         })
     }
 }
@@ -136,6 +150,8 @@ fn from_cloud(c: &Map<String, Value>) -> Option<Profile> {
         model: g("api_model"),
         key: Some(g("api_key")).filter(|k| !k.is_empty()),
         vision: vision_of(c.get("api_vision")),
+        local_gpu: false,
+        launch: String::new(),
     })
 }
 
@@ -153,6 +169,7 @@ impl Profiles {
             Some(v) => {
                 let list = v["profiles"].as_array().into_iter().flatten().filter_map(Profile::from_disk).collect();
                 *me.lock() = list;
+                me.sync_local();
             }
             None => {
                 if let Some(p) = from_cloud(cloud_cfg) {
@@ -170,7 +187,17 @@ impl Profiles {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 勾了「本機模型」的連線交給 localsvc（改寫前讓顯存、生圖前關程式）
+    fn sync_local(&self) {
+        crate::localsvc::register(
+            self.lock().iter().filter(|p| p.local_gpu && !p.url.is_empty())
+                .map(|p| (p.url.clone(), crate::localsvc::LocalSvc { name: p.name.clone(), launch: p.launch.clone() }))
+                .collect(),
+        );
+    }
+
     fn save(&self) -> Result<(), String> {
+        self.sync_local();
         let list = self.lock().iter().map(Profile::to_disk).collect::<Result<Vec<_>, _>>()?;
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("建立 {} 失敗：{e}", self.dir.display()))?;
         crate::director::write_atomic(&self.dir.join(PROFILES_FILE), &json!({"profiles": list})).map_err(|e| format!("存連線設定失敗：{e}"))
@@ -214,7 +241,7 @@ impl Profiles {
                 if id.is_empty() {
                     id = crate::director::new_id();
                 }
-                l.push(Profile { id: id.clone(), name: String::new(), provider: String::new(), url: String::new(), model: String::new(), key: None, vision: None });
+                l.push(Profile { id: id.clone(), name: String::new(), provider: String::new(), url: String::new(), model: String::new(), key: None, vision: None, local_gpu: false, launch: String::new() });
                 l.last_mut().expect("剛加的")
             }
         };
@@ -225,6 +252,13 @@ impl Profiles {
         p.model = s(v, "model").chars().take(200).collect();
         if let Some(k) = key {
             p.key = Some(k).filter(|k| !k.is_empty());
+        }
+        // 本機模型：沒帶＝不動（舊網頁、MCP 只改網址時不會被清掉）
+        if let Some(b) = v.get("local_gpu").and_then(Value::as_bool) {
+            p.local_gpu = b;
+        }
+        if v.get("launch").is_some() {
+            p.launch = s(v, "launch").chars().take(1000).collect();
         }
         let out = p.clone();
         drop(l);

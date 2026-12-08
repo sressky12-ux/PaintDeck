@@ -665,6 +665,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/hub/rh_run", post(api_hub::rh_run))
         .route("/api/hub/rh_stop", post(api_hub::rh_stop))
         .route("/api/downloads", get(api_misc::downloads))
+        .route("/api/downloads/cancel", post(api_misc::download_cancel))
+        .route("/api/downloads/retry", post(api_misc::download_retry))
+        .route("/api/downloads/clear", post(api_misc::downloads_clear))
         // AI 改寫提示詞
         .route("/api/pe/rewrite", post(api_pe::rewrite))
         .route("/api/pe/cancel", post(api_pe::cancel))

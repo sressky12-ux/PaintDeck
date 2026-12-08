@@ -1,6 +1,7 @@
 // 下載中心（2026-10-29，設計見 design\下載中心_設計.md；後端 server\api_hub.rs、modelhub.rs）：
 // 來源（C 站／魔塔／RunningHub）→ 種類（LoRA、主模型、VAE、工作流）→ 關鍵字、底模（站內的家族）、排序 → 卡片。
 // 下載進度：C 站的 LoRA 走 civitai.rs（ws 的 download 事件，key＝版本編號），其他走 /api/models/downloads（輪詢）。
+// 下載清單（#hubDl，2026-12-08 網友：「下載一旦開始無法取消」「下載多個如果連結斷了也不好找」）：兩邊合在一起列，取消／重試／清除走 /api/downloads/*。
 // 工作流：匯入生圖站（/api/hub/workflow 拿檔 → 設定頁的工作流匯入）；RunningHub 的還可以「在 RunningHub 跑」（花錢，先試算再問）。
 import { $, $$, el, api, toast, fmtN, fmtBytes, store, openModal, makeDrop, pickFile, uploadFile } from "./util.js";
 import { app } from "./state.js";
@@ -32,6 +33,11 @@ export function init() {
   $("#hubAll").onchange = () => { fillFams(); search(false); };
   for (const id of ["#hubFam", "#hubSort", "#hubNsfw", "#hubNoPaid"]) $(id).onchange = () => search(false);
   $("#hubMore").onclick = () => search(true);
+  $("#hubDlClear").onclick = async (e) => {
+    e.preventDefault();
+    try { await api("/api/downloads/clear", { json: {} }); } catch (err) { toast(err.message, "err"); }
+    refreshDl();
+  };
   initRun();
   // 設定頁匯入工作流後，缺的模型「到下載中心找」
   app.hubFind = find;
@@ -47,6 +53,7 @@ export async function show() {
   if (!SRC.some((s) => s.id === cur.source)) cur.source = "civitai";
   paintBar();
   if (!loaded) search(false);
+  refreshDl();
 }
 
 const srcOf = (id) => SRC.find((s) => s.id === id);
@@ -317,7 +324,8 @@ function flowPart(c) {
 function setBar(c, frac, text) {
   let bar = c.ft.querySelector(".bar > div"), lab = c.ft.querySelector(".sub");
   if (!bar) {
-    c.ft.replaceChildren(el("div", { class: "bar", style: "flex:1" }, el("div")), el("span", { class: "sub" }, ""), link(c.it));
+    c.ft.replaceChildren(el("div", { class: "bar", style: "flex:1" }, el("div")), el("span", { class: "sub" }, ""),
+      el("button", { class: "btn sm", type: "button", title: "停止下載（已經下載的部分會刪掉）", onclick: () => c.dl && cancelDl(c.dl.source, c.dl.id) }, "取消"), link(c.it));
     bar = c.ft.querySelector(".bar > div"); lab = c.ft.querySelector(".sub");
   }
   bar.style.width = `${Math.round(100 * frac)}%`;
@@ -334,9 +342,11 @@ async function download(c, ver, f) {
     triggers: ver?.triggers || it.triggers || [], file: { name: f.name, path: f.path, size: f.size, sha256: f.sha256, url: f.url } };
   try {
     const r = await api("/api/hub/download", { json: body });
+    c.dl = r.via === "civitai" ? { source: "civitai", id: String(r.key) } : { source: "models", id: r.id };
     setBar(c, 0, "準備中");
     if (r.via === "civitai") civKeys.set(String(r.key), c);
     else { dlIds.set(r.id, c); pollDl(); }
+    refreshDl();
   } catch (e) { toast(e.message, "err"); }
 }
 
@@ -349,6 +359,7 @@ function doneTip(c) {
 }
 
 function finish(c, ok, msg) {
+  if (msg === "已取消") { toast(`已取消下載「${c.it.name}」`); c.paint?.(); return; }
   if (ok) {
     if (c.ver) c.ver.installed = true;
     c.done = true;
@@ -367,16 +378,77 @@ async function pollDl() {
     if (!d) continue;
     if (d.status === "run") { setBar(c, d.total ? d.done / d.total : 0, d.total ? `${fmtBytes(d.done)} / ${fmtBytes(d.total)}` : fmtBytes(d.done)); continue; }
     dlIds.delete(id);
-    if (d.status === "done") finish(c, true);
+    if (d.status === "cancelled") finish(c, false, "已取消");
+    else if (d.status === "done") finish(c, true);
     else if (d.status === "need_kind") finish(c, false, "看不出是哪一種模型：到設定頁「模型與工作流」手動指定分類再放");
     else finish(c, false, d.error || "失敗");
   }
   if (dlIds.size) dlTimer = setTimeout(pollDl, 1000);
 }
 
+// ---------------------------------------------------------------- 下載清單
+const SRC_DL = { civitai: "C 站 LoRA", models: "模型檔" };
+const STATUS_ZH = { starting: "準備中", downloading: "下載中", run: "下載中", done: "完成", error: "失敗", cancelled: "已取消", need_kind: "要指定分類" };
+let dlListTimer = null;
+
+async function cancelDl(source, id) {
+  if (!confirm("停止這個下載？已經下載的部分會刪掉。")) return;
+  try { await api("/api/downloads/cancel", { json: { source, id } }); toast("已送出取消"); } catch (e) { toast(e.message, "err"); }
+  refreshDl();
+}
+
+async function retryDl(source, id) {
+  try {
+    const r = await api("/api/downloads/retry", { json: { source, id } });
+    // 重試的新編號：卡片還在畫面上的話接著顯示進度
+    if (source === "models" && dlIds.has(id)) { const c = dlIds.get(id); dlIds.delete(id); dlIds.set(r.id, c); c.dl = { source, id: r.id }; pollDl(); }
+    else if (source === "models") { /* 卡片不在了：清單照樣看得到進度 */ }
+    toast("重新下載中（之前下載的部分會接著用）", "ok");
+  } catch (e) { toast(e.message, "err"); }
+  refreshDl();
+}
+
+/** 兩份清單合起來畫；有下載中的就每秒更新 */
+export async function refreshDl() {
+  clearTimeout(dlListTimer);
+  let civ = [], mod = [];
+  try { [civ, mod] = await Promise.all([api("/api/downloads"), api("/api/models/downloads").then((r) => r.downloads || [])]); }
+  catch { dlListTimer = setTimeout(refreshDl, 3000); return; }
+  const rows = [
+    ...civ.map((d) => ({ source: "civitai", id: String(d.key), name: d.name || d.file || `版本 ${d.key}`, file: d.file, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),
+    ...mod.map((d) => ({ source: "models", id: d.id, name: d.name || d.url, file: null, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),
+  ].sort((a, b) => b.started - a.started);
+  paintDl(rows);
+  if (rows.some((r) => ["starting", "downloading", "run"].includes(r.status))) dlListTimer = setTimeout(refreshDl, 1000);
+}
+
+function paintDl(rows) {
+  const box = $("#hubDl");
+  box.hidden = !rows.length;
+  const running = rows.filter((r) => ["starting", "downloading", "run"].includes(r.status)).length;
+  const failed = rows.filter((r) => r.status === "error").length;
+  $("#hubDlSum").textContent = [running && `下載中 ${running}`, failed && `失敗 ${failed}`, `共 ${rows.length} 筆`].filter(Boolean).join("・");
+  if (failed && !box.open) box.open = true;
+  $("#hubDlList").replaceChildren(...rows.map((r) => {
+    const live = ["starting", "downloading", "run"].includes(r.status);
+    const frac = r.total ? Math.min(1, (r.done || 0) / r.total) : 0;
+    const size = r.total ? `${fmtBytes(r.done || 0)} / ${fmtBytes(r.total)}` : r.done ? fmtBytes(r.done) : "";
+    const st = live ? [STATUS_ZH[r.status], size].filter(Boolean).join("　") : r.status === "error" ? `失敗：${r.error || ""}` : STATUS_ZH[r.status] || r.status;
+    const act = live
+      ? el("button", { class: "btn sm", type: "button", onclick: () => cancelDl(r.source, r.id) }, "取消")
+      : ["error", "cancelled"].includes(r.status) ? el("button", { class: "btn sm primary", type: "button", title: "之前下載的部分還在的話會接著下載", onclick: () => retryDl(r.source, r.id) }, "重試") : el("span");
+    return el("div", { class: "hub-dl-row" + (r.status === "error" ? " err" : r.status === "done" ? " ok" : "") },
+      el("div", { class: "nm", title: r.file || r.name }, el("span", { class: "muted sm" }, SRC_DL[r.source] + "　"), r.name),
+      el("div", {}, live ? el("div", { class: "bar" }, el("div", { style: `width:${Math.round(100 * frac)}%` })) : null, el("div", { class: "st", title: st }, st)),
+      act);
+  }));
+}
+
 /** ws 的 download（civitai.rs：C 站 LoRA） */
 export function onDownload(m) {
   const c = civKeys.get(String(m.key));
+  if (m.status !== "downloading") refreshDl(); // 進度交給清單自己每秒更新
+  if (m.status === "cancelled") { if (c) finish(c, false, "已取消"); return; }
   if (m.status === "done") { if (c) { c.ver = c.it.versions?.find((v) => String(v.id) === String(m.key)) || c.ver; finish(c, true); } else { toast(`「${m.name}」下載完成`, "ok"); app.refreshState(); } }
   else if (m.status === "error") { if (c) finish(c, false, m.error); else toast(`下載失敗：${m.error}`, "err"); }
   else if (c && m.total) setBar(c, m.done / m.total, `${Math.round((100 * m.done) / m.total)}%`);

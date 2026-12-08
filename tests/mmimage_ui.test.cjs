@@ -19,7 +19,7 @@ test("切換家族保留整匣參考圖，並依現在的上限檢查", () => {
   assert.match(vm.runInContext("check('')", box), /8/);
   assert.equal(vm.runInContext("get().length", box), 16);
 });
-test("Anima 單張可選 SnapRef，多張自動切換，其他模式維持原行為", () => {
+test("Anima 單張可選 SnapRef，多張自動切換；MOSS 要開角色參考才走多圖；其他模式維持原行為", () => {
   const source = gen.match(/function effectiveMode\([\s\S]*?\n\}/)[0];
   const mode = (family, n, snapEnabled, page = "img2img") => vm.runInNewContext(source + ";effectiveMode()", {
     S: { mode: page }, fam: () => family, refs: { get: () => Array(n) }, snapEnabled
@@ -30,7 +30,8 @@ test("Anima 單張可選 SnapRef，多張自動切換，其他模式維持原行
   assert.equal(mode("anima", 2, true, "inpaint"), "inpaint");
   assert.equal(mode("qwen21", 1, true), "img2img");
   assert.equal(mode("mmimage", 2, false), "multiref");
-  assert.equal(mode("moss", 2, true), "img2img");
+  assert.equal(mode("moss", 2, true), "multiref", "MOSS 開了角色參考（SnapRef-Moss）才走多圖");
+  assert.equal(mode("moss", 2, false), "img2img");
 });
 test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求", async () => {
   const controls = { model: { value: "anima-turbo" }, prompt: { value: "running" }, negative: { value: "" },
