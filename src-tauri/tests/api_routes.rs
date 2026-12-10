@@ -3,6 +3,14 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// 測試要繞過 API 直接改 DB 時開的連線。伺服器還開著同一顆 DB，
+/// CI（Windows runner）上偶爾會撞到短暫的鎖；給等待時間，不要一撞就 panic。
+fn open_db(root: &std::path::Path) -> rusqlite::Connection {
+    let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
+    con.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    con
+}
+
 /// 開一個測試站，回傳網址（http://127.0.0.1:<隨機 port>）。資料根目錄每個測試各一個，開始前先清掉上次留下的
 async fn station(name: &str) -> String {
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("anima_route_test").join(name));
@@ -894,7 +902,7 @@ async fn asset_partial_updates_keep_character_identity() {
         assert_eq!(row["data"]["cid"], cid);
     }
     // 舊匯入資料沒 cid 時，導演台已經用 lib<id>，第一次更新也不能換號。
-    let con = rusqlite::Connection::open(route_root("asset_cid_safe").join("data/anima.db")).unwrap();
+    let con = open_db(&route_root("asset_cid_safe"));
     con.execute("UPDATE prompt_lib SET data='{}' WHERE id=?", [id]).unwrap();
     let (_, row) = post(&base, "/api/lib", json!({"id":id,"fav":true})).await;
     assert_eq!(row["data"]["cid"], format!("lib{id}"));
@@ -906,7 +914,7 @@ async fn asset_thumbnail_db_failure_rolls_back_data_and_copy() {
     let root = route_root("asset_thumb_fail");
     image::RgbImage::new(4, 3).save(root.join("comfy/input/a.png")).unwrap();
     let id = new_asset(&base, "prop", "db failure").await;
-    let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
+    let con = open_db(&root);
     con.execute_batch("CREATE TRIGGER fail_thumb BEFORE UPDATE OF thumb ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test thumbnail failure'); END;").unwrap();
     let (code, _) = post(&base, &format!("/api/assets/{id}/file"), json!({"input":"a.png","role":"src"})).await;
     assert_eq!(code, 500);
@@ -940,7 +948,7 @@ async fn asset_trash_and_db_failures_preserve_original_files() {
         assert!(root.join("data/assets").join(file).is_file());
     }
     std::fs::rename(root.join("待刪除"), root.join("trash.blocker")).unwrap();
-    let con = rusqlite::Connection::open(root.join("data/anima.db")).unwrap();
+    let con = open_db(&root);
     con.execute_batch("CREATE TRIGGER fail_data BEFORE UPDATE OF data ON prompt_lib BEGIN SELECT RAISE(ABORT, 'test data failure'); END;").unwrap();
     let (code, _) = post(&base, &format!("/api/assets/{id}/file/remove"), json!({"file":file})).await;
     assert_eq!(code, 500);
