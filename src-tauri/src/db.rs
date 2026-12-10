@@ -950,6 +950,22 @@ impl Db {
         )?;
         Ok(())
     }
+
+    /// 批次寫入 LoRA 備註：整批包在同一個 transaction 一次 commit。
+    /// 開站 merge_lora_notes 逐筆 autocommit 會形成一條持續數秒的寫入流
+    /// （每筆一次 commit＋fsync），期間其他連線的寫入會被餓死逾時
+    /// （Windows CI 的 database is locked）。
+    pub fn set_lora_meta_many(&self, items: &[(String, Value)]) -> DbResult<()> {
+        let con = self.lock();
+        let tx = con.unchecked_transaction()?;
+        for (name, data) in items {
+            tx.execute(
+                "INSERT OR REPLACE INTO lora_meta(name, data) VALUES(?,?)",
+                params![name, dumps(data)],
+            )?;
+        }
+        tx.commit()
+    }
 }
 
 fn columns(con: &Connection, table: &str) -> DbResult<HashSet<String>> {

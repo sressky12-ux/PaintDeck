@@ -1607,7 +1607,7 @@ pub fn merge_lora_notes(db: &Db, res: &Path, roots: &[PathBuf]) -> usize {
             }
         }
     }
-    let mut n = 0;
+    let mut batch: Vec<(String, Value)> = Vec::new();
     for (k, b) in want {
         let sig = note_sig(b);
         let next = match have.get(&k) {
@@ -1637,11 +1637,15 @@ pub fn merge_lora_notes(db: &Db, res: &Path, roots: &[PathBuf]) -> usize {
                 m
             }
         };
-        if db.set_lora_meta(&k, &next).is_ok() {
-            n += 1;
-        }
+        batch.push((k, next));
     }
-    n
+    // 整批一次 transaction 寫入（見 db::set_lora_meta_many）；失敗就整批不算，
+    // 下次開站 have 仍是舊的，會重新併一次。
+    if db.set_lora_meta_many(&batch).is_ok() {
+        batch.len()
+    } else {
+        0
+    }
 }
 
 /// 設定頁「模型總覽」：安裝精靈的清單（基本版、完整版）還缺哪些（外部模型資料夾裡有的也算有）。
