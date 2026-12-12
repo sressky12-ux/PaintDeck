@@ -35,7 +35,7 @@ fn pe_finds_model_added_in_settings_without_restart() {
     let core = Core::new(&node);
     let missing = core.model_files("t2i", None).unwrap_err().0;
     assert!(missing.contains("找不到 AI 改寫用的通用模型") && missing.contains("安裝與修復"));
-    assert!(missing.contains("AI 改寫、生圖助手") && missing.contains("不再支援"));
+    assert!(missing.contains("AI 改寫、生圖助手") && missing.contains("Qwen4 35B") && missing.contains("外部 LLM"));
 
     let fable = nested.join("QWEN3.5-9B-THE-DEFIANT-FABLE-Uncnr-Heretic-NEO-MAX-IQ3_M.GGUF");
     let mmproj = first.join("Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf");

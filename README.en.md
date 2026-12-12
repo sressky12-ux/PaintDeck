@@ -90,6 +90,8 @@ Local generation uses your own engine. Online galleries, external APIs and remot
 
 ## Troubleshooting
 
+For slow downloads, check the active proxy in Setup or Settings → Network. Connection tests check reachability, not throughput. Hugging Face can switch to hf-mirror.com and Node.js can fall back to npmmirror. Some models come directly from ModelScope. There is no general ModelScope fallback for GitHub installers, ComfyUI, llama.cpp, FFmpeg or Civitai. Report the filename, host and observed speed without sharing credentials.
+
 | Symptom | What to check |
 |---|---|
 | Models are missing | Wait for ComfyUI to finish starting. Verify the active worker and model directories. Run the setup scan before downloading again. |

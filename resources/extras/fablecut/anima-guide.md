@@ -375,9 +375,9 @@ MCP 的 search 預設 all，不額外限制分級。可指定 general、sensitiv
 - 工作記在哪台：job 的 `params._node`（沒有＝main）。停止／取消／重試照這個打對台；「全停」打全部。非主節點的存檔前綴加標記（`AnimaWeb/txt2img_g1_…`、遠端 `_r…`），遠端的成品用 `/view` 抓回本機 output 再進圖庫，輸入圖會先傳上去。
 - 本機多卡只支援 N 卡；卡號照 nvidia-smi 順序（開多卡時設 `CUDA_DEVICE_ORDER=PCI_BUS_ID`），每張卡用自己的 ComfyUI 資料庫（`data\comfy_nodes\gpu<卡號>.db`），紀錄檔 `data\logs\comfyui_gpu<卡號>.log`。
 
-## 國內下載：繪匣的魔搭備份（2026-11-02）
+## 下載來源與慢速排查
 
-安裝精靈、`/api/models/fetch_listed` 這類下載安裝清單裡的檔時，每個檔有好幾個來源照順序試：原本的網址 → Hugging Face 鏡像 hf-mirror.com（只有 HF 的檔）→ 繪匣放在魔搭的備份（`sressky/PaintDeck-models`：模型，路徑跟安裝清單一樣；`sressky/PaintDeck-tools`：ComfyUI 免安裝包、llama.cpp、ffmpeg、Node.js）。備份成功過一次之後先用備份。對照表在 `resources\share\mirrors.json`（原始網址 → 魔搭網址），打包進程式。少數成人向 LoRA 沒有放備份。下載中心（搜尋 C 站／魔搭下載任意模型）不走這張表。
+請先確認卡住的檔案、來源站與速度。設定 → 網路可查看使用中的代理及測試連線。Hugging Face 有 hf-mirror.com，Node.js 有 npmmirror。部分模型直接使用魔搭網址。只有 resources/share/mirrors.json 裡實際列出的網址有額外魔搭備援。連得上但速度慢時不會依頻寬自動換站。
 
 ## 訓練台：煉 LoRA（2026-11-21）
 
