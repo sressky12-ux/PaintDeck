@@ -2998,6 +2998,12 @@ impl Service {
         self.lock.try_lock().is_err()
     }
 
+    pub fn has_general_model(&self, name: &str) -> bool {
+        self.core.as_ref().is_some_and(|core| {
+            core.general_files().1.iter().any(|file| file_name(file) == name)
+        })
+    }
+
     pub fn status(&self) -> Value {
         let Some(core) = &self.core else {
             return json!({"ok": false, "error": self.error});

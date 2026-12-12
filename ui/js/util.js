@@ -216,8 +216,8 @@ export function makeDrop(zone, on) {
   zone.addEventListener("dragleave", () => zone.classList.remove("over"));
   zone.addEventListener("drop", (e) => {
     e.preventDefault(); zone.classList.remove("over");
-    const f = [...e.dataTransfer.files].find((x) => x.type.startsWith("image/"));
-    if (f) on(f);
+    const files = [...e.dataTransfer.files].filter((x) => x.type.startsWith("image/"));
+    if (files.length) on(files[0], files);
   });
 }
 

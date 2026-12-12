@@ -440,8 +440,8 @@ pub fn candidates(url: &str) -> Vec<String> {
             let _ = m.set_host(Some(HF_MIRROR));
             let (o, m) = (url.to_string(), m.to_string());
             match cfg().hf.as_str() {
-                "hf" => vec![o],
-                "mirror" => vec![m],
+                "hf" => return vec![o],
+                "mirror" => return vec![m],
                 _ if HF_MIRROR_ON.load(Ordering::Relaxed) => vec![m, o],
                 _ => vec![o, m],
             }
@@ -454,8 +454,8 @@ pub fn candidates(url: &str) -> Vec<String> {
     with_backup(list, backup_in(mirrors(), url), MS_BACKUP_ON.load(Ordering::Relaxed))
 }
 
-/// 繪匣自己放在魔搭的備份（2026-11-02 使用者：「全部該用的模型 工作流啥的 能搬到我的魔塔帳號就般過去」）：
-/// 原始網址 → 魔搭網址，打包進程式（resources\share\mirrors.json，由 小克工作區\測試區\ms_mirror\make_mirrors.py 產生）。
+/// 以 SHA-256、檔案大小及 Range 驗證的魔搭備援（2026-11-02 使用者：「全部該用的模型 工作流啥的 能搬到我的魔塔帳號就般過去」）：
+/// 原始網址 → 魔搭網址，打包進程式（resources\share\mirrors.json，由 tests/download_sources.test.cjs 檢查清單對應）。
 /// 大陸沒梯子時 GitHub、Civitai 常常連不上：原本的來源都不行才用它；成功過一次之後先用它
 pub fn mirrors() -> &'static HashMap<String, String> {
     static M: LazyLock<HashMap<String, String>> =
@@ -495,10 +495,10 @@ fn with_backup(mut list: Vec<String>, backup: Option<&str>, prefer: bool) -> Vec
 /// 下載成功時記下用的是哪個來源：Hugging Face 改用鏡像成功，之後就先用鏡像
 pub fn used(url: &str) {
     if Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h == HF_MIRROR)).unwrap_or(false) && !HF_MIRROR_ON.swap(true, Ordering::Relaxed) {
-        eprintln!("[網路] Hugging Face 連不上、改用 hf-mirror.com 成功：之後的下載先用鏡像");
+        eprintln!("[網路] hf-mirror.com 下載成功：之後的下載先用鏡像");
     }
     if mirrors().values().any(|m| m == url) && !MS_BACKUP_ON.swap(true, Ordering::Relaxed) {
-        eprintln!("[網路] 原本的來源連不上、改用繪匣在魔搭的備份成功：之後的下載先用備份");
+        eprintln!("[網路] 魔搭備援下載成功：之後的下載先用備份");
     }
 }
 

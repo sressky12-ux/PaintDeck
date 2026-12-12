@@ -44,20 +44,33 @@ export function init(c) {
     tpl.append(el("button", { class: "chip", title: hint, onclick: () => applyTemplate(roles, name) }, name));
   }
   const tray = $("#refTray");
-  tray.addEventListener("dragover", e => {
-    if (ctx.family() === "anima" && e.dataTransfer.types.includes("text/uri-list")) e.preventDefault();
-  });
-  tray.addEventListener("drop", async e => {
-    if (ctx.family() !== "anima" || e.dataTransfer.files.length) return;
-    const raw = e.dataTransfer.getData("text/uri-list").split(/\r?\n/).find(line => line && !line.startsWith("#"));
-    if (!raw || !URL.canParse(raw)) return;
-    const url = new URL(raw);
-    const match = url.origin === location.origin && url.pathname.match(/^\/thumb\/(\d+)$/);
-    if (!match) return;
-    e.preventDefault();
-    try { add(await api("/api/to_input", { json: { id: +match[1] } })); }
-    catch (err) { toast(err.message, "err"); }
-  });
+  // 整個托盤都收檔案，不讓卡片排序、衣姿抽屜或模型安裝互相搶事件。
+  const addButton = $("#stageAddRef");
+  for (const target of [tray, addButton]) {
+    target.addEventListener("dragover", e => {
+      if (dragFrom >= 0 || (target === addButton && $("#refBox").hidden)) return;
+      const types = e.dataTransfer.types;
+      if (!types.includes("Files") && !types.includes("text/uri-list")) return;
+      e.preventDefault();
+      target.classList.add("ref-over");
+    });
+    target.addEventListener("dragleave", e => {
+      if (!target.contains(e.relatedTarget)) target.classList.remove("ref-over");
+    });
+    target.addEventListener("drop", async e => {
+      target.classList.remove("ref-over");
+      if (dragFrom >= 0 || (target === addButton && $("#refBox").hidden)) return;
+      e.preventDefault();
+      const raw = e.dataTransfer.getData("text/uri-list").split(/\r?\n/).find(line => line && !line.startsWith("#"));
+      const url = raw && URL.canParse(raw) ? new URL(raw) : null;
+      const match = url?.origin === location.origin && url.pathname.match(/^\/thumb\/(\d+)$/);
+      if (match) {
+        if (refs.length >= maxRefs()) return toast(`參考圖最多 ${maxRefs()} 張`, "err");
+        try { add(await api("/api/to_input", { json: { id: +match[1] } })); }
+        catch (err) { toast(err.message, "err"); }
+      } else if (e.dataTransfer.files.length) await addFiles(e.dataTransfer.files);
+    });
+  }
   render();
 }
 
@@ -165,6 +178,8 @@ function insertTag(i) {
 
 export function render() {
   const tray = $("#refTray");
+  const previousCount = tray.querySelectorAll(".ref-card").length;
+  const previousTop = tray.scrollTop;
   tray.innerHTML = "";
   const snapMode = ctx?.snapMode?.();
   const cap = maxRefs(), multi = isMultiFamily() && !["anima", "moss"].includes(ctx?.family?.());
@@ -194,22 +209,24 @@ export function render() {
       multi
         ? el("button", { class: "ref-num", title: `把 ${tag(i)} 插進提示詞（游標的位置）`, onclick: () => insertTag(i) }, tag(i))
         : el("span", { class: "ref-num" }, i === 0 ? "主圖" : `#${i + 1} 略過`),
-      el("button", { class: "icon ref-del", title: "移除這張", onclick: () => remove(i) }, "✕"),
-      multi ? el("select", { class: "ref-role", title: "這張圖要拿來做什麼（自動寫提示詞時用）",
+      el("button", { class: "icon ref-del", type: "button", "aria-label": `移除第 ${i+1} 張參考圖`, title: "移除這張", onclick: () => remove(i) }, "✕"),
+      multi ? el("select", { class: "ref-role", "aria-label": `第 ${i+1} 張參考圖的用途`, title: "這張圖要拿來做什麼（自動寫提示詞時用）",
         onchange: (e) => setRole(i, e.target.value) },
         ...Object.entries(ROLES).map(([k, v]) => el("option", { value: k, selected: r.role === k }, v))) : null);
     tray.append(card);
   });
   if (refs.length < cap) {
-    const zone = el("div", { class: "ref-add", title: multi ? "拖曳圖片到這裡（可一次多張），或點一下選檔案" : "拖曳圖片到這裡，或點一下選檔案", onclick: pickMany },
-      el("div", {}, "＋"), el("div", { class: "sm" }, refs.length ? "再加一張" : multi ? "拖曳或點此加入輸入／參考圖（可多選）" : "拖曳或點此放入圖片"));
-    zone.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); zone.classList.add("over"); } });
-    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
-    zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("over"); addFiles(e.dataTransfer.files); });
+    const zone = el("button", { type: "button", class: "ref-add", "aria-label": "加入參考圖", title: multi ? "拖曳圖片到這裡（可一次多張），或點一下選檔案" : "拖曳圖片到這裡，或點一下選檔案", onclick: pickMany },
+      el("span", {}, "＋"), el("span", { class: "sm" }, refs.length ? "再加一張" : multi ? "拖曳或點此加入輸入／參考圖（可多選）" : "拖曳或點此放入圖片"));
     tray.append(zone);
   }
-  $("#refCount").textContent = `${refs.length} / ${cap}` + (!isMultiFamily() && refs.length > 1 ? "・目前模型只吃第 1 張" : refs.length > 4 ? "・張數多會比較慢" : "");
+  const addButton = $("#stageAddRef");
+  if (refs.length && cap > 1 && !snapMode) addButton.dataset.total = refs.length + "/" + cap;
+  else delete addButton.dataset.total;
+  $("#refCount").textContent = `${refs.length} / ${cap}` + (!isMultiFamily() && refs.length > 1 ? "・目前模型只吃第 1 張" : "");
+  $("#refCount").title = refs.length > 4 ? "張數多會比較慢" : "";
   ctx?.onChange?.();
+  if (tray.closest(".stage-refs")) tray.scrollTop = refs.length > previousCount ? tray.scrollHeight : previousTop;
 }
 
 function applyTemplate(roles, name) {

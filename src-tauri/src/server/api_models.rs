@@ -912,15 +912,25 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
         d.insert("_part".into(), json!(dl::part_path(&tmp, None).to_string_lossy()));
     });
     let job = dl::Job { size: Some(size), cancel: Some(&stop), ..dl::Job::new(&client, url) };
-    dl::fetch(&job, dl::Dest::Path(tmp.clone()), &mut |done, total| {
+    struct Listed<'a>(u64,&'a reqwest::Client);
+    impl crate::setup::setup_sources::Reporter for Listed<'_>{
+        fn client(&self)->&reqwest::Client{self.1}
+        fn edit(&self,_:&str,f:&mut dyn FnMut(&mut Map<String,Value>)){dl_set(self.0,f)}
+    }
+    let reporter=Listed(id,&client);
+    let listed=sha256.filter(|h|h.len()==64 && h.bytes().all(|b|b.is_ascii_hexdigit())).map(|h|(&reporter as &dyn crate::setup::setup_sources::Reporter,h));
+    dl::fetch_inner(&job, dl::Dest::Path(tmp.clone()), &mut |done, total| {
         dl_set(id, |d| {
             d.insert("done".into(), json!(done));
             if total.is_some() {
                 d.insert("total".into(), json!(total));
             }
         });
-    })
+    },listed)
     .await?;
+    dl_set(id,|d|{
+        for key in ["sources","source_note","switch_to","rate"]{d.remove(key);}
+    });
     if let Some(want) = sha256 {
         dl_set(id, |d| {
             d.insert("note".into(), json!("核對檔案內容中…"));
@@ -1145,6 +1155,19 @@ async fn fetch_known(id: u64, k: &Known, dest: &Path, mismatch: Option<&str>) ->
         }
     }
     Ok(dest.to_path_buf())
+}
+
+pub async fn switch_source(Body(b):Body)->ApiResult{
+    let (Some(id),Some(host))=(b["id"].as_u64(),b["host"].as_str()) else{return Err(bad("請指定下載項目和來源"))};
+    let mut accepted=false;
+    dl_set(id,|d|{
+        if d["status"]=="run" && d.get("sources").and_then(Value::as_array).is_some_and(|a|a.iter().any(|x|x==host)){
+            d.insert("switch_to".into(),json!(host));
+            accepted=true;
+        }
+    });
+    if !accepted {return Err(bad("這個下載目前無法切換到指定來源"))}
+    ok(json!({"ok":true}))
 }
 
 pub async fn downloads() -> ApiResult {

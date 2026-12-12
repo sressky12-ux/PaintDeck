@@ -84,6 +84,7 @@ pub enum Dest<'a> {
 }
 
 enum Fail {
+    Switch(usize),
     /// 中斷了（斷線、逾時、伺服器忙）：等一下接著下載
     Retry(String),
     /// 不用再試了（寫檔失敗、已取消）
@@ -97,6 +98,11 @@ use Fail::{Down, Fatal, NoFile, Retry};
 
 /// 下載到 dest（先寫 dest.part，下載完才改名）。成功回傳最後的位置
 pub async fn fetch(job: &Job<'_>, dest: Dest<'_>, progress: &mut Progress<'_>) -> Result<PathBuf, String> {
+    fetch_inner(job,dest,progress,None).await
+}
+
+use crate::setup::setup_sources::{Reporter,Sources,valid_range};
+pub(crate) async fn fetch_inner(job:&Job<'_>,dest:Dest<'_>,progress:&mut Progress<'_>,listed:Option<(&dyn Reporter,&str)>)->Result<PathBuf,String>{
     let (mut dest, mut pick) = match dest {
         Dest::Path(p) => (Some(p), None),
         Dest::Pick(f) => (None, Some(f)),
@@ -104,9 +110,14 @@ pub async fn fetch(job: &Job<'_>, dest: Dest<'_>, progress: &mut Progress<'_>) -
     if let Some(d) = &dest {
         make_parent(d).await?;
     }
-    let urls = net::candidates(job.url);
+    let mut urls = net::candidates(job.url);
     let pol = &job.policy;
     let mut best = dest.as_deref().map_or(0, |d| part_len(&part_path(d, job.tag)));
+    let mut smart=if let Some((reporter,hash))=listed.filter(|_|urls.len()>1){
+        let routes=Sources::new(reporter,"model/listed",urls.clone(),job.size,Some(hash),best).await;
+        urls.clone_from(&routes.urls);
+        Some((reporter,routes))
+    }else{None};
     let (mut which, mut fails, mut tries) = (0usize, 0u32, 0u32);
     let mut last = String::new();
     loop {
@@ -117,7 +128,11 @@ pub async fn fetch(job: &Job<'_>, dest: Dest<'_>, progress: &mut Progress<'_>) -
         if tries > MAX_TRIES {
             return Err(format!("下載重試太多次了：{}已下載的部分留著，再試一次會接著下載。", sentence(&last)));
         }
-        let r = once(job, &urls[which], &mut Slot { dest: &mut dest, pick: &mut pick, best: &mut best }, progress).await;
+        if let Some((reporter,routes))=&mut smart{
+            routes.current=which;
+            routes.begin(*reporter,"model/listed",dest.as_deref().map_or(0,|d|part_len(&part_path(d,job.tag))));
+        }
+        let r = once(job, &urls[which], &mut Slot { dest: &mut dest, pick: &mut pick, best: &mut best }, progress,smart.as_mut()).await;
         // 進展＝.part 比以前任何時候都大（伺服器不給續傳、每次從頭來的話，不會一直重新算進展）
         let have = dest.as_deref().map_or(0, |d| part_len(&part_path(d, job.tag)));
         let moved = have > best;
@@ -132,6 +147,17 @@ pub async fn fetch(job: &Job<'_>, dest: Dest<'_>, progress: &mut Progress<'_>) -
                 tokio::fs::rename(&part, &d).await.map_err(|e| format!("改名失敗：{e}"))?;
                 net::used(&urls[which]);
                 return Ok(d);
+            }
+            Err(Fail::Switch(next))=>{
+                urls.swap(0,next);
+                if let Some((_,routes))=&mut smart{routes.urls.swap(0,next);}
+                which=0;
+                fails=0;
+            }
+            Err(Retry(e)) if smart.is_some() && which+1<urls.len()=>{
+                which+=1;
+                fails=0;
+                last=e;
             }
             Err(Fatal(e)) => return Err(e),
             Err(Down(e) | NoFile(e)) if which + 1 < urls.len() => {
@@ -168,7 +194,7 @@ struct Slot<'a, 'b> {
 }
 
 /// 對一個來源下載一次：.part 已經有東西就用 Range 接著下載
-async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Progress<'_>) -> Result<(), Fail> {
+async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Progress<'_>, mut smart: Option<&mut (&dyn Reporter,Sources)>) -> Result<(), Fail> {
     let mut have = st.dest.as_deref().map_or(0, |d| part_len(&part_path(d, job.tag)));
     if have > 0 && job.size == Some(have) {
         progress(have, Some(have));
@@ -176,7 +202,7 @@ async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Pr
     }
     let mut r = loop {
         let part = st.dest.as_deref().map(|d| part_path(d, job.tag));
-        let Some(r) = open(job, url, have, part.as_deref()).await? else {
+        let Some(r) = open(job, url, have, part.as_deref(),smart.is_some()).await? else {
             progress(have, Some(have));
             return Ok(()); // .part 其實已經是完整的檔
         };
@@ -209,6 +235,9 @@ async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Pr
     *st.best = (*st.best).max(have); // 原本就有的部分不算這次的進展
     let code = r.status().as_u16();
     let cr = r.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_range);
+    if smart.is_some() && job.size.is_some_and(|n| (code==206 && (n<=have||!valid_range(&r,have,n-1,n))) || (have>0 && have<n && code==200)){
+        return Err(NoFile("這個來源回傳的續傳範圍不符，已保留進度".into()));
+    }
     if code == 206 && cr.and_then(|c| c.span).is_some_and(|s| s.0 != have) {
         let _ = std::fs::remove_file(&part);
         return Err(Retry("伺服器給的續傳位置對不上，重新下載".into()));
@@ -242,6 +271,9 @@ async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Pr
             }
         }
     }
+    if let Some((ctx,_))=smart.as_deref_mut(){
+        ctx.edit("model/listed",&mut |m|{m.remove("source_note");});
+    }
     progress(start, total);
     let mut f = tokio::fs::OpenOptions::new()
         .create(true)
@@ -274,6 +306,14 @@ async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Pr
         if tick.elapsed() > Duration::from_millis(400) {
             tick = Instant::now();
             progress(done, total);
+            if let Some((ctx,routes))=smart.as_deref_mut(){
+                if total!=Some(done){
+                    if let Some(next)=routes.update(*ctx,"model/listed",done,total.unwrap_or(0)).await{
+                        f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                        return Err(Fail::Switch(next));
+                    }
+                }
+            }
         }
     }
     f.flush().await.map_err(|e| Fatal(format!("寫入失敗：{e}")))?;
@@ -290,7 +330,7 @@ async fn once(job: &Job<'_>, url: &str, st: &mut Slot<'_, '_>, progress: &mut Pr
 
 /// 送出請求（have > 0 就帶 Range）並檢查回應：登入頁、網頁、HTTP 錯誤都在這裡擋下。
 /// Ok(None)＝.part 其實已經是完整的檔（伺服器回 416，說總大小剛好等於 .part）
-async fn open(job: &Job<'_>, url: &str, have: u64, part: Option<&Path>) -> Result<Option<reqwest::Response>, Fail> {
+async fn open(job: &Job<'_>, url: &str, have: u64, part: Option<&Path>,smart:bool) -> Result<Option<reqwest::Response>, Fail> {
     let host = host_of(url);
     let mut rb = job.http.get(url);
     if let Some(k) = job.bearer.filter(|k| !k.is_empty() && is_civitai(&host)) {
@@ -315,6 +355,9 @@ async fn open(job: &Job<'_>, url: &str, have: u64, part: Option<&Path>) -> Resul
     let code = r.status().as_u16();
     if code == 401 || code == 403 {
         return Err(NoFile(denied_msg(&host, code)));
+    }
+    if code==416 && smart && job.size.is_some_and(|n| have>0 && have<n){
+        return Err(NoFile("此來源無法續傳，已保留進度".into()));
     }
     if code == 416 && have > 0 {
         // 範圍不對：.part 剛好就是完整的檔 → 完成；否則比檔案還大或換版了，從頭來
@@ -463,13 +506,13 @@ async fn nap(d: Duration, cancel: Option<&AtomicBool>) {
 
 /// Content-Range：`bytes 100-199/200`、`bytes */200`（416 時）、`bytes 100-199/*`
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct CRange {
+pub(crate) struct CRange {
     /// （開頭, 結尾）；`*` 時是 None
-    span: Option<(u64, u64)>,
-    total: Option<u64>,
+    pub(crate) span: Option<(u64, u64)>,
+    pub(crate) total: Option<u64>,
 }
 
-fn parse_range(v: &str) -> Option<CRange> {
+pub(crate) fn parse_range(v: &str) -> Option<CRange> {
     let rest = v.trim().strip_prefix("bytes")?.trim_start();
     let (span, total) = rest.split_once('/')?;
     let span = span.trim();

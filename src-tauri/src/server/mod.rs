@@ -672,6 +672,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/hub/rh_stop", post(api_hub::rh_stop))
         .route("/api/downloads", get(api_misc::downloads))
         .route("/api/downloads/cancel", post(api_misc::download_cancel))
+        .route("/api/downloads/source", post(api_models::switch_source))
         .route("/api/downloads/retry", post(api_misc::download_retry))
         .route("/api/downloads/clear", post(api_misc::downloads_clear))
         // AI 改寫提示詞
@@ -722,6 +723,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/comic/layout", post(api_comic::layout_preview))
         .route("/api/comic/layout/ai", post(api_comic::layout_ai))
         .route("/api/comic/script", post(api_comic::script))
+        .route("/api/comic/advice", post(api_comic::advice))
         .route("/api/comic/run/remove", post(api_comic::run_remove))
         // 整本上色（黑白漫畫，整本丟進來自動上色）
         .route("/api/colorbook", get(api_colorbook::list))

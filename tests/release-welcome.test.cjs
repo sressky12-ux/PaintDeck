@@ -7,7 +7,7 @@ test("升級提示顯示一次，離線不誤報已安裝",async()=>{
   const storage=new Map();
   const localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
   const controls={releaseWelcome:{hidden:true},releaseDismiss:{},releaseDeps:{},releaseVersion:{}};
-  const run=()=>vm.runInNewContext(code+';welcome("26.1212.8")',{F:k=>controls[k],localStorage,api:async()=>({online:false})});
+  const run=()=>vm.runInNewContext(code+';welcome("26.1212.11")',{F:k=>controls[k],localStorage,api:async()=>({online:false})});
   await run();
   assert.equal(controls.releaseWelcome.hidden,false);
   assert.match(controls.releaseDeps.textContent,/尚未連線/);

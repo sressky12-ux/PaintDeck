@@ -56,7 +56,8 @@ test('快取大小讀取失敗時不能直接清理', async () => {
 
 function installHarness(key, fail = false) {
   const text = source('setup.js');
-  const begin = text.indexOf('async function startRun()');
+  const begin = text.indexOf('async function startRun(');
+  assert.ok(begin >= 0);
   const end = text.indexOf('F("cancelBtn").onclick', begin);
   const nodes = new Map();
   const F = id => {if (!nodes.has(id)) nodes.set(id, {value:'',textContent:''}); return nodes.get(id);};
@@ -71,6 +72,12 @@ function installHarness(key, fail = false) {
   vm.runInContext(text.slice(begin, end) + '\nglobalThis.startRun = startRun;', context);
   return {run:context.startRun, F, calls, hasKey:() => context.chk.data.has_key};
 }
+test('重新開啟安裝進度只恢復輪詢，不能再次送出安裝要求', async () => {
+  const h = installHarness('TEST-ONLY-KEY');
+  await h.run(true);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.F('wizCivitaiKey').value, 'TEST-ONLY-KEY');
+});
 test('安裝金鑰隨開始安裝送出，成功後清空輸入，留白不覆蓋舊金鑰', async () => {
   const h = installHarness('  TEST-ONLY-KEY  '); await h.run();
   assert.equal(h.calls[0].url, '/api/setup/run');

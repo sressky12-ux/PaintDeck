@@ -15,7 +15,7 @@ export async function mountNet(box, { autoTest = false } = {}) {
         <option value="off">不用代理（一律直連）</option>
         <option value="manual">手動填代理</option></select></div>
       <div><span class="sub">Hugging Face 下載來源</span><select id="netHf">
-        <option value="auto">自動：連不上就改用 hf-mirror.com</option>
+        <option value="auto">自動測速（官方、HF 鏡像、可用的魔搭備援）</option>
         <option value="hf">只用官方 huggingface.co</option>
         <option value="mirror">只用鏡像 hf-mirror.com</option></select></div>
     </div>
@@ -67,8 +67,9 @@ export async function mountNet(box, { autoTest = false } = {}) {
 function advice(rs) {
   const ok = (id) => rs.find((x) => x.id === id)?.ok;
   const tips = [];
-  if (!ok("hf") && ok("hf_mirror")) tips.push("Hugging Face 連不到，但鏡像 hf-mirror.com 可以：Hugging Face 上的模型會自動改從鏡像下載。");
-  if (!ok("hf") && !ok("hf_mirror")) tips.push("Hugging Face 和鏡像都連不到：大部分模型下載不了。請開梯子（系統代理、PAC 或 TUN 模式），或在上面手動填代理。");
+  if (!ok("hf") && ok("hf_mirror")) tips.push("Hugging Face 連不到，但鏡像 hf-mirror.com 可以：選擇自動模式可改走鏡像。");
+  if (!ok("hf") && !ok("hf_mirror")) tips.push("Hugging Face 和鏡像都連不到：有魔搭備援的模型可用自動模式，其餘檔案可能無法下載。請開梯子（系統代理、PAC 或 TUN 模式），或在上面手動填代理。");
+  if (ok("ms")===false) tips.push("魔搭測試未通過，只有魔搭來源的檔案可能無法下載。");
   if (!ok("github")) tips.push("GitHub 連不到：沒有 ComfyUI 的話下載不了 ComfyUI；AI 改寫的 llama.cpp、剪輯台的 ffmpeg 也下載不了。請開梯子再試。");
   if (!ok("civitai")) tips.push("Civitai 連不到：Noct Q 和常用 LoRA 裡來自 Civitai 的那些會下載失敗，其他照常。");
   if (!ok("node") && ok("node_mirror")) tips.push("nodejs.org 連不到，剪輯台的 Node.js 會自動改從 npmmirror 下載。");

@@ -33,14 +33,14 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
-## What's in 26.1212.8
+## What's in 26.1212.11
 
-- Minerva guides you through seven workshops with a responsive, animated portrait.
-- Choose compatible text encoders and VAEs, adjust LoRA text weights, and control a second sampling pass where supported.
-- Check missing dependencies, test captioning, and repair the shared engine from the feature that needs it.
-- Search tools across pages with **Ctrl+K**, preview recipe changes, and work on individual comic panels.
+- **Generation workspace** — Drag the dividers to resize panels, focus on the canvas and press Esc to return. Browse results in the filmstrip.
+- **Image editing** — Drop multiple references at once or keep adding them after the second image. Each thumbnail now has separate role and remove controls. Qwen 2.1 supports up to 10 images and MiniMax H3 Image up to 16.
+- **Comics** — Choose a drawing model in the comic workspace. Preview script, shot and dialogue changes with local Qwen4 before applying them.
+- **Setup** — Compare download speeds and use verified ModelScope alternatives for 40 model files. Other downloads depend on their original providers.
 
-[Release notes and checksums](https://github.com/sressky12-ux/PaintDeck/releases/tag/v26.1212.8)
+[Release notes and checksums](https://github.com/sressky12-ux/PaintDeck/releases/tag/v26.1212.11)
 
 ## Your first image
 
@@ -90,7 +90,7 @@ Local generation uses your own engine. Online galleries, external APIs and remot
 
 ## Troubleshooting
 
-For slow downloads, check the active proxy in Setup or Settings → Network. Connection tests check reachability, not throughput. Hugging Face can switch to hf-mirror.com and Node.js can fall back to npmmirror. Some models come directly from ModelScope. There is no general ModelScope fallback for GitHub installers, ComfyUI, llama.cpp, FFmpeg or Civitai. Report the filename, host and observed speed without sharing credentials.
+For slow downloads, check the active proxy in Setup or Settings → Network. Connection tests check reachability, not throughput. Hugging Face can switch to hf-mirror.com and Node.js can fall back to npmmirror. Setup also has a separate speed comparison for model downloads with verified alternatives. There is no general ModelScope fallback for GitHub installers, ComfyUI, llama.cpp, FFmpeg or Civitai. Report the filename, host and observed speed without sharing credentials.
 
 | Symptom | What to check |
 |---|---|

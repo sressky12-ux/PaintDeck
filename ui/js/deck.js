@@ -97,7 +97,8 @@ export const appIcon = (px) => `<svg class="appic" width="${px}" height="${px}" 
 
 // ---------------------------------------------------------------- 按鍵音（可以關；聲音本身在 sfx.js）
 let soundOn = store.get("sound", true), keyDown = false;
-export function click(name = "key") { if (soundOn) play(name); }
+let soundLevel = 1;
+export function click(name = "key") { if (soundOn && soundLevel) play(name, soundLevel); }
 // 按下時依元件挑聲音；一般按鍵放開時再補一聲回彈
 function onPointerDown(e) {
   const t = e.target;
@@ -480,6 +481,16 @@ export function init() {
   reel(0);
   for (const el of [$(".readout"), $(".status")]) watchZh(el);
   windowControls();
+  const volume = F("studioVolume");
+  volume.value = store.get("soundVolume", 100);
+  const showLevel = () => {
+    soundLevel = Number(volume.value) / 100;
+    F("studioVolumeText").textContent = volume.value + "%";
+  };
+  showLevel();
+  volume.oninput = showLevel;
+  volume.onchange = () => { showLevel(); store.set("soundVolume", Number(volume.value)); click(); };
+  F("model").addEventListener("change", e => { if (e.isTrusted) click("slide"); });
   F("setGummy").checked = gummyOn();
   F("setGummy").onchange = (e) => {
     store.set("gummy", e.target.checked);

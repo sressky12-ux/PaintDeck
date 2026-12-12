@@ -372,7 +372,10 @@ export function init() {
 
   // 輸入圖
   const setInitFile = async (f) => { try { setInit(await uploadFile(f)); } catch (e) { toast(e.message, "err"); } };
-  makeDrop(F("initDrop"), setInitFile);
+  makeDrop(F("initDrop"), (first, files) => {
+    if (S.mode === "img2img" && files.length > 1 && refs.maxRefs() > 1) return refs.addFiles(files);
+    return setInitFile(first);
+  });
   F("initPick").onclick = async () => { const f = await pickFile(); if (f) setInitFile(f); };
   F("initFromGallery").onclick = () => pickFromGallery(async (rec) => setInit(await api("/api/to_input", { json: { id: rec.id } })));
   F("maskEdit").onclick = () => S.init && mask.open(S.init, (m) => { S.mask = m; showInit(); });
@@ -2525,7 +2528,11 @@ export function renderStrip() {
   for (let i = 0; i < S.pending.size; i++) s.append(el("div", { class: "pending" }, "等待中"));
   for (const r of S.results) {
     const cls = [S.current?.id === r.id && "sel", !stripSeen.has(r.id) && "new"].filter(Boolean).join(" ");
-    s.append(el("img", { src: galleryThumbUrl(r.id), "data-id": r.id, class: cls, onclick: () => viewsrc.select(r) }));
+    s.append(el("img", { src: galleryThumbUrl(r.id), "data-id": r.id, class: cls,
+      role: "button", tabindex: "0", alt: `查看作品 #${r.id}`, onclick: () => viewsrc.select(r),
+      onkeydown: e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); }
+      } }));
     stripSeen.add(r.id);
   }
   F("stageStripCount").textContent = `共 ${S.results.length} 張`;

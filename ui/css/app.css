@@ -2221,15 +2221,54 @@ html.solo .unit { grid-template-rows: minmax(0, 1fr); }
 #win #initDrop img { max-height: 100%; cursor: default; }
 #win:has(#initDrop:not([hidden])) > :is(#viewImg, #viewVid, #viewEmpty, #gummy, #boot, #liveBadge) { visibility: hidden; }
 .stage-refs #refTray:empty, body:has(#refBox[hidden]) .stage-refs #refTray { display: none; }
-.stage-refs #refTray { flex: 1; min-width: 0; display: flex; gap: .35rem; overflow-x: auto; }
-/* 提示詞卡上的參考圖：縮成一條橫列，免得把生成鍵擠出卡外（側欄的大托盤照舊） */
-.stage-refs .ref-card { flex: 0 0 4.6rem; }
-.stage-refs .ref-card img { height: 3.1rem; }
-.stage-refs .ref-card.first::before { top: 2.35rem; font-size: 10px; }
-.stage-refs .ref-num { font-size: 12px; padding: 2px 4px; top: 4px; left: 4px; }
-.stage-refs .ref-role { font-size: 10px; padding: 2px 1px; }
-.stage-refs .ref-add { min-height: 0; display: flex; align-items: center; gap: .3rem; padding: .3rem .65rem; font-size: 1rem; flex: 0 0 auto; }
-.stage-refs .ref-add .sm { white-space: nowrap; }
+/* 圖生圖：縮圖獨立一格，標籤、刪除鍵和用途不覆蓋圖片。Snap 的托盤另有配置。 */
+.stage-refs { min-width:0; container:refarea / inline-size; }
+.stage-refs #refTray {
+  flex:1; min-width:0; display:flex; gap:10px; overflow:auto hidden;
+  padding:3px 3px 5px; scrollbar-width:thin;
+}
+.stage-refs .ref-card {
+  flex:0 1 max(244px, 16rem); min-width:0; min-height:86px; display:grid;
+  grid-template-columns:minmax(0, 1fr) minmax(0, 6.7rem) 30px;
+  grid-template-rows:30px minmax(34px,auto); align-items:center; gap:5px 7px;
+  padding:6px; background:var(--case-2); color:var(--label); border-radius:7px;
+  scroll-margin-inline:3px;
+}
+.stage-refs .ref-card.first::before { content:none; }
+.stage-refs .ref-card img {
+  grid-area:1/1/3/2; width:100%; height:4.6rem; min-height:0;
+  object-fit:contain; background:var(--viewer); border-radius:4px;
+}
+.stage-refs .ref-num, .stage-refs .ref-del {
+  position:static; min-height:28px; padding:3px 6px; border-radius:4px;
+}
+.stage-refs .ref-num { grid-area:1/2; justify-self:start; font:600 max(14px,.92rem)/1.35 var(--f-data); }
+.stage-refs .ref-del { grid-area:1/3; width:30px; font-size:15px; }
+.stage-refs .ref-del:hover { background:#993d30; color:white; }
+.stage-refs .ref-role {
+  grid-area:2/2/3/4; width:100%; min-width:0; height:100%; padding:4px 22px 4px 7px;
+  font:600 max(14px,.94rem)/1.35 var(--f-ui); color:var(--label);
+  background-color:var(--case); border:1px solid var(--label-dim); border-radius:5px;
+}
+.stage-refs .ref-role option { font-size:inherit; color:var(--label); background:var(--case); }
+.stage-refs .ref-add {
+  flex:0 0 auto; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  min-height:0; gap:3px; padding:6px 12px; font-size:1.2rem;
+}
+.stage-refs #refTray:has(.ref-card:nth-child(2)) {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,max(210px,13.125rem)),1fr));
+  grid-auto-rows:max-content; max-height:max(196px,12.5rem); overflow:hidden auto; align-content:start;
+}
+.stage-refs #refTray:has(.ref-card:nth-child(2)) .ref-add { min-height:36px; flex-direction:row; grid-column:1/-1; }
+.stage-refs #refTray:has(.ref-card:nth-child(2)) .ref-add .sm { display:inline; }
+#refTray.ref-over, #stageAddRef.ref-over { outline:2px dashed var(--acc); outline-offset:-2px; }
+#stageAddRef[data-total]::after { content:attr(data-total); margin-inline-start:5px; font-variant-numeric:tabular-nums; }
+.stage-refs .ref-add .sm { font-size:13px; white-space:nowrap; }
+@container refarea (max-width: 370px) {
+  .stage-refs .ref-card { flex-grow:1; }
+  .stage-refs .ref-add .sm { display:none; }
+  .stage-refs .ref-add { padding-inline:8px; min-width:0; }
+}
 #promptBox .prompt-scr { padding: .25rem .55rem; }
 #promptBox :is(#prompt, #negative) { min-height: 0; height: 4.8em; resize: none; overflow-y: auto; }
 #promptBox .prompt-scr .foot { min-height: 1.5rem; align-items: center; margin: 0; }
@@ -2763,3 +2802,113 @@ html.solo .side-nav { display: none; }
 #stripBox .stage-models select {width:100%; min-width:0}
 #stripBox .stage-lora {display:grid; grid-template-columns:minmax(0,1fr) 5rem auto; gap:.3rem}
 #stripBox .stage-lora input {width:100%; min-width:0}
+
+/* 漫畫工作台：作品、繪圖模型與本頁助手 */
+#page-comic .cm>.toolbar {gap:10px; align-items:center}
+.cm-model {display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:13px}
+#page-comic #cmProj {max-width:100%}
+.cm-model {padding-left:14px;border-left:1px solid #8885;flex:1;min-width:245px;max-width:540px}
+#cmModel {min-width:0;flex:1;text-overflow:ellipsis;font-size:13px;height:33px}
+#cmFamilyTag {color:var(--ph-green);font:600 12px var(--f-data)}
+#cmFamilyTag.warn {color:#ffa567}
+#cbSteps #cmChatToggle[aria-expanded=true] {color:var(--ph-green);background:var(--screen)}
+#cbDesk {position:relative;grid-template-columns:clamp(236px,19vw,288px) minmax(0,1fr);gap:10px}
+#cbDesk #cbSide {scrollbar-width:thin;padding-right:5px}
+#cbSide details[open]>summary {color:var(--ph-green)}
+#cbSide .cm-char {grid-template-columns:48px minmax(0,1fr)}
+#cbSide .cm-char img {width:48px}
+#cbSide .cm-char-bd>* {min-width:0;overflow-wrap:anywhere}
+#cbSide .cm-char-bd .row {flex-wrap:wrap}
+#cbSide .cm-char-bd input {width:100%}
+#cbSide #cmImgInfo {overflow-wrap:anywhere}
+#cbStory h2 {margin:0;font-size:20px}
+#cbStory>.box {padding:clamp(15px,1.6vw,26px);margin-top:0;gap:12px}
+#cbStory #cmScript {width:100%;min-height:clamp(130px,23vh,330px);padding:12px}
+#cbStory .cm-split {gap:12px;font-size:13px}
+#cbStory .cb-linecut {margin:0;border-top:1px solid #8883;padding-top:12px;color:inherit}
+#cmAssistant {display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0;background:var(--case-3);border:1px solid #8884;border-radius:9px;overflow:hidden}
+#cmAssistant[hidden] {display:none}
+#cmAssistant header {display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #8883}
+#cmAssistant header strong {font-size:16px}
+#cmFeed {overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;padding:14px;display:flex;flex-direction:column;gap:14px}
+#cmFeed>* {flex:none}
+.cm-greeting {margin:auto;text-align:center;max-width:240px;padding:12px 4px}
+.cm-avatar {margin:0 auto 16px;width:88px;height:88px;border-radius:50%;background:#dec59633 url(../guide/minerva.png) 50% 2%/427% auto no-repeat;box-shadow:0 0 0 2px #e9b66773,0 6px 20px #0003}
+.cm-greeting strong {font-size:17px}
+.cm-greeting p {opacity:.75;font-size:14px;line-height:1.65;margin:10px 0}
+.cm-bubble,.cm-thinking {font-size:14px;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap}
+.cm-bubble small,.cm-thinking {color:var(--ph-green)}
+.cm-bubble.user {background:#e2a45315;align-self:end;border-radius:12px 12px 2px;padding:8px 12px;max-width:95%}
+.cm-bubble.user small {color:#efa858}
+.cm-bubble.error small {color:#fb8775}
+.cm-bubble button {margin-top:10px}
+.cm-patch {background:#0002;border-radius:6px;margin-top:10px;padding:9px;font-size:13px}
+.cm-patch summary {cursor:pointer}
+.cm-patch strong,.cm-patch del,.cm-patch ins {display:block}
+.cm-patch strong {margin-top:10px}
+.cm-patch del {opacity:.65}
+.cm-patch ins {text-decoration:none;color:var(--ph-green)}
+.cm-compose {padding:12px;display:grid;gap:10px;border-top:1px solid #8883}
+.cm-suggestions {display:flex;gap:7px}
+.cm-suggestions button {border-radius:14px;background:transparent;color:inherit;border:1px solid #8886;font:inherit;font-size:13px;cursor:pointer;padding:4px 10px}
+.cm-suggestions button:hover {border-color:var(--ph-green)}
+#cmAsk {width:100%;padding:10px;font-size:14px;line-height:1.5;resize:none}
+#cmChatState {opacity:.78}
+@media(min-width:1380px){
+  #cbDesk.cm-chatting {grid-template-columns:clamp(230px,18vw,280px) minmax(0,1fr) clamp(292px,23vw,385px)}
+  #cbDesk.cb-toggle.cm-chatting {grid-template-columns:minmax(0,1fr) clamp(292px,23vw,385px)}
+}
+@media(max-width:940px){
+  #cmAssistant {position:absolute;inset:0 0 0 auto;width:min(100%,345px);z-index:6;box-shadow:-10px 0 30px #0006}
+  #cmFamilyTag {display:none}
+}
+
+#cbDesk {grid-template-rows:minmax(0,1fr)}
+#cbDesk #cbSide>label.row {white-space:nowrap}
+#cmSize {flex:1;width:0}
+#cbDesk #cbSide>.box:has(#cmPreview) {display:contents}
+#cbDesk #cmPreview {padding:8px 10px}
+#cbDesk #cmPreview summary {font:700 14px var(--f-ui,sans-serif)}
+#cbStory .cm-split label {display:flex;align-items:center;gap:6px;white-space:nowrap}
+#cbStory #cmScriptBrain {width:auto}
+#cbStory .cb-intro {flex-wrap:nowrap}
+#cbStory .cb-intro>div {min-width:0;overflow-wrap:anywhere}
+#cbMap svg {width:82px;max-height:122px}
+#cbBatchLabel {white-space:nowrap}
+#cbDesk[data-view=draw] :is(#cbAdd,#cbUndo){display:none}
+#cmChatBrain {flex:1;min-width:0;text-overflow:ellipsis}
+#cmScope {font-size:12px;color:var(--ph-green)}
+.cm-patch label {display:flex;gap:6px;align-items:center;font-weight:600;margin-top:10px;cursor:pointer}
+.cm-patch>div:has(input:not(:checked)) :is(ins,del) {opacity:.44}
+.cm-patch>div {border-top:1px solid #8883;margin-top:6px}
+.cm-bubble .cm-apply {position:sticky;bottom:0;padding:6px 0;background:var(--case-3)}
+.cm-apply button {margin:0}
+#cbSteps #cbSettings[aria-expanded=true] {box-shadow:inset 0 -2px var(--ph-green)}
+@media(min-width:941px) and (max-width:1379px) {
+ #cbDesk.cm-chatting,#cbDesk.cm-chatting.cb-toggle {grid-template-columns:minmax(0,1fr) clamp(280px,27vw,335px)}
+ #cbDesk.cm-chatting #cbSide {display:none}
+}
+@media(max-height:815px){
+ #cbStory #cmScript {min-height:120px;height:21vh}
+ #cbStory>.box {gap:9px;padding:15px}
+ .cm-avatar {width:60px;height:60px;margin-bottom:10px}
+ .cm-greeting {padding:0}
+ .cm-greeting p {margin-bottom:0}
+ #cmAssistant header,.cm-compose {padding:9px 12px}
+ #cmAsk {height:68px}
+}
+
+body:has(#page-comic.on) #toasts {pointer-events:none;right:50%;transform:translateX(50%);bottom:28px;align-items:center}
+#cmAssistant .cm-compose>.row .grow {display:none}
+#cmAssistant #cmChatBrain {width:0;flex:1 1 0;font-size:13px}
+#cmAssistant .cm-compose>.row button {white-space:nowrap}
+#cbDesk[data-view=board] .cb-picture:not(:has(img)) {display:none}
+#cbDesk[data-view=board] .cm-panel:not(:has(.cb-picture img)) .cb-tools:not(.cb-edit) {order:4}
+#cbDesk[data-view=board] .cm-panel {display:flex;flex-direction:column}
+#cbDesk[data-view=board] .cm-panel textarea {min-height:92px;font-size:15px;line-height:1.6}
+#cbDesk .cb-tools {flex-wrap:wrap}
+#cbDesk .cm-panel .cb-edit {border-top:1px solid #8882;padding-top:6px;order:5}
+#cbDesk[data-view=draw] .cb-picture:not(:has(img)) {height:clamp(90px,15vh,165px)}
+
+.dl-switch[open] {display:grid;gap:12px;color:var(--label);background:var(--case);padding:20px;max-width:min(400px,90vw);border:1px solid #8886;border-radius:10px;overflow-wrap:anywhere}
+.dl-switch::backdrop {background:#0008}

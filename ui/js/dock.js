@@ -231,7 +231,7 @@ export function mountDock(page, spec) {
   page.replaceChildren(zone.top, split.top, zone.left, split.left, main, split.right, zone.right, split.bottom, zone.bottom);
 
   // ---- 畫
-  const narrow = () => window.innerWidth <= NARROW;
+  const narrow = () => window.innerWidth <= (spec.name === "stage" ? 1050 : NARROW);
   const side = (z) => z === "left" || z === "right";
   const collapsedNow = (z) => side(z) && narrow() ? !peek.has(z) : L.zones[z].collapsed;
   function effective() {

@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/static/css/motion.css">
 <link rel="stylesheet" href="/static/css/style-a.css">
 <link rel="stylesheet" href="/static/css/compact-nav.css">
+<link rel="stylesheet" href="/static/css/studio.css">
 <link rel="stylesheet" href="/static/css/fontscale.css">
 <link rel="stylesheet" href="/static/css/guide.css">
 <!-- three.js（軟糖小熊用，放在本機 vendor	hree，等圖時才載入） -->
@@ -109,7 +110,7 @@
       <label class="check" id="mossDebandRow" hidden title="MOSS-Image SFT 在天空、漸層、霧、大片單色的地方容易出現直條色帶；勾了自動掛去色帶修正（把第 37～41 層換回 Base 的權重，強度 1.0）"><input type="checkbox" id="mossDeband"> MOSS 去色帶：天空、漸層不出直條紋（SFT 模型用）</label>
       <div id="mossTeRow" hidden title="MOSS 用來讀提示詞的語言模型。4B 是社群做的省記憶體版（Qwen3.5-4B＋轉接器），記憶體少的電腦用；同一個種子畫出來會跟 9B 有點不一樣"><span class="sub">MOSS 文字編碼器</span><select id="mossTe"><option value="9b">9B（原版，最準）</option><option value="4b">4B（省記憶體）</option></select></div>
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>
-      <div class="muted sm" id="modelHint"></div>
+      <details class="studio-info sm"><summary>模型建議與限制</summary><div class="muted sm" id="modelHint"></div></details>
       <div class="row gap wrap" id="exportRow"><button class="akey sm" id="readMeta" data-ic="rewind" type="button" title="拖一張圖進來，讀出它的提示詞、步數、取樣器、種子、模型、LoRA，可以直接套用（ComfyUI、WebUI、C 站原圖都看得懂）">讀圖片參數…</button><button class="akey sm" id="exportGraph" data-ic="floppy" type="button" title="把目前這個功能（照生成頁現在的設定）存成 ComfyUI 工作流，拿到 ComfyUI 改好再匯回來，就能取代內建的">拿去 ComfyUI 改…</button></div>
       <div class="warnbox sm" id="noModels" hidden>還沒有可以用的生圖模型（可能是安裝時跳過了下載那一步）。<a class="akey sm go" href="/setup#models">去下載模型</a></div>
       <!-- 加了外部模型資料夾、開著的 ComfyUI 還沒讀到（沒重開）：模型選單會缺模型，提醒重開（gen.js paintDirsPending） -->
@@ -133,12 +134,13 @@
       </div>
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
-        <strong>已更新至 <span id="releaseVersion"></span></strong>
-        <p>按「導覽」進入密涅瓦的月下畫室，練習構圖、改圖與角色資產。「設定 → 系統」可檢查環境，圖片反推與 AI 改寫也能在原頁面修復共用引擎。</p>
+        <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
+        <p>生成頁可以拖曳左右欄寬，按「專注」放大畫布。圖生圖支援把多張圖片拖到參考圖區，張數依模型而定。</p>
+        <p>安裝助手可比較下載速度並切換到已核對的魔搭備援。漫畫頁上方可以直接切換繪圖模型。打開「漫畫助手」和本機 Qwen4 討論劇本、安排鏡位或修改台詞，先預覽再套用。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
-        <button type="button" class="akey sm" id="releaseDismiss">知道了</button>
+        <button type="button" class="akey sm" id="releaseDismiss">知道了</button></details>
       </aside>
       <!-- 基本版的檔只裝了一半（安裝中途關掉）：提醒去補（gen.js checkBasic） -->
       <div class="warnbox sm" id="basicMissing" hidden><span id="basicMissingText"></span> <a class="akey sm go" href="/setup#models">去補下載</a> <button class="akey sm" id="basicMissingHide" type="button">不要再提醒</button></div>
@@ -1321,11 +1323,13 @@
   </div>
   <section class="panel lib screws cm" data-tab="draw">
   <div class="toolbar">
-    <select id="cmProj" aria-label="作品" style="max-width:240px"></select>
-    <button class="akey sm" id="cmNew" type="button">新作品</button><button class="akey sm" id="cbNewPage">＋ 下一頁</button>
+    <select id="cmProj" aria-label="作品"></select>
+    <button class="akey sm" id="cbNewPage">＋ 下一頁</button>
+    <button class="akey sm" id="cmNew" type="button">＋ 新作品</button>
     <button class="akey sm" id="cmRename" type="button">改名</button>
     <button class="akey sm warn" id="cmDel" type="button" data-ic="eject">移到待刪除</button>
     <select id="cmExample" aria-label="套用範例" style="max-width:220px"><option value="">套用範例…</option></select>
+    <label class="cm-model">繪圖模型 <select id="cmModel" aria-label="繪圖模型"></select><span id="cmFamilyTag"></span></label>
     <span class="grow"></span><button class="akey sm warn" id="cmStop" type="button" hidden>停止</button>
         <span id="cbSaved" class="muted sm"></span><span class="vfd g dir-status" id="cmStatus" role="status" aria-live="polite">待機</span>
   </div>
@@ -1336,11 +1340,12 @@
     <button data-step="draw"><b>3</b> 繪製</button>
     <button data-step="press"><b>4</b> 拼版與文字</button>
     <span class="grow"></span><button data-step="quick">整頁直出與舊圖</button>
-    <button id="cbSettings">共用設定</button>
+    <button id="cbSettings" aria-controls="cbSide">共用設定</button>
+    <button id="cmChatToggle" aria-controls="cmAssistant">漫畫助手</button>
   </nav>
   <div class="cm-cols" id="cbDesk" data-view="story">
     <aside class="lib-scroll" id="cbSide">
-      <details open><summary>頁面與版型</summary>
+      <details name="cmSettings" open><summary>頁面與版型</summary>
         <div class="cb-chapter"><input id="cbChapter" aria-label="章節" placeholder="章節（可選）"><select id="cbPage" aria-label="本作品頁面"></select></div>
         <section class="box">
         <label>版型</label>
@@ -1356,7 +1361,7 @@
         <span class="row gap" id="cmSizeCustom" hidden><input id="cmW" type="number" min="512" max="2048" step="16" class="sm" style="width:5.5em" aria-label="寬">×<input id="cmH" type="number" min="512" max="2048" step="16" class="sm" style="width:5.5em" aria-label="高"></span>
 
       </details>
-      <details><summary>角色、畫風與場景</summary><section class="box">
+      <details name="cmSettings"><summary>角色、畫風與場景</summary><section class="box">
         <label>整頁共用</label>
         <span class="sub">畫風觸發詞（可空；有掛畫風 LoRA 才需要）</span>
         <input type="text" id="cmTrigger" placeholder="例：jgdxstyle">
@@ -1370,7 +1375,7 @@
         <span class="sub">整頁氣氛</span>
         <input type="text" id="cmMood" placeholder="例：sweet, awkward romantic-comedy">
       </section></details>
-      <details><summary>模型與 LoRA</summary><section class="box">
+      <details name="cmSettings"><summary>模型參數與 LoRA</summary><section class="box">
         <label>模型</label>
         <div class="muted sm" id="cmImgInfo"></div>
         <div class="row gap wrap">
@@ -1382,8 +1387,8 @@
         <div class="row gap"><button class="akey sm" id="cmLoraAdd" type="button">＋ 加 LoRA</button></div>
       </section></details>
       <section class="box">
-        <details class="dir-pr" id="cmPreview">
-          <summary>組好的提示詞（可以複製到生成頁自己改）</summary>
+        <details name="cmSettings" class="dir-pr" id="cmPreview">
+          <summary>提示詞預覽與複製</summary>
           <span class="sub" id="cmPrPageLabel">畫整頁（MOSS-Image 文生圖）</span>
           <textarea id="cmPrPage" rows="7" readonly spellcheck="false"></textarea>
           <div class="row gap"><button class="akey sm" id="cmCopyPage" type="button">複製整頁提示詞</button></div>
@@ -1394,15 +1399,15 @@
     </aside>
     <div id="cbMain" class="lib-scroll">
       <section id="cbStory"><section class="box">
-        <h2>這一頁，發生什麼事？</h2>
-        <div class="muted sm">寫一段劇情（中文就好），AI 會依目前格數拆解畫面與台詞。第一次要載入模型，約 1～2 分鐘。</div>
-        <textarea id="cmScript" rows="7" spellcheck="false" placeholder="例：她半夜醒來，發現旁邊的人不見了；走到客廳，看見桌上留著一封信，手開始發抖。"></textarea>
-        <div class="row gap wrap">
-          <button class="akey sm" id="cmScriptGo" type="button">AI 拆分鏡</button>
-          <label class="row gap" title="35B 台詞比較好，但要吃很多記憶體（建議同時關掉其他大模型）；記憶體不夠就改用 API 頁的外部模型"><select id="cmScriptBrain"><option value="35b">35B（台詞好）</option><option value="9b">9B 舊模型（沒有就用 35B）</option></select></label>
-          <label class="row gap" title="已經寫好內容的格不會被蓋掉"><input type="checkbox" id="cmScriptFill" checked> 只填空白的格</label>
+        <h2><label for="cmScript">本頁劇本</label></h2>
+        <div class="muted">用中文寫下這一頁的情節，再讓 AI 依版型拆成分鏡。</div>
+        <textarea id="cmScript" rows="6" spellcheck="false" placeholder="例：末班車進站。她在玻璃倒影裡，看見十年前的自己正朝她揮手。"></textarea>
+        <div class="row gap wrap cm-split">
+          <label>分鏡模型 <select id="cmScriptBrain" title="AI 拆分鏡偏好。若 API 頁另有指定，會優先使用該設定。"><option value="35b">35B</option><option value="9b">9B（沒有時用 35B）</option></select></label>
+          <label class="row gap"><input type="checkbox" id="cmScriptFill" checked> 只填空白格</label>
+          <span class="grow"></span><button class="akey go" id="cmScriptGo" type="button">AI 拆分鏡 →</button>
         </div>
-      <div class="cb-linecut"><button class="akey sm" id="cbLines">每行一格</button> 每行寫「畫面｜台詞」，最多 8 格。免載入 AI。</div></section>
+        <div class="cb-linecut"><button class="akey sm" id="cbLines">每行一格</button> 手動分鏡用「畫面｜台詞」，最多 8 格。</div></section>
         <div class="cb-intro"><div id="cbMap"></div><div><strong id="cbSummary"></strong><p class="muted sm">先寫故事，或直接到分鏡逐格填寫。角色與畫風可從共用設定加入。</p><button class="akey go" data-go="board">編輯分鏡 →</button></div></div>
       </section>
       <div id="cbStrip" class="row gap wrap">
@@ -1429,6 +1434,25 @@
         <div class="cm-runs" id="cmRuns"></div>
       </section>
     </div>
+    <aside id="cmAssistant" aria-label="漫畫助手" hidden>
+      <header><strong>漫畫助手</strong><span class="grow"></span>
+        <button class="akey sm" id="cmReset" title="清空本頁對話">清空</button>
+        <button class="akey sm" id="cmChatClose" title="收起助手（Esc）" aria-label="收起助手">×</button>
+      </header>
+      <div id="cmFeed" role="log" aria-live="polite"></div>
+      <div class="cm-compose">
+        <div id="cmScope" hidden></div>
+        <div class="cm-suggestions">
+          <button data-scope="script" data-suggest="請讓結尾更有張力，只改寫本頁劇本，保留前段內容。">改結尾</button>
+          <button data-scope="what" data-suggest="請為本頁每一格安排不同的鏡位與動作，給我能套用的畫面描述。">排鏡位</button>
+          <button data-scope="line" data-suggest="請保留原意，精簡各格的台詞。">修台詞</button>
+        </div>
+        <textarea id="cmAsk" maxlength="1500" rows="3" placeholder="和助手討論這一頁…" aria-label="詢問漫畫助手"></textarea>
+        <div class="row gap"><select id="cmChatBrain" aria-label="助手模型"><option value="35b">本機 35B</option><option value="9b">本機 9B</option></select>
+        <span class="grow"></span><button id="cmSend" class="akey go" title="Ctrl + Enter">送出 ↑</button><button id="cmCancel" class="akey warn" hidden>停止</button></div>
+        <small id="cmChatState" role="status"></small>
+      </div>
+    </aside>
   </div>
   </section>
   <!-- 整本上色：js/colorbook.js；後端 src-tauri\src\colorbook.rs、server\api_colorbook.rs；設計 design\整本上色_設計.md -->
@@ -1733,8 +1757,8 @@
     </section>
     <section class="box" id="dockBox" data-group="general">
       <label>版面</label>
-      <div class="muted sm">每頁的面板位置固定；每一區、每一塊都可以收起、展開（按區的 « » 或面板標題列）。參數平常收在提示詞卡下面的膠囊裡，點了彈出來。</div>
-      <div class="row gap"><button class="akey" id="dockReset" type="button">全部展開</button></div>
+      <div class="muted sm">生成頁可拖曳畫布兩側的分隔線調整欄寬，按兩下恢復預設。按「專注」可暫時收起兩側面板，按 Esc 返回。</div>
+      <div class="row gap"><button class="akey" id="dockReset" type="button">全部展開</button><button class="akey" type="button" id="studioReset">重設生成頁左右欄寬</button></div>
     </section>
     <section class="box" id="fontScaleBox" data-group="general">
       <label>外觀與字級</label>
@@ -1951,7 +1975,9 @@
       <div class="row gap"><button class="akey sm" id="setAiOpen" data-ic="chip" type="button">給 AI 操作…</button></div>
     </section>
     <section class="box" data-group="general">
-      <label>等圖時的小玩具</label>
+      <label>工作區與操作回饋</label>
+      <label class="row gap" for="studioVolume">按鍵與提示音量 <input type="range" min="0" max="100" id="studioVolume"><output id="studioVolumeText" for="studioVolume"></output></label>
+      <label class="check"><input type="checkbox" id="studioQuiet"> 減少生成頁動態效果</label>
       <label class="check"><input type="checkbox" id="setGummy"> 軟糖小熊：生成時掉進觀景窗，可以用滑鼠抓起來拉、壓、甩；圖畫完就掉出去（會多用一點顯卡）</label>
     </section>
     <section class="box" id="setWinBox" hidden data-group="general">

@@ -2592,7 +2592,7 @@ impl Setup {
             ));
         }
         let part_len = || std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        let mut which = 0;
+        let mut routes = setup_sources::Sources::new(self,key,urls,size,sha256,part_len()).await;
         // 連續「沒有進度」的失敗次數：有收到資料就歸零（大檔在常斷線的網路上也能一段一段下完）。
         // 從來沒連上過的來源只試 3 次，連得上但一直斷的試 8 次
         let (mut fails, mut responded) = (0u32, false);
@@ -2601,7 +2601,17 @@ impl Setup {
                 return Err("已取消".into());
             }
             let before = part_len();
-            let r = self.fetch_once(key, &urls[which], &part, size).await;
+            let r = match self.fetch_once(key, &mut routes, &part, size).await {
+                Ok(Some(index)) => {
+                    routes.urls.swap(0,index);
+                    routes.current=0;
+                    self.say(format!("{} 改從 {} 續傳",self.label_of(key),host_of(&routes.urls[0])));
+                    fails=0;
+                    continue;
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
             let progressed = part_len() > before;
             let r = match r {
                 Err(Changed(got, _)) if adopt && adopted.is_none() => {
@@ -2624,6 +2634,10 @@ impl Setup {
             };
             match r {
                 Ok(()) => {
+                    self.item(key,|it|{
+                        it.remove("sources");it.remove("switch_to");it.remove("rate");
+                        it.insert("source_note".into(),json!("正在核對檔案…"));
+                    });
                     if let Some(want) = sha256 {
                         self.say(format!("{} 下載好了，核對檔案內容中…", self.label_of(key)));
                         let p = part.clone();
@@ -2641,13 +2655,17 @@ impl Setup {
                     tokio::fs::rename(&part, dest)
                         .await
                         .map_err(|e| format!("改名失敗：{e}"))?;
-                    crate::net::used(&urls[which]);
+                    crate::net::used(&routes.urls[routes.current]);
                     self.set_status(key, "done", None);
                     return Ok(adopted);
                 }
-                Err(Down(e) | NoFile(e)) if which + 1 < urls.len() => {
-                    which += 1;
-                    let next = reqwest::Url::parse(&urls[which]).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+                Err(Retry(e)) if routes.verified && routes.current+1<routes.urls.len() => {
+                    routes.current+=1;
+                    self.say(format!("{} 中斷，嘗試 {} 續傳（{e}）",self.label_of(key),host_of(&routes.urls[routes.current])));
+                }
+                Err(Down(e) | NoFile(e)) if routes.current + 1 < routes.urls.len() => {
+                    routes.current += 1;
+                    let next = reqwest::Url::parse(&routes.urls[routes.current]).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
                     self.say(format!("{}：{e} → 改從 {next} 下載", self.label_of(key)));
                 }
                 Err(Fatal(e) | NoFile(e) | Changed(_, e)) => return Err(e),
@@ -2671,7 +2689,7 @@ impl Setup {
         };
         if !responded {
             self.with(|p| {
-                for u in &urls {
+                for u in &routes.urls {
                     *p.down_hosts.entry(host_of(u)).or_default() += 1;
                 }
             });
@@ -2682,15 +2700,18 @@ impl Setup {
     async fn fetch_once(
         &self,
         key: &str,
-        url: &str,
+        routes: &mut setup_sources::Sources,
         part: &Path,
         size: Option<u64>,
-    ) -> Result<(), FetchErr> {
+    ) -> Result<Option<usize>, FetchErr> {
         let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         if size == Some(have) && have > 0 {
-            return Ok(()); // 上次已經下載完、只差改名
+            return Ok(None); // 上次已經下載完、只差改名
         }
-        let mut rb = self.http.get(url);
+        routes.begin(self,key,have);
+        let url = routes.urls[routes.current].clone();
+        let url = url.as_str();
+        let mut rb = self.http.get(url).header(reqwest::header::ACCEPT_ENCODING,"identity");
         if have > 0 {
             rb = rb.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
@@ -2712,6 +2733,12 @@ impl Setup {
             } else {
                 format!("伺服器沒有給檔案（HTTP {code}，可能要登入或網址失效）")
             }));
+        }
+        if routes.verified && have>0 && matches!(code,200|416) && size.is_some_and(|n|n>have){
+            return Err(NoFile("這個來源無法續傳，已保留下載進度".into()));
+        }
+        if code==206 && size.is_some_and(|n| n==0 || have>=n || !setup_sources::valid_range(&r,have,n-1,n)){
+            return Err(NoFile("來源回傳的續傳位置或檔案大小不符".into()));
         }
         if code == 416 {
             // 伺服器說範圍不對：.part 比檔案還大，從頭來
@@ -2735,6 +2762,7 @@ impl Setup {
             }
         }
         self.item(key, |it| {
+            it.remove("source_note");
             it.insert("done".into(), json!(start));
             if let Some(t) = total {
                 it.insert("total".into(), json!(t));
@@ -2749,21 +2777,29 @@ impl Setup {
             .await
             .map_err(|e| Fatal(format!("寫入 {} 失敗：{e}", part.display())))?;
         let (mut done, mut tick) = (start, Instant::now());
+        let mut last_data=Instant::now();
         loop {
             if self.cancel.load(Ordering::SeqCst) {
                 let _ = f.flush().await;
                 return Err(Fatal("已取消".into()));
             }
-            let chunk = match tokio::time::timeout(Duration::from_secs(90), r.chunk()).await {
-                Ok(Ok(Some(c))) => c,
+            let chunk = match tokio::time::timeout(Duration::from_secs(1), r.chunk()).await {
+                Ok(Ok(Some(c))) => {last_data=Instant::now();c},
                 Ok(Ok(None)) => break,
                 Ok(Err(e)) => {
-                    let _ = f.flush().await;
+                    f.flush().await.map_err(|e|Fatal(e.to_string()))?;
                     return Err(Retry(crate::net::explain(&e, url)));
                 }
+                Err(_) if last_data.elapsed()>=Duration::from_secs(60)=>{
+                    f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                    return Err(Retry("60 秒沒有收到資料".into()));
+                }
                 Err(_) => {
-                    let _ = f.flush().await;
-                    return Err(Retry("90 秒沒有收到資料".into()));
+                    if let Some(i)=routes.update(self,key,done,total.unwrap_or(0)).await{
+                        f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                        return Ok(Some(i));
+                    }
+                    continue;
                 }
             };
             f.write_all(&chunk)
@@ -2773,6 +2809,12 @@ impl Setup {
             self.with(|p| p.recv += chunk.len() as u64);
             if tick.elapsed() > Duration::from_millis(400) {
                 tick = Instant::now();
+                if total!=Some(done) {
+                    if let Some(i)=routes.update(self,key,done,total.unwrap_or(0)).await{
+                        f.flush().await.map_err(|e|Fatal(e.to_string()))?;
+                        return Ok(Some(i));
+                    }
+                }
                 self.item(key, |it| {
                     it.insert("done".into(), json!(done));
                 });
@@ -2786,7 +2828,7 @@ impl Setup {
         if let Some(t) = total.filter(|&t| t != done) {
             return Err(Retry(format!("大小不符：收到 {done}，應該是 {t}")));
         }
-        Ok(())
+        Ok(None)
     }
 
     // ------------------------------------------------------------ 安裝流程
@@ -3773,6 +3815,9 @@ impl ItemProgress {
     }
 }
 
+#[path = "setup_sources.rs"]
+pub(crate) mod setup_sources;
+
 enum FetchErr {
     Retry(String),
     Fatal(String),
@@ -4296,7 +4341,11 @@ async fn api_net_set(Json(body): Json<Value>) -> Response {
 
 /// POST：每個下載來源連不連得到（同時測，最多約 15 秒）。Hugging Face 不通、鏡像通 → 之後的下載先用鏡像
 async fn api_net_test(State(s): S) -> Response {
-    let tests = net_targets().into_iter().map(|(id, label, url)| {
+    let mut targets=net_targets();
+    if let Some(url)=crate::net::mirrors().values().min(){
+        targets.push(("ms","魔搭 ModelScope（部分模型）",url.clone()));
+    }
+    let tests = targets.into_iter().map(|(id, label, url)| {
         let h = s.http.clone();
         async move {
             let mut v = crate::net::probe(&h, &url).await;
@@ -4484,6 +4533,19 @@ async fn api_status(State(s): S) -> Response {
     reply(s.status())
 }
 
+async fn api_source(State(s): S, Json(body): Json<Value>) -> Response {
+    let (Some(key),Some(host))=(body["key"].as_str(),body["host"].as_str()) else {return bad("請選擇檔案與來源")};
+    let mut accepted=false;
+    s.item(key,|it|{
+        if it["status"]=="run" && it.get("sources").and_then(Value::as_array).is_some_and(|a|a.iter().any(|x|x==host)) {
+            it.insert("switch_to".into(),json!(host));
+            accepted=true;
+        }
+    });
+    if !accepted{return bad("此檔案目前無法切換到指定來源")}
+    reply(json!({"ok":true}))
+}
+
 async fn api_cancel(State(s): S) -> Response {
     s.cancel.store(true, Ordering::SeqCst);
     reply(json!({"ok": true}))
@@ -4516,6 +4578,7 @@ pub fn router(setup: Arc<Setup>, web: &Path) -> Router {
         .route("/api/setup/check", post(api_check))
         .route("/api/setup/run", post(api_run))
         .route("/api/setup/status", get(api_status))
+        .route("/api/setup/source", post(api_source))
         .route("/api/setup/cancel", post(api_cancel))
         .route("/api/setup/finish", post(api_finish))
         .route("/api/setup/model_scan", post(api_model_scan))

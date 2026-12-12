@@ -30,7 +30,11 @@ function setup(wide = true) {
     $: selector => selector.includes('bottom') ? prompt : tasks,
     el: (_tag, attrs, ...children) => node(attrs, children),
     setWide(wide) { comparison = wide; },
-    matchMedia(query) { assert.equal(query, '(min-width: 1400px)'); return viewport; },
+    matchMedia(query) {
+      if (query === '(min-width: 1400px) and (min-height: 820px)') return { matches: true, addEventListener() {} };
+      assert.equal(query, '(min-width: 901px)');
+      return viewport;
+    },
     addEventListener() {},
     MutationObserver: class { constructor(cb) { onPageClass = cb; } observe() {} },
     debounce: fn => fn,
@@ -93,4 +97,23 @@ test('分欄重排既有提示詞卡所在的停靠區，隨機頁借用同一�
   assert.equal((html.match(/data-dock="compose"/g) || []).length, 1);
   assert.match(css, /stage-split[^\n]+data-zone=bottom[^\n]+data-zone=right[^\n]+\n\s+grid-area: r/);
   assert.match(read('ui/js/taglibpage.js'), /makeBorrower\(\[\$\('\[data-dock="compose"\]'\)\], \$\("#tlBorrowCompose"\)\)/);
+});
+
+const studio = read('ui/js/stage-studio.js').replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+const fitStudio = vm.runInNewContext(studio + '\nfitStudio;');
+
+test('工作區會保留畫布空間，縮小視窗時不覆寫個人欄寬', () => {
+  const saved = Object.freeze({ left: 420, right: 540 });
+  for (const width of [950, 1040, 1177, 1366, 1920]) {
+    const { left, right } = fitStudio(width, false, saved);
+    assert.ok(left >= 260 && left <= 430);
+    assert.ok(right >= 320 && right <= 590);
+    assert.ok(width - left - right - 20 >= 320);
+  }
+  assert.deepEqual({ ...fitStudio(1700, false, saved) }, saved);
+});
+test('左欄收起時保留軌道，左右欄不能拖過上下限', () => {
+  assert.deepEqual({ ...fitStudio(1500, true, {}) }, { left: 0, right: 428 });
+  assert.deepEqual({ ...fitStudio(1900, false, {left:999, right:999}) }, { left: 430, right: 590 });
+  assert.deepEqual({ ...fitStudio(1200, false, {left:1, right:1}) }, { left: 260, right: 320 });
 });

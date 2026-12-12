@@ -23,7 +23,7 @@ export function canInstall(s) {
 let announced = "";
 async function welcome(version) {
   const box = F("releaseWelcome");
-  if (!box || version !== "26.1212.8" || announced === version) return;
+  if (!box || version !== "26.1212.11" || announced === version) return;
   announced = version;
   const key = "paintdeck.release." + version;
   try { if (localStorage.getItem(key)) return; } catch {}
@@ -31,6 +31,12 @@ async function welcome(version) {
   F("releaseDismiss").onclick = () => { box.hidden = true; };
   box.hidden = false;
   try { localStorage.setItem(key, "1"); } catch {}
+  const details = box.querySelector?.("details");
+  if (details) details.ontoggle = () => { if (details.open) void refreshDependencies(); };
+  await refreshDependencies();
+}
+
+async function refreshDependencies() {
   const label = F("releaseDeps");
   try {
     const plugins = await api("/api/plugins/status");

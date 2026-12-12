@@ -160,6 +160,10 @@ function choose(it) {
     return;
   }
   dock?.closeCaps();
+  $("#page-gen.studio-focus #studioFocus")?.click();
+  if (it.el.closest("#studioToolRow")) $("#page-gen.stage-split #studioTools[aria-expanded=false]")?.click();
+  const details = it.el.closest("details");
+  if (details) details.open = true;
   if (it.kind === "mode") { it.el.click(); it.el.focus(); return; }
   const zone = it.el.closest("[data-zone]");
   if (zone?.hidden && zone.getAttribute("role") === "tabpanel") {

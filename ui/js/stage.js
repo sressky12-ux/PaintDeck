@@ -1,3 +1,4 @@
+import { initStudio } from "./stage-studio.js";
 import * as queue from "./queue.js";
 import { $, $$, el, modeName, debounce, galleryThumbUrl } from "./util.js";
 import { setWide } from "./promptzh.js";
@@ -63,7 +64,7 @@ function watchViewer() {
 }
 
 function initLayout(page, tasksBtn, api) {
-  const viewport = matchMedia("(min-width: 1400px)");
+  const viewport = matchMedia("(min-width: 901px)");
 
   const panes = { prompt: $('[data-zone="bottom"]', page), tasks: $('[data-zone="right"]', page) };
   const tabs = el("div", { class: "stage-side-tabs", role: "tablist", "aria-label": "右欄分頁", hidden: true },
@@ -121,7 +122,9 @@ function initLayout(page, tasksBtn, api) {
     select(active);
     syncComparison();
   }
-  const syncComparison = () => setWide(split && page.classList.contains("on"));
+  const roomy = matchMedia("(min-width: 1400px) and (min-height: 820px)");
+  const syncComparison = () => setWide(split && roomy.matches && page.classList.contains("on"));
+  roomy.addEventListener("change", syncComparison);
   new MutationObserver(syncComparison).observe(page, { attributes: true, attributeFilter: ["class"] });
   viewport.addEventListener("change", apply);
   apply();
@@ -131,6 +134,7 @@ export function init(api) {
   dock = api;
   queue.onJobs(renderTasks);
   initLayout($("#page-gen"), $("#stageTasksBtn"), api);
+  initStudio($("#page-gen"));
   $("#stageJobs").onclick = (e) => {
     e.stopPropagation();
     if ($("#jobsDrawer").hidden) queue.toggle();

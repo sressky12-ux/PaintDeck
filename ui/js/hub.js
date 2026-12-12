@@ -416,7 +416,7 @@ export async function refreshDl() {
   catch { dlListTimer = setTimeout(refreshDl, 3000); return; }
   const rows = [
     ...civ.map((d) => ({ source: "civitai", id: String(d.key), name: d.name || d.file || `版本 ${d.key}`, file: d.file, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),
-    ...mod.map((d) => ({ source: "models", id: d.id, name: d.name || d.url, file: null, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),
+    ...mod.map((d) => ({ source: "models", id: d.id, route:d.source, hosts:d.sources, pending:d.switch_to, rate:d.rate, routeNote:d.source_note, name: d.name || d.url, file: null, status: d.status, done: d.done, total: d.total, error: d.error, started: d.started || 0 })),
   ].sort((a, b) => b.started - a.started);
   paintDl(rows);
   if (rows.some((r) => ["starting", "downloading", "run"].includes(r.status))) dlListTimer = setTimeout(refreshDl, 1000);
@@ -433,14 +433,32 @@ function paintDl(rows) {
     const live = ["starting", "downloading", "run"].includes(r.status);
     const frac = r.total ? Math.min(1, (r.done || 0) / r.total) : 0;
     const size = r.total ? `${fmtBytes(r.done || 0)} / ${fmtBytes(r.total)}` : r.done ? fmtBytes(r.done) : "";
-    const st = live ? [STATUS_ZH[r.status], size].filter(Boolean).join("　") : r.status === "error" ? `失敗：${r.error || ""}` : STATUS_ZH[r.status] || r.status;
+    const rate=r.rate>0?(r.rate<1024?Math.ceil(r.rate)+" B/s":r.rate<1048576?Math.round(r.rate/1024)+" KB/s":(r.rate/1048576).toFixed(1)+" MB/s"):"";
+    const st = live ? [r.routeNote||STATUS_ZH[r.status], size,r.route,rate].filter(Boolean).join("　") : r.status === "error" ? `失敗：${r.error || ""}` : STATUS_ZH[r.status] || r.status;
     const act = live
       ? el("button", { class: "btn sm", type: "button", onclick: () => cancelDl(r.source, r.id) }, "取消")
       : ["error", "cancelled"].includes(r.status) ? el("button", { class: "btn sm primary", type: "button", title: "之前下載的部分還在的話會接著下載", onclick: () => retryDl(r.source, r.id) }, "重試") : el("span");
     return el("div", { class: "hub-dl-row" + (r.status === "error" ? " err" : r.status === "done" ? " ok" : "") },
       el("div", { class: "nm", title: r.file || r.name }, el("span", { class: "muted sm" }, SRC_DL[r.source] + "　"), r.name),
       el("div", {}, live ? el("div", { class: "bar" }, el("div", { style: `width:${Math.round(100 * frac)}%` })) : null, el("div", { class: "st", title: st }, st)),
-      act);
+      live && r.hosts?.length>1 ? el("div",{class:"row gap wrap"},el("button",{
+        class:"btn sm",type:"button",title:"手動選擇續傳來源",disabled:!!r.pending,
+        onclick:async()=>{
+          const choices=r.hosts.filter(x=>x!==r.route);
+          const box=document.createElement("dialog");
+          box.className="dl-switch";
+          const close=()=>box.close();
+          box.append(el("b",{},"選擇續傳來源"),el("div",{class:"muted sm"},r.name));
+          for(const host of choices)box.append(el("button",{class:"akey",type:"button",onclick:async()=>{
+            close();
+            try{await api("/api/downloads/source",{json:{id:r.id,host}});toast("準備改用 "+host);}
+            catch(e){toast(e.message,"err");}
+          }},host==="www.modelscope.cn"?"魔搭 · "+host:host));
+          box.append(el("button",{class:"akey sm",type:"button",onclick:close},"返回"));
+          box.onclose=()=>box.remove();
+          document.body.append(box);box.showModal();
+        }
+      },r.pending?"切換中":"換來源"),act):act);
   }));
 }
 

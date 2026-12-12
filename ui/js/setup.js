@@ -55,7 +55,7 @@ if (tauri?.window) {
 }
 
 // ---------------------------------------------------------------- 換頁
-function go(n) {
+function go(n, resume=false) {
   if (n > 0 && n < 3 && !scan) n = 0; // 檢查電腦還沒成功：後面幾頁沒有資料可以顯示
   page = n;
   $$("[data-page]").forEach((p) => (p.hidden = +p.dataset.page !== n));
@@ -73,7 +73,7 @@ function go(n) {
   F("body").scrollTop = 0;
   if (n === 1) renderPlaces();
   if (n === 2) { renderModels(); autoScan(); }
-  if (n === 3) startRun();
+  if (n === 3) startRun(resume);
 }
 F("prevBtn").onclick = () => go(page - 1);
 F("nextBtn").onclick = () => {
@@ -829,7 +829,7 @@ function renderPlan() {
 }
 
 // ---------------------------------------------------------------- 4. 安裝
-async function startRun() {
+async function startRun(resume=false) {
   finished = false;
   failedRun = false;
   usable = false;
@@ -842,7 +842,7 @@ async function startRun() {
   F("navHint").textContent = "";
   F("runTitle").textContent = "安裝中";
   // 正式畫面裡重新打開、安裝本來就在跑：scan 可能沒有（檢查失敗），不用再送一次，直接接著看進度
-  if (scan) {
+  if (scan && !resume) {
     try {
       const key = F("wizCivitaiKey").value.trim();
       await api("/api/setup/run", { json: { ...chosen(), packs: [...(pick.packs || [])], ...(key ? {civitai_key:key} : {}) } });
@@ -877,6 +877,11 @@ F("cancelBtn").onclick = async () => {
 const STATUS = { wait: "等待", run: "進行中", done: "完成", skip: "已經有了", error: "失敗", stop: "已停止", warn: "要手動處理" };
 
 // 剩下的時間：「不到 1 分鐘」「15 分鐘」「2 小時 5 分鐘」
+function fmtRate(n) {
+  if(n<1024)return Math.max(1,Math.round(n))+" B/s";
+  if(n<1048576)return Math.round(n/1024)+" KB/s";
+  return (n/1048576).toFixed(1)+" MB/s";
+}
 function fmtEta(s) {
   if (s < 60) return "不到 1 分鐘";
   const m = Math.round(s / 60);
@@ -889,11 +894,66 @@ function renderOverall(st) {
   if (!o || !o.total) { box.hidden = true; return; }
   const pct = Math.min(100, (100 * o.done) / o.total);
   const bits = [`<b>總進度</b> <span>${fmtBytes(o.done)} / ${fmtBytes(o.total)}（${pct.toFixed(0)}%）</span>`];
-  if (st.running && o.speed > 0) bits.push(`<span>速度</span> <span>${fmtBytes(o.speed)}/s</span>`);
+  if (st.running && o.speed > 0) bits.push(`<span>速度</span> <span>${fmtRate(o.speed)}</span>`);
   if (st.running && o.eta != null) bits.push(`<span>大約還要</span> <span>${fmtEta(o.eta)}</span>`);
   box.hidden = false;
   F("overallText").innerHTML = bits.join("<span class=\"muted\">・</span>");
   F("overallBar").style.width = `${pct.toFixed(1)}%`;
+}
+
+// 保留同一筆下載的按鈕，避免每秒更新時吃掉點擊和鍵盤焦點。
+function renderItems(items) {
+  const list=F("items");
+  const old=new Map(Array.from(list.children,row=>[row.dataset.key,row]));
+  for(const [i,it] of items.entries()){
+    const key=it.key||String(i);
+    let row=old.get(key);
+    if(!row){
+      row=document.createElement("div");
+      row.dataset.key=key;
+      row.innerHTML='<span class="name"></span><span class="bar"><i></i></span><span class="num"></span><div class="route" hidden><span class="route-info"></span><div class="route-actions"></div></div><span class="hintmsg" hidden></span><span class="errmsg" hidden></span>';
+    }
+    old.delete(key);
+    if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
+    const put=(sel,value)=>{const node=row.querySelector(sel);node.hidden=!value;if(node.textContent!==(value||""))node.textContent=value||"";};
+    row.className="it "+it.status;
+    put(".name",it.label);
+    const active=it.status==="run";
+    const pct=it.total?Math.min(100,100*it.done/it.total):active&&it.done?50:0;
+    row.querySelector("i").style.width=pct.toFixed(1)+"%";
+    const amount=it.unit==="%"?it.done+"%":it.total?fmtBytes(it.done)+" / "+fmtBytes(it.total):it.done?fmtBytes(it.done):"…";
+    put(".num",active?amount:STATUS[it.status]||it.status);
+    put(".hintmsg",active&&it.hint);
+    put(".errmsg",it.error);
+    const route=row.querySelector(".route");
+    route.hidden=!(active&&(it.source||it.source_note));
+    if(route.hidden)continue;
+    const details=[it.source,it.rate>0?fmtRate(it.rate):"",it.switch_to?"準備切換至 "+it.switch_to:it.source_note];
+    if(it.rate>=1024&&it.total>it.done&&!it.source_note)details.push("約 "+fmtEta(Math.ceil((it.total-it.done)/it.rate)));
+    put(".route-info",details.filter(Boolean).join(" · "));
+    const actions=row.querySelector(".route-actions");
+    const targets=(it.sources||[]).filter(host=>host!==it.source);
+    const signature=JSON.stringify(targets);
+    if(actions.dataset.hosts!==signature){
+      actions.dataset.hosts=signature;
+      actions.replaceChildren();
+      for(const host of targets){
+        const btn=document.createElement("button");
+        btn.type="button";btn.className="akey sm";
+        btn.textContent="改用 "+(host==="www.modelscope.cn"?"魔搭":host);
+        btn.title="從 "+host+" 續傳這個檔案";
+        btn.onclick=async()=>{
+          btn.disabled=true;
+          try{await api("/api/setup/source",{json:{key,host}});}
+          catch(e){alert(e.message);}
+          finally{btn.disabled=false;}
+        };
+        actions.append(btn);
+      }
+    }
+    for(const b of actions.children)b.disabled=!!it.switch_to;
+  }
+  for(const row of old.values())row.remove();
 }
 
 async function refresh() {
@@ -901,12 +961,7 @@ async function refresh() {
   try { st = await api("/api/setup/status"); } catch { return; }
   F("runPhase").innerHTML = `<span class="zh">${esc(st.phase || "—")}</span>`;
   renderOverall(st);
-  F("items").innerHTML = st.items.map((it) => {
-    const pct = it.total ? Math.min(100, (100 * it.done) / it.total) : it.status === "run" && it.done ? 50 : 0;
-    const amount = it.unit === "%" ? `${it.done}%` : it.total ? `${fmtBytes(it.done)} / ${fmtBytes(it.total)}` : it.done ? fmtBytes(it.done) : "…";
-    const num = it.status === "run" ? amount : STATUS[it.status] || it.status;
-    return `<div class="it ${it.status}"><span class="name">${esc(it.label)}</span><span class="bar"><i style="width:${pct.toFixed(1)}%"></i></span><span class="num">${esc(num)}</span>${it.hint && it.status === "run" ? `<span class="hintmsg">${esc(it.hint)}</span>` : ""}${it.error ? `<span class="errmsg">${esc(it.error)}</span>` : ""}</div>`;
-  }).join("");
+  renderItems(st.items);
   F("log").textContent = st.log.join("\n");
   F("problems").innerHTML = st.problems.map((p) => `<div class="warnbox">${esc(p)}</div>`).join("");
   if (st.finished && !st.running) {
@@ -960,7 +1015,7 @@ function start() {
   return loadScan().then(async () => {
     const st = await api("/api/setup/status").catch(() => null);
     if (st?.running) {
-      go(3);
+      go(3,true);
     } else if (jumpModels && scan) {
       go(1);
     }

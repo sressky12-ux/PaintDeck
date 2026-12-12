@@ -1,3 +1,6 @@
+import { PAGE_FAMS, identify, modelList, drawingModel } from "./comicmodels.js";
+import { mountAssistant } from "./comicchat.js";
+let comicChat;
 import { ensureFeature } from "./feature-install.js";
 // 漫畫台：選版型、每格寫景別／內容／台詞／狀聲詞 → 畫整頁。沒指定模型用 MOSS-Image 一次畫完整頁和字；
 // 2026-12-12 起「用生成頁目前的設定」可換 Qwen 2.1、Krea 2、MiniMax H3 Image（一樣連字）或 Anima、SDXL（對話框留白，畫完按「Qwen 填字」）
@@ -167,6 +170,7 @@ async function openProject(id) {
   }
   dirty = false;
   P = p;
+  if(P.image) Object.assign(P.image,cmFamily()||{});
   F("cbSaved").textContent = "已儲存";
   refreshBook();
   store.set("cmProject", id);
@@ -224,7 +228,6 @@ async function fillForm() {
   renderWire();
   renderChars();
   renderLoras();
-  imgInfo();
   mapPage();
   if (step==="press") press.render();
   preview();
@@ -474,19 +477,52 @@ function addLora(l, withTriggers) {
 }
 
 // 漫畫台畫得了整頁的家族（後端 comic::page_family_ok）；前四個會把台詞畫進圖裡，Anima／SDXL 對話框留白、畫完用 Qwen 2.1 填字
-const PAGE_FAMS = { moss: "MOSS-Image", qwen21: "Qwen 2.1", krea2: "Krea 2", mmimage: "MiniMax H3 Image", anima: "Anima", sdxl: "SDXL" };
 const drawsText = (f) => ["moss", "qwen21", "krea2", "mmimage"].includes(f);
-const pageFam = () => (P?.image && PAGE_FAMS[P.image.family] ? P.image.family : "moss");
-
+const cmFamily = () => identify(P?.image,app.state?.models);
+const pageFam = () => cmFamily()?.family || "moss";
+function fillModels() {
+  const select=F("cmModel"), choices=modelList(app.state?.models);
+  const found=cmFamily();
+  const picked=found?.model||P.image?.model||"";
+  const options=[new Option("自動選擇 MOSS-Image","")];
+  for(const [family,label] of Object.entries(PAGE_FAMS)){
+    const group=el("optgroup",{label});
+    for(const m of choices.filter(m=>m.family===family)){
+      const opt=new Option(m.name.replace(/\.safetensors$/i,""),m.name);
+      opt.title=m.name;
+      group.append(opt);
+    }
+    if(group.children.length)options.push(group);
+  }
+  if(picked&&!choices.some(m=>m.name===picked))options.push(new Option("待確認 · "+picked,picked));
+  select.replaceChildren(...options);
+  select.value=picked;
+  select.title=picked||"未指定時，繪製前自動挑選本機 MOSS-Image";
+  F("cmFamilyTag").textContent=P.image?(PAGE_FAMS[found?.family]||"待確認"):"自動";
+  F("cmFamilyTag").classList.toggle("warn",!!picked&&!choices.some(m=>m.name===picked));
+}
 function imgInfo() {
-  const im = P.image;
-  let t;
-  if (!im) t = "自動：挑 MOSS-Image（25 步、CFG 3）；不掛 LoRA。要用別的模型：在生成頁選好，再按「用生成頁目前的設定」。";
-  else if (!PAGE_FAMS[im.family]) t = `生成頁帶來的是 ${im.model}，漫畫台畫不了這種模型（只收 MOSS-Image、Qwen 2.1、Krea 2、MiniMax H3 Image、Anima、SDXL），會自動挑 MOSS。`;
-  else t = `${im.model}（${PAGE_FAMS[im.family]}）・${im.steps} 步・CFG ${im.cfg}${im.loras?.length ? `・LoRA：${im.loras.map((l) => `${l.name.split(/[\\/]/).pop().replace(/\.safetensors$/, "")} ${l.strength}`).join("、")}` : ""}${drawsText(im.family) ? "" : "・不會寫字：對話框留白，畫完按「Qwen 填字」"}`;
-  const own = (P.loras || []).filter((l) => l.enabled !== false);
-  if (own.length) t += `・漫畫台 LoRA：${own.map((l) => `${short(l.name)} ${l.strength ?? 0.8}`).join("、")}`;
-  F("cmImgInfo").textContent = t;
+  const im=P.image, found=cmFamily();
+  fillModels();
+  let t="自動選 MOSS · 25 步 · CFG 3";
+  if(im){
+    const available=modelList(app.state?.models).some(m=>m.name===found?.model);
+    t=found ? [PAGE_FAMS[found.family],im.steps && im.steps+" 步",im.cfg!=null && "CFG "+im.cfg,im.loras?.length&&"沿用 "+im.loras.length+" 張 LoRA"].filter(Boolean).join(" · ") : "無法辨識此模型，請在上方重新選擇。";
+    if(found&&!available)t+="。本機清單尚未找到檔案。";
+    if(found&&!drawsText(found.family))t+="。整頁直出會留白對話框，可用 Qwen 填字。";
+  }
+  F("cmImgInfo").textContent=t;
+}
+function selectModel(name) {
+  if(!P || running)return;
+  const item=modelList(app.state?.models).find(m=>m.name===name);
+  if(name&&!item){imgInfo();return toast("模型清單已變更，請重新選擇","err");}
+  if(P.image?.loras?.length&&!confirm("更換底模會移除從生成頁帶來的 LoRA。漫畫台另外加入的卡片會保留。繼續嗎？")){
+    imgInfo();return;
+  }
+  P.image=item?drawingModel(item.name,item.family):null;
+  renderLoras();
+  changed();
 }
 
 // ---------------------------------------------------------------- 頁面尺寸（作品的 size:[寬, 高]；沒給＝832×1248。後端 comic::page_size 會再檢查一次）
@@ -649,13 +685,15 @@ function setRunning(on) {
   if (!on) { clearTimeout(poll); drawing=[]; }
   for (const id of ["cbNewPage","cbChapter","cbPage","cbLines","cbBatch","cbExport"]) F(id).disabled=on;
   F("cmStop").hidden = !on;
-  for (const id of ["cmRun", "cmNew", "cmDel", "cmRename", "cmProj", "cmExample", "cmImgUse", "cmImgAuto", "cmLoraAdd"]) F(id).disabled = on;
+  F("cmModel").closest("label").title=on?"作業中，完成或停止後可換模型":"逐格繪製與整頁直出共用";
+  for (const id of ["cmRun", "cmNew", "cmDel", "cmRename", "cmProj", "cmExample", "cmModel", "cmScriptBrain", "cmImgUse", "cmImgAuto", "cmLoraAdd"]) F(id).disabled = on;
   // 畫的時候改了也不會影響這一輪（提示詞已經組好送出），乾脆鎖住免得以為有生效
   for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript", "cmScriptGo", "cmCount", "cmSize", "cmW", "cmH"]) F(id).disabled = on;
   for (const box of ["cmPanels", "cmLayouts", "cmChars", "cmLoras"]) F(box).querySelectorAll("input, textarea, select, button").forEach((x) => (x.disabled = on));
   if (P?.layout === "custom") renderWire();
   bench?.refresh();
   renderPanels();
+  comicChat?.refresh();
   if(step==="press")press.render();
   if (!on && F("cmStatus").classList.contains("amb")) status("待機");
   renderRuns();
@@ -695,6 +733,18 @@ export function onEvent(m) {
 // ---------------------------------------------------------------- 初始化
 export function init() {
   initBoard();
+  const layout=()=>F("cbSettings").setAttribute("aria-expanded",String(!!F("cbSide").offsetWidth));
+  new ResizeObserver(layout).observe(F("cbSide"));
+  comicChat=mountAssistant({
+    models:()=>app.state?.pe?.general_models,layout,
+    project:()=>P?payload():null,busy:()=>running,
+    sync:p=>{
+      P.script=F("cmScript").value=p.script||"";
+      renderPanels(); mapPage(); changed();
+      if(step==="press")press.render();
+    }
+  });
+  F("cmModel").onchange=e=>selectModel(e.target.value);
   const fixEng = F("cmFixEngine");
   if (fixEng) {
     fixEng.value = store.get("editEngine", "qwen21");
@@ -750,6 +800,7 @@ export function init() {
     const b = gen.familyParams();
     if (!b.model) return toast("生成頁還沒選模型", "err");
     if (b.family === "custom") return toast("生圖工作流只能在生成頁用：先在生成頁換成一般模型", "err");
+    if(!Object.hasOwn(PAGE_FAMS,b.family)) return toast("請在漫畫台上方選擇支援的模型","err");
     P.image = JSON.parse(JSON.stringify(b));  // 沒設的欄位（undefined）不存進作品
     // 觸發詞空著就帶生成頁掛的 LoRA 的觸發詞（jgdx 之類的畫風 LoRA 要有觸發詞才穩）
     if (!F("cmTrigger").value.trim()) { const t = gen.triggerWords(); if (t.length) F("cmTrigger").value = t.join(", "); }
@@ -757,7 +808,7 @@ export function init() {
     renderLoras();  // LoRA 合不合用要照新的家族重新標
     toast("畫整頁會用：" + b.model, "ok");
   };
-  F("cmImgAuto").onclick = () => { P.image = null; renderLoras(); changed(); };
+  F("cmImgAuto").onclick = () => selectModel("");
   // AI 排分鏡：35B 照劇情把每格寫好（背景跑，回來走 type=comic 的 script／end 事件）
   F("cmScriptGo").onclick = async () => {
     if (!P || running) return;
@@ -948,7 +999,12 @@ function initBoard(){
   press=Board.createPress({canvas:F("cbCanvas"),form:F("cbText"),note:F("cbNote"),project:()=>P,changed,busy:()=>running,choose:i=>go("board",i)});
   document.querySelectorAll("#cbSteps [data-step], #cbDesk [data-go]").forEach(b=>b.onclick=()=>go(b.dataset.step||b.dataset.go));
   F("cbSettings").onclick=()=>{
-    F("cbDesk").classList.toggle("cb-toggle");
+    if(innerWidth<1380&&!F("cmAssistant").hidden){
+      comicChat.toggle(false);
+      F("cbDesk").classList.toggle("cb-toggle",innerWidth<=1080);
+    }else{
+      F("cbDesk").classList.toggle("cb-toggle");
+    }
     F("cbSettings").setAttribute("aria-expanded",String(!!F("cbSide").offsetWidth));
   };
   F("cbExport").onclick=async()=>{if(await save())await press.download();};

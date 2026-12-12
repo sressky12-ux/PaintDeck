@@ -121,10 +121,10 @@ export const SFX = {
 // 各音效的音量：用 OfflineAudioContext 量過，按鍵聲最大 50ms RMS 約 0.016（舊版方波嗶聲約 0.007，但方波在耳朵最敏感的頻段，聽感差不多）
 export const VOL = { key: 0.45, keyUp: 0.6, big: 0.4, toggle: 0.45, slide: 0.8, detent: 0.7, done: 0.6, error: 0.65 };
 
-export function play(name) {
+export function play(name, level = 1) {
   try {
     const ctx = live(), g = ctx.createGain();
-    g.gain.value = VOL[name] ?? 1;
+    g.gain.value = (VOL[name] ?? 1) * level;
     g.connect(master);
     SFX[name](ctx, g, ctx.currentTime + 0.002);
     setTimeout(() => g.disconnect(), 2000);

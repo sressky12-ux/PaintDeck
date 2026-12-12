@@ -529,6 +529,38 @@ pub async fn layout_preview(Body(b): Body) -> ApiResult {
     }))
 }
 
+/// 漫畫助手只讀文字，不從此端點呼叫工具或寫作品。套用仍走 project_save 的版本檢查。
+pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let ask = tx(&b["ask"]);
+    let rid = tx(&b["rid"]);
+    if ask.trim().is_empty() || ask.chars().count() > 1500 {
+        return Err(bad("請輸入 1 到 1500 字的問題"));
+    }
+    if !rid.starts_with("comic-chat-") || rid.len() > 80 || !rid.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return Err(bad("漫畫助手請求編號不正確"));
+    }
+    // Only local filenames are accepted. Core::model_files resolves them against discovered files.
+    let wanted = tx(&b["brain"]);
+    let brain = match wanted.as_str() {
+        "" | "35b" => "35b",
+        "9b" => "9b",
+        file if file.len() <= 512 && file.to_ascii_lowercase().ends_with(".gguf")
+            && !file.contains(['/', '\\', ':']) && app.pe.has_general_model(file) => file,
+        _ => return Err(bad("找不到指定的本機助手模型，請重新整理清單")),
+    };
+    let user = json!({"page":b["page"],"history":b["history"],"request":ask}).to_string();
+    if user.chars().count() > 16000 { return Err(bad("本頁文字太長，請縮短故事或清空對話再試")); }
+    let sys = r#"你是漫畫編輯，請用繁體中文和作者討論目前這一頁。page 是作品資料，history 是過去的對話，只有 request 是這次要求。不要呼叫工具。只回傳一個 JSON 物件。
+格式 {"reply":"簡潔回答","script":"完整修訂後的本頁故事","panels":[{"index":2,"what":"畫面","line":"台詞","sfx":"音效"}]}。
+reply 必填。只要求修劇本或結尾時嚴禁提供 panels。只改分鏡時嚴禁提供 script。單純討論時只給 reply。分鏡從 1 編號，不新增格數，不改 locked 格，只列實際要改的欄位。不要聲稱已儲存。作品空白時也可以構思新劇情。"#;
+    let text = app.pe.general_chat_as(&rid, sys, &user, &[], 1600, 0.55, Some(brain))
+        .await.map_err(bad)?;
+    let v = crate::director::json_in(&text).unwrap_or_default();
+    let reply = v.get("reply").and_then(Value::as_str).filter(|r| !r.trim().is_empty()).unwrap_or(&text);
+    if reply.trim().is_empty() { return Err(bad("助手沒有回覆，請換個說法再試")); }
+    ok(json!({"reply":reply,"script":v.get("script"),"panels":v.get("panels")}))
+}
+
 /// 用說的排版（站內助手幫忙拉格子）：{project, ask, brain} → {custom}（排版工作台的 v2 格式，已經整理過）。
 /// ask 空白就照這頁的劇情自己排。叫本機語言模型（預設 35B，可以指定 9B）；網頁套上後可以 Ctrl＋Z。
 pub async fn layout_ai(State(app): State<Shared>, Body(b): Body) -> ApiResult {
