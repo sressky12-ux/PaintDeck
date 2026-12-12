@@ -1,0 +1,123 @@
+# PaintDeck
+
+[繁體中文](README.md) · **English** · [Download](https://github.com/sressky12-ux/PaintDeck/releases/latest) · [Report an issue](https://github.com/sressky12-ux/PaintDeck/issues)
+
+PaintDeck is a Windows and Linux workspace for creating images, comics and videos with [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Start with the setup wizard or point it to an existing installation. You can keep character references, generation settings and finished work together, then reuse them across projects.
+
+![Minerva introduces the interactive tutorial in Moonlit Atelier](docs/screenshots/atelier.jpg)
+
+[Installation](#installation) · [First image](#your-first-image) · [Workshops](#workshops) · [Tools](#creative-tools) · [Troubleshooting](#troubleshooting) · [Build](#build-from-source)
+
+## Installation
+
+On the [latest release](https://github.com/sressky12-ux/PaintDeck/releases/latest), expand **Assets** and choose the file for your system. Model weights are downloaded separately. The wizard estimates how much data you still need to download.
+
+| Platform | File | How to start |
+|---|---|---|
+| Windows 10 or 11, x64 | `PaintDeck_<version>_x64-setup.exe` | Run the installer, then open PaintDeck. |
+| Linux desktop, x86_64 | `.AppImage` or `.deb` | Make the AppImage executable, or install the local package with `sudo apt install ./<filename>.deb`. |
+| Linux server, x86_64 | `paintdeck-server-<version>-linux-x64.tar.gz` | Extract the archive, run `./anima-server` and open the address it prints. |
+
+Use **Settings** to change the interface language. Some newer controls and the illustrated manual are in Traditional Chinese. Look for **導覽** (Guide) or **?** to open the tutorial.
+
+### Hardware and storage
+
+- An NVIDIA GPU with at least 8 GB of VRAM is a practical starting point. Allow 16 GB of system RAM for images and 32 GB or more for video. Larger models and higher resolutions may need more memory.
+- AMD and Intel Arc support is experimental. CPU generation can be very slow. You can also connect a remote worker.
+- On Linux, target glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12. For NVIDIA, check that `nvidia-smi` works. Use a recent driver (570 or newer). Install FFmpeg for video and a desktop file picker such as Zenity for the desktop app.
+- Leave extra disk space for temporary files, extracted models and output. Start with one model family. Some Civitai downloads require an API key.
+
+### Updates and existing installations
+
+Windows public builds support **Settings → App updates**. On Linux, download the new build from Releases. Check the environment under **Settings → System** after updating. Optional model packs are selected separately from the application update.
+
+If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
+
+## What's in 26.1212.8
+
+- Minerva guides you through seven workshops with a responsive, animated portrait.
+- Choose compatible text encoders and VAEs, adjust LoRA text weights, and control a second sampling pass where supported.
+- Check missing dependencies, test captioning, and repair the shared engine from the feature that needs it.
+- Search tools across pages with **Ctrl+K**, preview recipe changes, and work on individual comic panels.
+
+[Release notes and checksums](https://github.com/sressky12-ux/PaintDeck/releases/tag/v26.1212.8)
+
+## Your first image
+
+1. In Setup, select an existing ComfyUI directory or let the wizard prepare one. Choose the features you need and review the remaining download size.
+2. Open **Generate → Text to Image** and choose an installed model. For a guided session, choose **Guide → First painting**.
+3. Try a portrait prompt such as `adult woman, silver hair, looking back, upper body, seaside, moonlight, soft rim light`. Set the batch count to one for a quick test.
+4. Press **Generate** or **Ctrl+Enter**. Follow the job in the queue. The result appears in the gallery. Pausing the tutorial leaves the job running.
+5. Save a recipe to reuse the settings later. Preview the differences before applying a recipe to another image.
+
+## Workshops
+
+The first two lessons are on the welcome screen. Choose **Workshops** for the remaining five. Each step highlights the real control in your workspace.
+
+| Lesson | Exercise |
+|---|---|
+| First painting | Select a model, change the example outfit and send a single job. |
+| Sampling | Read steps and CFG. Hold the seed constant while changing one word. |
+| Framing | Swap width and height, compare upper-body and full-body shots, then change moonlight to sunset. The comparison buttons preserve custom prompts. |
+| Retouching | Start from a reference, compare denoising strengths, then mask a small accessory. |
+| LoRA library | Match the base family, check trigger words and filter favorites. |
+| Character cards | Store recurring features and separate portrait references from outfits. |
+| Gallery | Search by prompt or seed, filter results and sort favorites first. |
+
+Choose **Meet Minerva** to try three poses, move the pointer or tap the portrait. The animation runs locally. Choose **Reduce motion** for a still portrait. If the app is running on its default port, [open the interactive room](http://127.0.0.1:8190/?minerva=1).
+
+## Creative tools
+
+![PaintDeck generation workspace](docs/screenshots/hero.webp)
+
+| Goal | Where to start |
+|---|---|
+| Generate or edit an image | Try Anima or SDXL for illustrations, MOSS-Image for lettering, or a compatible editing model such as Qwen-Image 2.1 or MiniMax H3 Image. Available controls depend on the model. |
+| Refine a result | Use image-to-image, inpainting, outpainting, upscaling or multiple references. Check the selected model's input requirements. |
+| Reuse a look | Save recipes and prompt fragments. Store characters, scenes and references in Assets. Compare LoRAs individually with a fixed seed. |
+| Make comics | Arrange panels, work on one panel at a time, and use character references or coloring tools. |
+| Produce a video | Plan shots in Director, render clips with H3 or an imported workflow, inspect frames and edit in FableCut. External tools may require separate installation. |
+| Train a LoRA | Prepare a dataset and captions in Training. Review the target architecture and memory budget before a local or remote run. |
+| Connect an assistant | Configure a local model or an external API. The MCP panel provides client settings. An A1111-compatible API is available for clients such as SillyTavern. |
+
+For advanced generation, open the sampling controls and expand the model settings. The available CLIP, VAE, sampler and scheduler choices depend on the active worker and model. Matching filenames alone do not guarantee compatibility. Return to the model defaults if a manual selection fails.
+
+### Danbooru and connected services
+
+For offline tags, start PaintDeck and reconnect your MCP client after updating. Ask it to use `anima_danbooru` in `tags` mode. For online results, check the source plugin and run the Danbooru connection test under the online gallery account settings. Use `search` and `detail` for online posts. Keep credentials in settings, out of prompts.
+
+Local generation uses your own engine. Online galleries, external APIs and remote jobs communicate with the services you select. On Linux, protect the data directory because stored keys do not use Windows DPAPI. For a remote headless installation, forward the local port with `ssh -N -L 8190:127.0.0.1:8190 user@host` and open `http://127.0.0.1:8190/`. Keep the server off the public internet.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Models are missing | Wait for ComfyUI to finish starting. Verify the active worker and model directories. Run the setup scan before downloading again. |
+| Captioning or prompt rewriting fails | Run the environment check in Settings. Review missing files and the shared engine status, then use the repair action if offered. |
+| The gallery looks empty | Clear the search, date and model filters. On a migrated installation, verify the data directory. |
+| A tool is hard to find | Press **Ctrl+K** to search pages and controls, or **?** for shortcuts. |
+| Generation runs out of memory | Try one smaller image, disable optional passes and check other GPU workloads. |
+
+When reporting a problem, include the version, OS, GPU, model family and steps to reproduce. Review diagnostic files for personal information before sharing them.
+
+## Build from source
+
+Install stable Rust, the Tauri 2 prerequisites for your platform and the Tauri CLI. Windows builds need WebView2 and the MSVC build tools. From the repository root on Windows:
+
+```powershell
+cargo install tauri-cli --version "^2" --locked
+./tools/fetch_vendor.ps1
+node --test --test-isolation=none "tests/*.test.cjs"
+cd src-tauri
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo tauri build --ci
+```
+
+The vendor script downloads and verifies the required Windows binaries. Use a recent Node.js version for the UI tests. For Linux build commands and dependencies see the [Linux workflow](.github/workflows/linux.yml). The UI is in `ui/`, the Rust application and HTTP server are in `src-tauri/`, and bundled resources are in `resources/`.
+
+## Content and licensing
+
+Some optional models and templates are intended for adults only. Check each model's license before using or sharing its output. Models are distributed by their respective providers and are not bundled with the source code.
+
+PaintDeck is licensed under [GPL-3.0](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for bundled components and data.

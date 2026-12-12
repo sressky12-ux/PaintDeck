@@ -1,3 +1,4 @@
+import { prepareLocal } from "./health.js";
 // 生圖助手：用中文說想要什麼 → 助手寫提示詞、畫、看圖、挑毛病、再畫 → 交卷。
 // 後端在 src-tauri\src\server\api_agent.rs（對話、背景工作）、api_cloud.rs（雲端：RunPod／任何雲端主機 SSH／網址）；規則在 src-tauri\src\agent.rs。
 // websocket：type=agent（對話事件、進度）、agent_llm（模型載入／字數）、agent_lora（認識 LoRA）、agent_cloud（雲端狀態）
@@ -12,11 +13,11 @@ import { app } from "./state.js";
 import * as llm from "./llm.js";
 
 const F = (id) => document.getElementById(id);
-const BRAINS = ["9b", "35b", "cloud", "api"];
+const BRAINS = ["35b", "9b", "cloud", "api"];
 const BRAIN_NAME = { "9b": "9B", "35b": "35B", cloud: "CLOUD", api: "API" };
 const BRAIN_NOTE = {
-  "9b": "9B：最快，本機一輪約 1～2 分鐘；挑毛病比較粗，適合一般的圖。",
-  "35b": "35B 精細：數東西、分左右手、挑細節比較準；本機每輪看圖要 1～2 分鐘以上。",
+  "35b": "35B：數東西、分左右手、挑細節比較準；本機每輪看圖要 1～2 分鐘以上。Qwen4 和 Qwen3.6 都有就先用 Qwen4。",
+  "9b": "9B 舊模型：已經停止提供（反應不好），挑毛病比較粗；沒有 9B 就用 35B。建議到「安裝與修復」把舊的 9B 刪掉。",
   cloud: "雲端：雲端的大顯卡跑 35B＋生圖，一輪十幾秒；要先在下面接好雲端（RunPod、其他家的主機或網址都行），只能畫 MOSS-Image。",
   api: "API：DeepSeek、GLM 這類大模型負責想，畫圖照樣用這台電腦的 ComfyUI，不佔顯存；費用照對方的價格算。",
 };
@@ -146,7 +147,7 @@ const familyOf = () => S?.settings?.base?.family || "moss";
 // ---------------------------------------------------------------- 設定（腦袋、輪數、張數、開關、生圖設定）
 function paintSettings() {
   const st = S?.settings || {};
-  const b = BRAINS.includes(st.brain) ? st.brain : "9b";
+  const b = BRAINS.includes(st.brain) ? st.brain : "35b";
   F("agBrain").style.setProperty("--pos", BRAINS.indexOf(b));
   for (const btn of F("agBrain").querySelectorAll("button")) btn.setAttribute("aria-checked", String(btn.dataset.b === b));
   F("agBrainNote").textContent = BRAIN_NOTE[b];
@@ -509,9 +510,12 @@ async function say() {
   const text = F("agSay").value.trim();
   if ((!text && !att.length) || !S) return;
   if (S.settings.mode !== "prompt" && !S.settings.base) return toast("還沒選生圖模型：先按右邊的「用生成頁目前的設定」", "err");
-  if (S.settings.brain === "cloud" && cloud?.phase !== "ready") return toast("雲端還沒開好：先按「開雲端」，等燈號變綠；或把腦袋切回 9B／35B", "err");
+  if (S.settings.brain === "cloud" && cloud?.phase !== "ready") return toast("雲端還沒開好：先按「開雲端」，等燈號變綠；或把腦袋切回 35B", "err");
   F("agGo").disabled = true;
   try {
+    const key = JSON.stringify([S.id,S.settings.brain,att]);
+    if (!(await prepareLocal("agent",S.settings.brain))) return;
+    if (!S || key !== JSON.stringify([S.id,S.settings.brain,att]) || text !== F("agSay").value.trim()) return;
     const r = await api("/api/agent/say", { json: { id: S.id, text, images: att } });
     F("agSay").value = "";
     att = [];

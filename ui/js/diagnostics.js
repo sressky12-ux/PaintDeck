@@ -9,14 +9,19 @@ function controls() {
   for (const id of ["diagSave","diagClean","diagClear"]) if ($("#"+id)) $("#"+id).disabled = working || !snapshot?.available;
   for (const id of ["diagSuccess","diagError","diagCap"]) if ($("#"+id)) $("#"+id).disabled = working;
 }
-function notice(id, text) {
-  if (!validId(id)) return;
+// 關掉過的提示記在這台電腦，開繪匣時不再為同一筆跳出來（2026-12-12：一筆三天前中斷的紀錄每次開都跳、蓋住每頁底部）
+const DISMISSED = "diag_dismissed";
+const dismissed = () => { try { return JSON.parse(localStorage.getItem(DISMISSED) || "[]"); } catch { return []; } };
+function dismiss(id) { localStorage.setItem(DISMISSED, JSON.stringify([...dismissed().filter((x) => x !== id), id].slice(-50))); }
+function notice(id, text, quiet = false) {
+  if (!validId(id) || (quiet && dismissed().includes(id))) return;
   const box = $("#diagNotice");
   box.hidden = false;
+  const close = () => { box.hidden = true; dismiss(id); };
   box.replaceChildren(el("span",{class:"grow"},text),
     el("button",{class:"akey sm",type:"button",onclick:()=>download(id)},"下載診斷包"),
-    el("button",{class:"akey sm",type:"button",onclick:()=>report(id)},"結果不符"),
-    el("button",{class:"minikey",type:"button","aria-label":"關閉",onclick:()=>{box.hidden=true;}},"×"));
+    el("button",{class:"akey sm",type:"button",onclick:()=>{ close(); report(id); }},"結果不符"),
+    el("button",{class:"minikey",type:"button","aria-label":"關閉，這筆不再提醒",title:"關閉，這筆不再提醒",onclick:close},"×"));
 }
 export function onEvent(m) {
   if (m.status === "error" || m.state === "error" || m.phase === "error" || m.event?.kind === "error") {
@@ -138,6 +143,6 @@ export function init() {
   controls();
   scan().then(()=>{
     const previous=snapshot?.records?.find(r=>r.status === "unknown" && !r.active);
-    if (previous) notice(previous.id,"有尚未確認結果的操作，可下載診斷包協助查修。");
+    if (previous) notice(previous.id,"上次有一筆操作沒等到結果（可能是繪匣或 ComfyUI 中途關掉），可下載診斷包協助查修。",true);
   });
 }

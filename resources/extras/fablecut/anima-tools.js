@@ -337,6 +337,19 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { loras: { type: "boolean", description: "列出全部 LoRA 的名稱、家族、觸發詞（預設只給數量）" } } },
   },
   {
+    name: "anima_danbooru",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    description: "繪匣 Danbooru 查詢。tags 在本機查中英文標籤，不連外。status 檢查 ComfyUI 和圖源外掛。search 用英文 tag 搜線上作品，detail 依作品 ID 取分類標籤。線上查詢經圖源外掛，不要傳帳號或金鑰。",
+    inputSchema: { type: "object", additionalProperties: false, required: ["mode"], properties: {
+      mode: { type: "string", enum: ["tags", "status", "search", "detail"] },
+      query: { type: "string", description: "tags 可用中文。search 用一至兩個英文 tag，以空白分開，例如 blue_sky clouds。" },
+      rating: { type: "string", enum: ["all", "general", "sensitive", "questionable", "explicit"], default: "all",
+        description: "search 分級。all 不額外過濾，explicit 查成人分級。也可在 query 寫 rating:e。" },
+      postId: { type: "string", description: "detail 使用的數字作品 ID" },
+      limit: { type: "integer", minimum: 1, maximum: 20, default: 8 },
+    } },
+  },
+  {
     name: "anima_docs",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "全站操作說明（中文）：每一頁能做什麼、生成的參數、各台（漫畫、導演、H3 影片、助手、剪輯、拆幀…）的 API 流程、提示詞寫法、規則。不帶 section＝總覽＋目錄；帶 section 只讀標題含那幾個字的段落（例如 \"生成\"、\"漫畫\"、\"H3\"、\"提示詞\"）。動手前先讀相關段落。",
@@ -441,6 +454,68 @@ const TOOLS = [
   },
 ];
 
+async function danbooru(a) {
+  const { mode, query, postId, limit = 8 } = a;
+  if (Object.keys(a).some(k => !["mode", "query", "postId", "limit", "rating"].includes(k))) throw new Error("請勿提供帳號、金鑰或其他欄位");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error("limit 請填 1～20");
+  if (mode === "tags" || mode === "search") {
+    if (typeof query !== "string" || !query.trim() || query.length > 240) throw new Error("請提供 1～240 字的 query");
+    if (/(?:api[_-]?key|login|token|password)\s*[:=]|https?:\/\//i.test(query)) throw new Error("請只提供 tag，不要提供網址或登入資料");
+  }
+  if (mode === "tags") {
+    const tags = await api("GET", "/api/tags" + qs({ q: query.trim(), limit }));
+    if (!Array.isArray(tags)) throw new Error("繪匣未回傳本機詞庫資料，請確認版本及 ANIMA_URL");
+    return { source: "local", tags: tags.map(entry => ({
+      ...entry, searchTag: String(entry.tag || "").trim().replace(/\s+/g, "_"),
+    })) };
+  }
+  if (!["status", "search", "detail"].includes(mode)) throw new Error("mode 請用 tags、status、search 或 detail");
+  if (mode === "detail" && !/^\d{1,16}$/.test(String(postId))) throw new Error("請提供數字 postId");
+  const aliases = { g: "general", s: "sensitive", q: "questionable", e: "explicit" };
+  const ratings = ["all", ...Object.values(aliases)];
+  const terms = [];
+  let rating = a.rating;
+  if (rating !== undefined && !ratings.includes(rating)) throw new Error("不支援的分級");
+  if (mode === "search") for (const term of query.trim().split(/[\s,，]+/).filter(Boolean)) {
+    if (!/^rating:/i.test(term)) { terms.push(term); continue; }
+    const raw = term.slice(7).toLowerCase();
+    const value = aliases[raw] || raw;
+    if (!ratings.includes(value) || (rating && rating !== "all" && rating !== value)) throw new Error("請指定單一有效的分級");
+    rating = value;
+  }
+  rating ||= "all";
+  if (mode === "search" && (!terms.length || terms.length > 2 || /[\u3400-\u9fff]/.test(query))) {
+    throw new Error("線上搜尋請用 1～2 個英文 tag。中文可先用 mode=tags 查本機詞庫。");
+  }
+  const state = await api("GET", "/api/booru/status", undefined, { timeout: 12000 });
+  const { online, installed, loaded, remote } = state || {};
+  const hint = loaded ? "圖源外掛已載入，尚未測試外站。可用 search 搜尋 blue_sky。"
+    : !online ? "請確認繪匣已連到 ComfyUI。" : remote ? "請切換到有圖源外掛的本機 ComfyUI。"
+    : !installed ? "請在繪匣「線上畫廊」安裝圖源外掛。" : "外掛尚未載入。待工作結束後重開 ComfyUI，檢查載入紀錄。";
+  if (mode === "status") return { online, installed, loaded, remote, hint };
+  if (!loaded) throw new Error(hint + " 查本機詞庫可改用 tags。");
+  const args = mode === "detail" ? { postId } : { query: terms.join(" "), limit, rating: rating === "all" ? undefined : rating, sort: "latest" };
+  const r = await request("GET", "/api/booru/x/" + mode + qs({ source: "danbooru", ...args }), { timeout: 25000 });
+  let data;
+  try { data = JSON.parse(r.buf.toString("utf8")); } catch { /* 只顯示診斷 */ }
+  if (r.status !== 200 || !data || data.error) {
+    const err = String(r.status) + " " + String(data?.message || data?.error || "");
+    if (/429|rate limit/i.test(err)) throw new Error("圖源限流，請稍後再試。");
+    if (/401|403|unauthorized|forbidden/i.test(err)) throw new Error("圖源拒絕存取，請在繪匣「帳號與過濾」檢查登入或網路限制。");
+    throw new Error("圖源查詢失敗（HTTP " + r.status + "），請在繪匣線上畫廊測試連線。");
+  }
+  const summary = ({ postId, width, height, rating, score }) => ({
+    postId, width, height, rating, score, postUrl: "https://danbooru.donmai.us/posts/" + postId,
+  });
+  if (mode === "detail") {
+    if (String(data.postId) !== String(postId) || !data.tags) throw new Error("未取得這筆作品的標籤");
+    return { ...summary(data), tags: data.tags };
+  }
+  if (!Array.isArray(data.posts)) throw new Error("外掛未回傳作品清單，請檢查版本");
+  return { source: "danbooru", rating, posts: data.posts.slice(0, limit).map(summary),
+    warnings: (data.warnings || []).filter(w => ["local-blacklist-filtered", "restricted-media-hidden"].includes(w)) };
+}
+
 // ---------------------------------------------------------------- 執行
 async function call(name, a) {
   switch (name) {
@@ -466,6 +541,8 @@ async function call(name, a) {
       if (st.models && st.models.error) out.models_error = st.models.error;
       return json(out);
     }
+    case "anima_danbooru":
+      return json(await danbooru(a || {}));
     case "anima_docs":
       return docs(a.section);
     case "anima_generate": {

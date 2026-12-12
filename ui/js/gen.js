@@ -1,3 +1,4 @@
+import { ensureFeature } from "./feature-install.js";
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
 import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
@@ -21,6 +22,7 @@ import { pickFromGallery, openLightboxRecord, openCompare } from "./gallery.js";
 import * as deck from "./deck.js";
 import { layoutEditor } from "./layout.js";
 import * as play from "./play.js";
+import * as recipes from "./recipes.js";
 import * as wfpanel from "./wfpanel.js";
 import * as models from "./models.js";
 import * as drawer from "./assetdrawer.js";
@@ -271,7 +273,7 @@ export function init() {
 
   // 滑桿數值顯示
   const outs = [["denoise", "denoiseOut"], ["ipGrow", "ipGrowOut"], ["ipBlur", "ipBlurOut"], ["ipPad", "ipPadOut"], ["upDenoise", "upDenoiseOut"],
-    ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
+    ["hiresScale", "hiresScaleOut"], ["hiresDenoise", "hiresDenoiseOut"], ["ctrlStr", "ctrlStrOut"], ["ctrlStart", "ctrlStartOut"], ["ctrlEnd", "ctrlEndOut"], ["stripDenoise", "stripDenoiseOut"],
     ["opFeather", "opFeatherOut"], ["detailDenoise", "detailDenoiseOut"],
     ["upHff", "upHffOut"], ["steppeHff", "steppeHffOut"], ["amStrength", "amStrengthOut"]];
   for (const [i, o] of outs) F(i).addEventListener("input", () => (F(o).textContent = F(i).value));
@@ -325,6 +327,15 @@ export function init() {
   F("ipArea").onchange = () => { F("ipPadRow").hidden = F("ipArea").value !== "masked"; save(); };
   F("upModel").onchange = () => { syncUpscaleUi(); save(); };
   F("upRefine").onchange = () => { F("upRefineRow").hidden = !F("upRefine").checked; save(); };
+  for (const id of encoderIds) F(id).addEventListener("change", () => { advHint(); rememberEncoders(); });
+  F("encoderReset").onclick = () => { selectEncoders({}); advHint(); rememberEncoders(); save(); };
+  for (const id of ["ctrlStart", "ctrlEnd"]) F(id).addEventListener("input", () => {
+    if (+F("ctrlStart").value >= +F("ctrlEnd").value) {
+      const adjust = id === "ctrlStart" ? "ctrlEnd" : "ctrlStart";
+      F(adjust).value = (+F(id).value + (id === "ctrlStart" ? 0.05 : -0.05)).toFixed(2);
+      F(adjust+"Out").textContent = F(adjust).value;
+    }
+  });
   F("hiresOn").addEventListener("change", () => { if (F("hiresOn").checked && F("steppeOn")) { F("steppeOn").checked = false; save(); } });
   F("steppeOn")?.addEventListener("change", () => { if (F("steppeOn").checked) { F("hiresOn").checked = false; save(); } });
   for (const [btnId, kind] of [["steppeInstallBtn", "steppe"], ["upSteppeInstallBtn", "steppe"], ["amInstallBtn", "artist_mixer"]]) {
@@ -335,7 +346,9 @@ export function init() {
   F("stripRefine").onchange = () => { F("stripRefineRow").hidden = !F("stripRefine").checked; save(); };
   for (const id of ["stripEngine", "sheetEngine"]) {
     const sel = F(id);
-    if (sel) sel.onchange = () => { if (sel.value !== "auto") store.set("editEngine", sel.value); save(); };
+    if (sel) sel.onchange = () => {
+      if (id === "stripEngine") { delete stages.edit_model; delete stages.edit_loras; stageView(); }
+      if (sel.value !== "auto") store.set("editEngine", sel.value); save(); };
   }
   // 四視圖：做新角色設定圖（工坊）；常用要求填進框裡；服裝參考圖（圖2）
   F("csOpen").onclick = async () => (await import("./charsheet.js")).open();
@@ -435,12 +448,14 @@ export function init() {
       F("width").value = w; F("height").value = h; syncSize(); save();
     },
   });
-  F("refSwitchModel").onclick = () => {
+  F("refSwitchModel").onclick = async () => {
+    if (!familyModel("qwen21") && !S.remoteModels && !(await ensureFeature("lite_qwen","Qwen 2.1"))) return;
     const m = familyModel("qwen21", false);
     if (!m) return toast("找不到 Qwen 2.1 模型", "err");
     F("model").value = m; modelDefaults(); familySwitch(); save();
   };
-  F("refSwitchMm").onclick = () => {
+  F("refSwitchMm").onclick = async () => {
+    if (!familyModel("mmimage") && !S.remoteModels && !(await ensureFeature("lite_h3image","MiniMax H3 Image"))) return;
     const m = familyModel("mmimage");
     if (!m) return toast("找不到 MiniMax H3 Image 模型", "err");
     F("model").value = m; modelDefaults(); familySwitch(); save();
@@ -466,7 +481,12 @@ export function init() {
     if (v === "__other") library.open("set", "all");
     else if (v) library.useById(+v);
   };
+  recipes.init({
+    items:library.recipeItems, used:library.recipeUsed, edit:library.edit, refresh:library.load,
+    models:activeModels, read:recipeForm, install:installRecipe, save:()=>library.saveDialog({kind:"set"}),
+  });
   library.init({
+    recipe:recipes.use,
     collect: libSnapshot, apply: applyLibSet, insert: appendPrompt, replace: (t) => { F("prompt").value = t; save(); },
     family: () => fam(), famOf: (m) => activeModels().unet_family?.[m] || "", current: () => S.current, promptEl: () => F("prompt"),
     onChange: fillSnippets,
@@ -474,10 +494,13 @@ export function init() {
 
   // 生成
   F("genBtn").onclick = generate;
-  F("stopBtn").onclick = async () => { try { await api("/api/interrupt", { json: {} }); } catch (e) { toast("停止失敗：" + e.message, "err"); } };
-  F("clearBtn").onclick = async () => {
-    try { await api("/api/clear_queue", { json: {} }); } catch (e) { return toast("全停失敗：" + e.message, "err"); }
-    S.pending.clear(); S.running = null; F("liveBadge").hidden = true; renderStrip();
+  F("stopBtn").onclick = async () => {
+    const id = S.running;
+    if (!id || !S.pending.has(id)) {
+      toast("目前沒有正在生成的圖，可到任務面板選擇要取消的項目");
+      return;
+    }
+    await (await import("./queue.js")).cancel({ id });
   };
   document.addEventListener("keydown", (e) => {
     // 有浮層開著（提示詞庫、反推、影片、遮罩…）時不要在背景偷偷生成
@@ -588,11 +611,24 @@ async function seedRecent() {
 // ---------------------------------------------------------------- 伺服器狀態（模型清單等）
 function applyModels(m) {
   fillModels(m);
+  const starter = store.get("starter", "");
+  const startFamily = {lite_anima:"anima",lite_krea:"krea2",lite_moss4:"moss",lite_moss9:"moss",lite_qwen:"qwen21",lite_h3image:"mmimage"}[starter];
+  const preset = {anima:"anima-turbo-v1.1",krea2:"krea2_turbo_int8_convrot",moss:"moss_image_sft_int8_convrot",qwen21:"qwen_image_2.1_turbo_int8_convrot",mmimage:"minimax_h3_image_pruned_w4a8"}[startFamily];
+  const startModel = preset && (m.unets || []).find(n => n.toLowerCase().endsWith(preset+".safetensors"));
+  if (startModel && [...F("model").options].some(o => o.value === startModel)) {
+    store.set("starter", "");
+    F("model").value = startModel;
+  }
   mmEncoders(m.text_encoders || []);
   assetDrawer?.refresh();
   if (S.family === undefined) S.family = fam();
   fillSelect(F("sampler"), m.samplers || ["euler"], store.get("form", {}).sampler || "euler");
   fillSelect(F("scheduler"), m.schedulers || ["simple"], store.get("form", {}).scheduler || "simple");
+  // 進階 VAE：第一項＝照模型預設（不送 vae）；pixel_space 是 ComfyUI 給像素空間模型用的假選項
+  fillSelect(F("vaeSel"), [["", "照模型預設"], ...(m.vaes || []).filter((v) => v !== "pixel_space")], ("vaeSel" in pendingSel ? pendingSel.vaeSel : store.get("form", {}).vaeSel) || "");
+  for (const id of ["clipSel","clipSel2"]) fillSelect(F(id), [["", "照模型預設"], ...(m.text_encoders || [])], "");
+  loadEncoders();
+  if (startFamily === "moss" && F("model").value === startModel) F("mossTe").value = starter === "lite_moss4" ? "4b" : "9b";
   const ts = F("turboLora");
   speedup.fillTurbo(ts, m.turbo_loras, ts.value || store.get("form", {}).turboLora || "");
   fillSelect(F("hiresUpscaler"), m.upscalers || [], store.get("form", {}).hiresUpscaler || "4x-AnimeSharp.safetensors");
@@ -605,12 +641,21 @@ function applyModels(m) {
   syncUpscaleUi();
   for (const k of Object.keys(pendingSel)) delete pendingSel[k];
   library.fillPickers();
+  if (startModel && F("model").value === startModel) {
+    modelDefaults(); familySwitch();
+    if (startFamily === "moss" && fastLora()) setMossFast(true);
+    save();
+  }
+  if (starter === "lite_h3") {
+    store.set("starter", "");
+    toast("影片模型已安裝，請開啟「影片」開始製作。", "ok");
+  }
   if (!F("negative").value) F("negative").value = defaultNeg();  // 工作流：空白＝照工作流自己的負面提示詞
   const meta = Object.fromEntries((m.loras || []).map((x) => [x.name, x]));
   for (const l of S.loras) if (meta[l.name]) Object.assign(l, { min: meta[l.name].min, max: meta[l.name].max, slider: meta[l.name].slider });
   renderLoras();
   wfFresh = true;
-  try { modelHint(); } finally { wfFresh = false; }
+  try { modelHint(); stageView(); } finally { wfFresh = false; }
   promptx.refresh();
   prompttabs.refresh();
 }
@@ -916,7 +961,76 @@ function mmDefaultPe() {
   if (!sel.value) sel.selectedIndex = 0;
 }
 
+// 階段未指定 LoRA 時沿用同家族的生成頁；空陣列明確代表停用。
+let stages = {};
+function stageFields(data = {}) {
+  data ??= {};
+  const fields = {};
+  for (const key of ["edit_model","edit_loras","refine_model","refine_family","refine_loras"])
+    if (data[key] != null) fields[key] = structuredClone(data[key]);
+  return fields;
+}
+function editFamily() {
+  const engine = F("stripEngine").value;
+  return engine === "auto" ? (fam() === "mmimage" ? "mmimage" : "qwen21") : engine;
+}
+function stageView() {
+  if (S.mode !== "strip") return;
+  const models = activeModels(), families = models.unet_family || {};
+  const menu = (label, opts, value, change) => {
+    const select = el("select", {"aria-label":label, onchange:e=>{ change(e.target.value); stageView(); save(); }});
+    fillSelect(select,opts,value);
+    if (value && select.value !== value) select.append(el("option",{value,selected:true},"找不到 · "+value));
+    return select;
+  };
+  for (const stage of ["edit","refine"]) {
+    const box = F(stage+"Stage"), first = stage === "edit", title = first ? "改圖" : "精修";
+    const mk = stage+"_model", lk = stage+"_loras";
+    const family = first ? editFamily() : stages.refine_family || "anima";
+    const model = stages[mk] || "";
+    const choices = Object.entries(families).filter(([,f])=>first ? f === family : BUILTIN_FAMS.includes(f));
+    const fallback = first ? family === fam() ? "沿用生成頁" : family === "mmimage" ? "自動選 H3 Image" : "預設 Qwen 2.1 Turbo" : "舊版預設 · Anima Turbo v1.1";
+    const modelMenu = menu(title+"底模",[["",fallback],...choices.map(([n,f])=>[n,famShort(f)+" · "+n.replace(/\.safetensors$/i,"")])],model,v=>{
+      if (v) stages[mk] = v; else delete stages[mk];
+      if (!first) {
+        if (v) stages.refine_family = families[v]; else delete stages.refine_family;
+        if (family !== (stages.refine_family || "anima")) delete stages[lk];
+      }
+    });
+    const list = stages[lk];
+    const opts = (models.loras || []).filter(l=>l.family===family);
+    const source = !Array.isArray(list) ? "inherit" : list.length ? "custom" : "off";
+    const inherit = family === fam() ? "沿用生成頁 LoRA" : "自動（不同家族，不掛載）";
+    const mode = menu(title+" LoRA",[["inherit",inherit],["off","停用"],["custom","單獨設定"]],source,v=>{
+      if (v==="inherit") delete stages[lk];
+      else stages[lk] = v==="off" ? [] : [{name:"",strength:1}];
+    });
+    box.replaceChildren(el("label",{},el("span",{class:"sub"},title+"底模"),modelMenu),
+      el("label",{},el("span",{class:"sub"},title+" LoRA"),mode));
+    if (source !== "custom") continue;
+    for (const [i,l] of list.entries()) {
+      const pick = menu(title+" LoRA "+(i+1),[["",opts.length?"選擇 LoRA":"沒有相容的 LoRA"],...opts.map(o=>o.name)],l.name,v=>l.name=v);
+      const weight = el("input",{type:"number",min:-2,max:3,step:0.05,value:l.strength??1,"aria-label":title+"權重 "+(i+1),
+        onchange:e=>{e.target.value=l.strength=clamp(+e.target.value,-2,3); save();}});
+      box.append(el("div",{class:"stage-lora"},pick,weight,el("button",{type:"button",class:"akey sm","aria-label":"移除 LoRA",onclick:()=>{list.splice(i,1);stageView();save();}},"×")));
+    }
+    if (list.every(l=>l.name)) box.append(el("button",{type:"button",class:"akey sm",onclick:()=>{list.push({name:"",strength:1});stageView();save();}},"＋ LoRA"));
+  }
+}
+function stageParams() {
+  const out = stageFields(stages);
+  for (const key of ["edit_loras","refine_loras"]) if (out[key]) out[key] = out[key].filter(l=>l.name);
+  if (!F("stripRefine").checked) {
+    delete out.refine_family; delete out.refine_model; delete out.refine_loras;
+  }
+  return out;
+}
+
 function familySwitch() {
+  stageView();
+  if (encoderOwner !== encoderKey()) loadEncoders();
+  advHint();
+  renderLoras();
   const f = fam();
   const neg = F("negative").value.trim();
   if (!neg || [app.state?.settings?.negative || "", QWEN_NEG, QWEN_ANIME_NEG, MOSS_NEG, SDXL_NEG].some((d) => d.trim() === neg)) F("negative").value = defaultNeg();
@@ -941,6 +1055,7 @@ function familySwitch() {
   S.family = f;
   S.wfModel = f === "custom" ? F("model").value : null;
   library.fillPickers();
+
 }
 
 function fillSelect(sel, items, want) {
@@ -957,6 +1072,95 @@ function fillSelect(sel, items, want) {
 }
 
 function isTurboModel() { return /turbo/i.test(F("model").value || ""); }
+// 進階 shift 的模型預設值（ComfyUI supported_models 的 sampling_settings；Qwen 2.1、Krea 2 是 Flux 式 mu，換成線性 shift＝e^mu）。
+// 跟 graphs::user_shift 同一份家族清單；不在清單裡的家族不能調
+const SHIFT_DEF = { anima: "3", moss: "5", qwen21: "1.99", krea2: "3.16", mmimage: "1" };
+const shiftOk = () => fam() in SHIFT_DEF && !(fam() === "qwen21" && (isTurboModel() || isOfficialTurbo()));
+/** 進階區：shift 的預設值、能不能調，摘要寫出目前改了什麼（收起來也看得到） */
+// 模型與送圖節點一起當索引，防止本機的檔名帶去別台。
+const encoderIds = ["clipSel", "clipSel2", "clipSkip", "vaeSel", "shift", "mossTe", "mmTe"];
+const encoderKey = () => JSON.stringify([F("genNode")?.value || "", fam(), F("model").value]);
+let encoderOwner = "";
+function rememberEncoders() {
+  if (!F("model").value || encoderOwner !== encoderKey() || fam() === "custom") return;
+  const values = Object.fromEntries(encoderIds.map(k => [k,F(k).value]));
+  store.set("modelEncoders", {...store.get("modelEncoders", {}), [encoderOwner]: values});
+}
+function selectEncoders(values, warnings = [], pair = fam() === "sdxl") {
+  for (const id of encoderIds) {
+    const e = F(id);
+    const value = values[id] ?? "";
+    if (e.tagName === "SELECT" && !Array.from(e.options).some(o => o.value === value)) {
+      if (value && id !== "mmTe" && id !== "mossTe") warnings.push("找不到 " + value + "，已改用預設");
+      if (id === "mmTe") e.value = Array.from(e.options).find(o=>o.value.includes("nvfp4"))?.value || e.options[0]?.value || "";
+      else e.selectedIndex = 0;
+    } else e.value = value;
+    delete pendingSel[id];
+  }
+  if (pair && Boolean(F("clipSel").value) !== Boolean(F("clipSel2").value) && warnings.length)
+    F("clipSel").value = F("clipSel2").value = "";
+  encoderOwner = encoderKey();
+}
+function loadEncoders() {
+  const current = store.get("form", {});
+  const saved = store.get("modelEncoders", {})[encoderKey()];
+  const warnings = [];
+  selectEncoders(saved || (current.model === F("model").value && !S.remoteModels ? current : {}), warnings);
+  if (warnings.length) toast(warnings.join("、"), "err");
+}
+const clipExpected = {
+  anima: ["Qwen3 0.6B", /qwen_?3_?0[._]?6b/i],
+  qwen21: ["Qwen3-VL 8B", /qwen_?3_?vl_?8b/i],
+  krea2: ["Qwen3-VL 4B", /qwen_?3_?vl_?4b/i],
+  moss: ["Qwen3.5 9B", /qwen3[._]5_?9b/i],
+  sdxl: ["CLIP-L ＋ CLIP-G", /clip[_-]?l/i]
+};
+function encoderStatus(family, first, second, skip) {
+  const [name, pattern] = clipExpected[family] || [];
+  if (!name) return ["", ""];
+  if (family === "sdxl") {
+    if (skip !== "" && (!Number.isInteger(+skip) || +skip < 1 || +skip > 12)) return ["error","CLIP Skip 請填 1 到 12 的整數，或留白。"];
+    if (!!first !== !!second || (first && first === second)) return ["error","請分別選擇兩個不同的 CLIP-L 和 CLIP-G 檔案，或一起還原預設。"];
+  }
+  if (!first) return ["",family === "sdxl" ? "使用模型內建雙編碼器。外接時兩個檔案都要選。層數留白會沿用模型設定。" : "自動配對 " + name + "。可選擇節點上已安裝的其他相容版本。"];
+  const base = n => n.split(/[\\/]/).pop().replaceAll("-", "_");
+  if (!pattern.test(base(first)) || (family === "sdxl" && !/clip_?g/i.test(base(second))))
+    return ["warn","檔名與常用的 " + name + " 不符，請核對架構。改名過的相容檔仍可使用。"];
+  return ["","已指定檔案，請確認架構符合 " + name + "。"];
+}
+function encoderUI() {
+  const family = fam(), pair = family === "sdxl";
+  const enabled = !!clipExpected[family] && !(family === "moss" && F("mossTe").value === "4b");
+  F("encoderBox").hidden = !enabled;
+  F("clipPair").hidden = F("skipRow").hidden = !pair;
+  F("clipLabel").textContent = pair ? "CLIP-L" : "CLIP／文字編碼器";
+  const [level, text] = encoderStatus(family,F("clipSel").value,F("clipSel2").value,F("clipSkip").value);
+  F("encoderHint").className = "muted sm " + level;
+  F("encoderHint").textContent = text;
+  F("encoderReset").hidden = family === "custom";
+  return enabled && level === "error" ? text : "";
+}
+function loraParams(l) {
+  const result = { name:l.name, strength:l.strength };
+  if (fam() === "sdxl" && l.strength_clip != null) result.strength_clip = l.strength_clip;
+  return result;
+}
+
+function advHint() {
+  encoderUI();
+  const ok = shiftOk(), d = SHIFT_DEF[fam()];
+  F("shift").disabled = !ok;
+  F("shift").placeholder = ok ? `預設 ${d}` : "不適用";
+  F("shift").title = ok ? `空白＝模型預設 ${d}` : fam() in SHIFT_DEF ? "Qwen 2.1 Turbo 用固定排程，shift 沒有作用" : "這個模型家族不能調 shift";
+  F("vaeSel").disabled = fam() === "custom";
+  const parts = [];
+  if (ok && parseFloat(F("shift").value) > 0) parts.push(`Shift ${F("shift").value}`);
+  if (F("vaeSel").value && fam() !== "custom") parts.push(`VAE ${F("vaeSel").value.replace(/\.safetensors$/, "")}`);
+  if (!F("encoderBox").hidden && (F("clipSel").value || F("clipSel2").value)) parts.push("自選 CLIP");
+  if (fam() === "sdxl" && F("clipSkip").value) parts.push("Skip " + F("clipSkip").value);
+  F("advMoreSum").textContent = parts.length ? "進階 · " + parts.join("、") : "進階模型設定";
+  F("advMore").hidden = fam() === "custom";
+}
 // 官方 Qwen-Image-2.1-Turbo（完整模型，或掛官方 Turbo LoRA）：後端用官方 8 步排程（graphs::is_official_qwen21_turbo）
 const OFFICIAL_TURBO = /qwen[_-]image[_-]2\.1[_-]turbo/i;
 function isOfficialTurbo() {
@@ -1008,6 +1212,8 @@ function modelHint() {
     F(id).disabled = wfLock;
     F(id).title = wfLock ? "照工作流（要用這裡的：勾「工作流參數」裡的「用生成頁的步數、CFG、取樣器」）" : "";
   }
+  F("hiresSteps").disabled = locked;
+  F("hiresSteps").placeholder = locked ? "固定排程" : "沿用主步數";
   F("samplerLock").hidden = !(locked || wfLock);
   if (locked) F("samplerLock").textContent = official
     ? "官方 Qwen 2.1 Turbo 固定用官方的 8 步排程，步數和排程改了不會生效；取樣器、CFG 仍然有作用。"
@@ -1018,6 +1224,7 @@ function modelHint() {
   F("mossDebandRow").hidden = fam() !== "moss" || !/sft/i.test(F("model").value || "");
   F("mossDeband").checked = debandOn();
   F("mossTeRow").hidden = fam() !== "moss";
+  advHint();
   F("exportRow").hidden = wf;  // 匯入的工作流本來就是 ComfyUI 的工作流，匯出在設定頁
   F("modelHint").textContent = wf
     ? "匯入的工作流：提示詞、負面提示詞（空白＝照工作流）、種子、寬高（文生圖）、張數、輸入圖、遮罩都會套進工作流；生成頁選的 LoRA 會自動接在主模型載入節點後面。" +
@@ -1197,8 +1404,16 @@ function familyUI() {
   const rme = F("refMultiExtra");
   if (rme) rme.hidden = !multi || fam() === "anima";
   F("refFamilyWarn").hidden = multi || S.mode !== "img2img";
-  if (F("refSwitchModel")) F("refSwitchModel").hidden = !familyModel("qwen21");
-  if (F("refSwitchMm")) F("refSwitchMm").hidden = !familyModel("mmimage");
+  if (F("refSwitchModel")) {
+    const missing = !familyModel("qwen21");
+    F("refSwitchModel").hidden = missing && !!S.remoteModels;
+    F("refSwitchModel").textContent = (missing ? "補裝 " : "換成 ") + "Qwen 2.1";
+  }
+  if (F("refSwitchMm")) {
+    const missing = !familyModel("mmimage");
+    F("refSwitchMm").hidden = missing && !!S.remoteModels;
+    F("refSwitchMm").textContent = (missing ? "補裝 " : "換成 ") + "MiniMax H3 Image";
+  }
   F("layBox").hidden = !layOn();
   // MOSS：文生圖用色彩／深度控制（另一套欄位，graphs.rs moss_control）
   const mossCtl = fam() === "moss" && S.mode === "txt2img";
@@ -1266,6 +1481,7 @@ function setMode(mode) {
   F("upscaleBox").hidden = mode !== "upscale";
   F("outpaintBox").hidden = mode !== "outpaint";
   F("stripBox").hidden = mode !== "strip";
+  stageView();
   F("sheetBox").hidden = mode !== "sheet";
   F("promptBox").hidden = mode === "strip" || mode === "sheet";  // 一鍵脫衣、四視圖不用提示詞框（指令寫在各自的區塊）
   F("hiresBox").hidden = !(mode === "txt2img" || mode === "img2img");
@@ -1418,10 +1634,10 @@ async function sweep(l) {
   if (p.mode === "multiref" ? !p.refs?.length : S.mode !== "txt2img" && !p.init_image) return toast("請先放入圖片", "err");
   p.seed = p.seed ?? Math.floor(Math.random() * 2 ** 40);
   F("seed").value = p.seed;
-  const others = S.loras.filter((x) => x.enabled && x.name !== l.name && !mismatch(x)).map((x) => ({ name: x.name, strength: x.strength }));
+  const others = S.loras.filter((x) => x.enabled && x.name !== l.name && !mismatch(x)).map(loraParams);
   try {
     for (const v of vals) {
-      const r = await api("/api/generate", { json: { params: { ...p, loras: v ? [...others, { name: l.name, strength: v }] : others }, count: 1 } });
+      const r = await api("/api/generate", { json: { params: { ...p, loras: (v || loraParams(l).strength_clip) ? [...others, { ...loraParams(l), strength:v }] : others }, count: 1 } });
       for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
     }
     S.lastSeed = p.seed;
@@ -1466,6 +1682,13 @@ function renderLoras() {
       el("button", { class: "icon", title: "強度對照：同一個種子，用幾種強度各畫一張", onclick: () => sweep(l) }, "⇆"),
       note ? el("div", { class: "lora-note" + (S.openNotes.has(l.name) ? " open" : ""), title: "點一下展開／收合",
         onclick: (e) => { S.openNotes.has(l.name) ? S.openNotes.delete(l.name) : S.openNotes.add(l.name); e.currentTarget.classList.toggle("open"); } }, note) : null);
+    if (fam() === "sdxl" && !bad) row.append(el("label", {class:"text-weight sub"}, "CLIP 權重",
+      el("input", {type:"number", min:-2, max:3, step:0.05, value:l.strength_clip ?? "", placeholder:"跟隨模型", "aria-label":nm.name+" 的 CLIP 權重",
+        onchange:e=>{
+          if (e.target.value === "") delete l.strength_clip;
+          else e.target.value = l.strength_clip = clamp(+e.target.value,-2,3);
+          save();
+        }})));
     loras.hoverPreview(row.querySelector(".nmw"), meta[l.name]);
     box.append(row);
   });
@@ -1634,8 +1857,17 @@ export function collectParams() {
     steps: +F("steps").value, cfg: +F("cfg").value, sampler: F("sampler").value, scheduler: F("scheduler").value,
     seed: F("seed").value.trim() === "" ? null : +F("seed").value,
     width: +F("width").value, height: +F("height").value,
-    loras: S.loras.filter((l) => l.enabled && !mismatch(l)).map((l) => ({ name: l.name, strength: l.strength })),
+    loras: S.loras.filter((l) => l.enabled && !mismatch(l)).map(loraParams),
   };
+  // 進階：有填才送（沒送＝跟以前一樣照模型預設，舊圖的參數也不會多出欄位）
+  const sh = parseFloat(F("shift").value);
+  if (sh > 0 && shiftOk()) p.shift = sh;
+  if (clipExpected[fam()] && !(fam() === "moss" && F("mossTe").value === "4b") && F("clipSel").value) p.clip_name = F("clipSel").value;
+  if (fam() === "sdxl") {
+    if (F("clipSel2").value) p.clip_name2 = F("clipSel2").value;
+    if (F("clipSkip").value) p.clip_skip = +F("clipSkip").value;
+  }
+  if (F("vaeSel").value && fam() !== "custom") p.vae = F("vaeSel").value;
   if (fam() === "mmimage") {
     Object.assign(p, {mm_te: F("mmTe").value, mm_pe: F("mmPe").value, vae_tiled: +F("mmTiled").value, negative:""});
     p.mm_ratio = F("mmRatio").value;
@@ -1673,19 +1905,25 @@ export function collectParams() {
     const isSteppe = upm.startsWith("steppe:");
     p.upscale = { upscaler: upm, scale: +F("upScale").value, refine: isSteppe ? false : F("upRefine").checked, denoise: num("upDenoise"), ...(isSteppe ? { hff: num("upHff") } : {}) };
   }
-  if (S.mode === "strip") p.strip = { target: F("stripTarget").value, keep: F("stripKeep").value, refine: F("stripRefine").checked,
+  if (S.mode === "strip") p.strip = { ...stageParams(), target: F("stripTarget").value, keep: F("stripKeep").value, refine: F("stripRefine").checked,
     refine_denoise: num("stripDenoise"), merge: F("stripMerge").checked, extra: F("stripExtra").value.trim(), tags: F("stripTags").value.trim(),
     engine: F("stripEngine")?.value || "auto" };
   if (S.mode === "sheet") p.sheet = { req: F("sheetReq").value.trim(), ref: S.sheetRef?.name || null, engine: F("sheetEngine")?.value || "auto" };
   if (em === "txt2img" || em === "img2img") {
     p.hires = { enabled: F("hiresOn").checked, scale: num("hiresScale"), denoise: num("hiresDenoise"), upscaler: F("hiresUpscaler").value };
+    if (!F("hiresSteps").disabled && F("hiresSteps").value) p.hires.steps = clamp(Math.round(num("hiresSteps")),1,80);
+    if (F("hiresCfg").value) p.hires.cfg = clamp(num("hiresCfg"),1,15);
     p.control = { enabled: F("ctrlOn").checked, type: F("ctrlType").value, preprocess: F("ctrlPre").value, invert: F("ctrlInvert").checked,
-      strength: num("ctrlStr"), start: 0, end: num("ctrlEnd"), image: S.ctrl?.name || (em === "img2img" ? p.init_image : null) };
+      strength: num("ctrlStr"), start: num("ctrlStart"), end: num("ctrlEnd"), image: S.ctrl?.name || (em === "img2img" ? p.init_image : null) };
     if (fam() === "moss") {
       if (em === "txt2img" && p.control.enabled) p.moss_control = { enabled: true, image: p.control.image, depth: F("ctrlMossDepth").checked,
-        color: F("ctrlMossColor").checked, strength: p.control.strength, end: p.control.end, adapter: controlLora()?.name };
+        color: F("ctrlMossColor").checked, strength: p.control.strength, start:p.control.start, end: p.control.end, adapter: controlLora()?.name };
       delete p.control;
     }
+  }
+  if (["anima", "qwen21", "krea2", "moss"].includes(fam()) && ["txt2img", "img2img", "multiref"].includes(em) && F("steppeOn")?.checked) {
+    p.steppe = { enabled: true, scale: +F("steppeScale").value, hff: num("steppeHff") };
+    if (p.hires) p.hires.enabled = false;
   }
   // 姿勢參考圖（MOSS）：有色彩／深度控制轉接器就改用它（深度圖當控制、從空白畫），沒有照舊從深度圖重繪
   if (fam() === "moss" && p.pose_control && controlLora()) p.pose_control = { ...p.pose_control, adapter: controlLora().name };
@@ -1710,9 +1948,16 @@ export function baseParams() {
     sampler: p.sampler, scheduler: p.scheduler, loras: p.loras, family: fam() };
 }
 
+// baseParams 再加上這個家族自己的設定（shift、VAE、文字編碼器）：漫畫台整頁照生成頁的模型畫時用。
+// 只給「照這個家族原樣畫」的地方：改圖、四視圖這類會換成別的家族，帶了別家的 VAE 會壞，所以 baseParams 不放
+export function familyParams() {
+  const p = collectParams();
+  return { ...baseParams(), shift: p.shift, vae: p.vae, clip_name:p.clip_name, clip_name2:p.clip_name2, clip_skip:p.clip_skip, moss_te: p.moss_te, mm_te: p.mm_te, vae_tiled: p.vae_tiled };
+}
+
 const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upHff", "upRefine", "upDenoise",
-  "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "steppeOn", "steppeScale", "steppeHff", "amOn", "amChain", "amStrength",
-  "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "turboLora", "seed", "count", "refPixels",
+  "clipSel", "clipSel2", "clipSkip", "hiresSteps", "hiresCfg", "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "steppeOn", "steppeScale", "steppeHff", "amOn", "amChain", "amStrength",
+  "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlStart", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "shift", "vaeSel", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
   "opTop", "opBottom", "opLeft", "opRight", "opFeather", "autoDetail", "detailDenoise"];
 
@@ -1721,12 +1966,13 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
 const pendingSel = {};
 
 function collectForm() {
-  const f = { mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
+  const f = { stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
   for (const id of FORM_IDS) { const e = F(id); f[id] = e.type === "checkbox" ? e.checked : (id in pendingSel ? pendingSel[id] : e.value); }
   return f;
 }
 
 function applyForm(f) {
+  stages = stageFields(f.stages || f.recipe?.params?.strip);
   samplerSpecified = f.samplerSpecified || { steps: f.steps != null, cfg: f.cfg != null };
   for (const id of FORM_IDS) {
     if (!(id in f)) continue;
@@ -1758,7 +2004,7 @@ function applyForm(f) {
   setMode(f.mode || "txt2img");
 }
 
-const save = () => { store.set("form", collectForm()); promptx.refresh(); prompttabs.refresh(); };
+const save = () => { rememberEncoders(); store.set("form", collectForm()); promptx.refresh(); prompttabs.refresh(); };
 
 // 鎖定角色標籤列：換模型、動參考圖時滑過去看的全文跟著變
 function renderLocked() {
@@ -1766,15 +2012,16 @@ function renderLocked() {
     onRemove: (id) => { S.locked = S.locked.filter((c) => c.id !== id); renderLocked(); save(); } });
 }
 
+export const DEFAULT_PROMPT = "masterpiece, best quality, safe, 1girl, solo, ";
 function restore() {
   const d = {
-    prompt: "masterpiece, best quality, safe, 1girl, solo, ", width: 1024, height: 1536, autoSize: true, denoise: 0.6,
+    prompt: DEFAULT_PROMPT, width: 1024, height: 1536, autoSize: true, denoise: 0.6,
     ipMethod: "lllite", ipArea: "full", ipGrow: 8, ipBlur: 12, ipPad: 64, upScale: "2", upHff: 0.9, upDenoise: 0.3,
     hiresScale: 1.5, hiresDenoise: 0.4, steppeOn: false, steppeScale: "2", steppeHff: 0.9, amOn: false, amChain: "", amStrength: 1.0,
-    ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
+    ctrlType: "any", ctrlPre: "canny", ctrlStr: 1, ctrlStart: 0, ctrlEnd: 1, ctrlInvert: true, ctrlMossDepth: true, ctrlMossColor: true, mossTe: "9b",
     stripTarget: "female", stripKeep: "all", stripRefine: true, stripDenoise: 0.35, stripMerge: true, stripExtra: "", stripTags: "", sheetReq: "",
     opTop: 0, opBottom: 0, opLeft: 0, opRight: 0, opFeather: 40, autoDetail: false, detailDenoise: 0.4,
-    steps: 8, cfg: 1, count: "4", mode: "txt2img",
+    steps: 8, cfg: 1, count: "4", mode: "txt2img", shift: "", vaeSel: "",
   };
   applyForm({ ...d, ...store.get("form", {}) });
 }
@@ -1798,6 +2045,7 @@ export function applyParams(p, withMode = true) {
   samplerSpecified = { steps: p.steps != null, cfg: p.cfg != null };
   set("prompt", p.prompt); set("negative", p.negative); set("steps", p.steps); set("cfg", p.cfg);
   set("sampler", p.sampler); set("scheduler", p.scheduler); set("seed", p.seed);
+  // 進階：那張圖沒改過就清回預設（不然會沿用上一張的 shift／VAE）；VAE 這台沒有就維持預設
   if (p.width && p.height && p.mode !== "upscale") { set("width", p.width); set("height", p.height); }
   const modelMissing = p.model && ![...F("model").options].some((o) => o.value === p.model);
   if (p.model && !modelMissing) F("model").value = p.model;
@@ -1805,8 +2053,18 @@ export function applyParams(p, withMode = true) {
   if (p.wf_overrides && (p.model || "").startsWith("wf:")) wfpanel.setOverrides(p.model.slice(3), p.mode || "txt2img", p.wf_overrides);
   speedup.fillTurbo(F("turboLora"), activeModels().turbo_loras, p.turbo_lora === true ? defTurbo() : p.turbo_lora);
   S.family = fam();
-  S.loras = (p.loras || []).map((l) => ({ ...l, enabled: true }));
-  if (p.hires) { F("hiresOn").checked = !!p.hires.enabled; set("hiresScale", p.hires.scale); set("hiresDenoise", p.hires.denoise); }
+  const warnings = [];
+  selectEncoders(modelMissing ? {} : {clipSel:p.clip_name,clipSel2:p.clip_name2,clipSkip:p.clip_skip,vaeSel:p.vae,shift:p.shift,mossTe:p.moss_te,mmTe:p.mm_te},warnings);
+  S.loras = (p.loras || []).map((l) => ({ ...l, enabled: l.enabled !== false }));
+  F("hiresOn").checked = !!p.hires?.enabled;
+  F("steppeOn").checked = !!p.steppe?.enabled;
+  set("hiresSteps",p.hires?.steps ?? ""); set("hiresCfg",p.hires?.cfg ?? "");
+  set("hiresUpscaler",p.hires?.upscaler);
+  if (p.hires) { set("hiresScale", p.hires.scale); set("hiresDenoise", p.hires.denoise); }
+  if (p.steppe && typeof p.steppe === "object") {
+    if (p.steppe.scale != null) set("steppeScale", String(p.steppe.scale));
+    if (p.steppe.hff != null) set("steppeHff", p.steppe.hff);
+  }
   if (p.denoise != null) set("denoise", p.denoise);
   // 局部重繪、放大、多圖參考、構圖控制的細項也照那張圖還原（以前只還原重繪幅度：遮罩擴張／柔化／內距回到表單預設，重畫範圍跟原圖不一樣）
   if (p.inpaint && typeof p.inpaint === "object") {
@@ -1825,12 +2083,21 @@ export function applyParams(p, withMode = true) {
     if (p.artist_mixer.strength != null) set("amStrength", p.artist_mixer.strength);
   }
   if (p.ref_pixels) set("refPixels", p.ref_pixels);
+  const ctl = p.moss_control || p.control;
+  set("ctrlStart",ctl?.start ?? 0); set("ctrlEnd",ctl?.end ?? 1);
+  F("ctrlOn").checked = !!ctl?.enabled;
+  if (p.moss_control) {
+    set("ctrlStr",ctl.strength);
+    F("ctrlMossDepth").checked = ctl.depth !== false;
+    F("ctrlMossColor").checked = ctl.color !== false;
+  }
   if (p.control && !Array.isArray(p.control) && p.control.enabled) {
     set("ctrlType", p.control.type); set("ctrlPre", p.control.preprocess); set("ctrlStr", p.control.strength); set("ctrlEnd", p.control.end);
     if (p.control.invert != null) F("ctrlInvert").checked = !!p.control.invert;
   }
   if (p.strip) {
-    set("stripEngine", p.strip.engine);
+    stages = stageFields(p.strip);
+    set("stripEngine", p.strip.engine || "auto");
     set("stripTarget", p.strip.target); set("stripKeep", p.strip.keep); set("stripDenoise", p.strip.refine_denoise);
     set("stripExtra", p.strip.extra); set("stripTags", p.strip.tags);
     F("stripRefine").checked = p.strip.refine !== false; F("stripMerge").checked = p.strip.merge !== false;
@@ -1860,20 +2127,53 @@ export function applyParams(p, withMode = true) {
   pe.restore(p);
   save();
   if (modelMissing) toast(`已套用參數，但模型「${String(p.model).replace(/\.safetensors$/, "")}」不在這台電腦：維持目前的模型，步數和 CFG 是那顆模型的，可能不合`, "err");
+  else if (warnings.length) toast(warnings.join("、"),"err");
   else toast("已套用參數（種子也一併帶入，要換構圖請按「隨機」）", "ok");
 }
 
 // ---------------------------------------------------------------- 提示詞庫的整套設定
-// 存：目前表單（不含輸入圖、控制圖、種子）
+// 表單用來還原編輯狀態，params 是 AI 可直接解讀的有效工作流參數。
+function recipeForm() {
+  return structuredClone({...collectForm(), mask:S.mask, sheetRef:S.sheetRef||null});
+}
+
 function libSnapshot() {
-  const f = collectForm();
-  delete f.init; delete f.ctrl; delete f.seed;
-  return JSON.parse(JSON.stringify(f));
+  const f = recipeForm();
+  const params = collectParams();
+  if (!F("promptBox").hidden) params.prompt = lk.withLocked(params.prompt, S.locked, fam(), S.mode==="img2img"?refs.get().map(r=>r.name):[]);
+  if (!params.init_image && !params.refs?.length) f.init=null;
+  if (f.mode!=="img2img") f.refs=[];
+  if (!params.mask) f.mask=null;
+  if (!params.sheet?.ref) f.sheetRef=null;
+  if (!params.control?.enabled && !params.moss_control?.enabled) {
+    f.ctrl=null;
+    if(params.control)params.control.image=null;
+  }
+  f.recipe={version:1,params};
+  return f;
+}
+
+function installRecipe(f,before) {
+  const params=f.recipe?.params;
+  if (f.mode==="img2img" && !f.init && f.refs?.length) f.init=f.refs[0];
+  const wf=f.model?.startsWith("wf:") && Array.from(F("model").options).some(o=>o.value===f.model) ? f.model.slice(3) : null;
+  const mode=params?.mode||f.mode||"txt2img";
+  const old=wf?wfpanel.overrides(wf,mode):null;
+  const restore=()=>{
+    if(wf)wfpanel.setOverrides(wf,mode,old);
+    applyLibSet(before,true);
+  };
+  try {
+    if(wf && params)wfpanel.setOverrides(wf,mode,params.wf_overrides);
+    applyLibSet(f);
+  } catch(e) { restore(); throw e; }
+  return restore;
 }
 
 // 套用：整套換掉；這台電腦沒有的模型、取樣器之類維持目前的，回傳提醒
-function applyLibSet(data) {
-  const f = { ...data }, warn = [];
+function applyLibSet(data,undo=false) {
+  const f = { ctrlStart:0, hiresSteps:"", hiresCfg:"", ...data }, warn = [];
+  const missingModel = f.model && !Array.from(F("model").options).some(o=>o.value===f.model);
   for (const id of FORM_IDS) {
     const e = F(id);
     if (!(id in f) || e.tagName !== "SELECT" || [...e.options].some((o) => o.value === String(f[id]))) continue;
@@ -1884,9 +2184,21 @@ function applyLibSet(data) {
   const have = new Set((activeModels().loras || []).map((l) => l.name));
   const miss = have.size ? (f.loras || []).filter((l) => !have.has(l.name)).map((l) => l.name.replace(/\.safetensors$/, "")) : [];
   if (miss.length) warn.push(`找不到這些 LoRA：${miss.join("、")}`);
-  applyForm(f);
+  syncingRefs=true;
+  selectEncoders(missingModel ? {} : data,warn,fam(f.model || F("model").value) === "sdxl");
+  for (const id of encoderIds) f[id] = F(id).value;
+  try { applyForm(f); encoderOwner = encoderKey(); advHint(); } finally { syncingRefs=false; }
+  // setMode 會重設重繪幅度和 H3 增強，先完成模式切換再還原。
+  if (f.denoise!=null) F("denoiseOut").textContent=F("denoise").value=f.denoise;
+  if (f.mmPe!=null && fam()==="mmimage") F("mmPe").value=f.mmPe;
+  if (f.mask!==undefined) { S.mask=f.mask; showInit(); }
+  if (undo || f.recipe) {
+    if (f.seed!=null) F("seed").value=f.seed;
+    if (f.recipe?.params && f.prompt===f.recipe.params.prompt) pe.restore(f.recipe.params);
+  }
   save();
   library.fillPickers();
+
   return warn;
 }
 
@@ -1895,19 +2207,50 @@ function paramsToForm(p) {
   const keepMode = ["multiref", "img2img", "inpaint", "outpaint", "upscale", "strip", "sheet"].includes(p.mode);
   const f = { mode: keepMode ? p.mode : "txt2img", loras: (p.loras || []).map((l) => ({ ...l, enabled: true })) };
   const put = (k, v) => { if (v !== undefined && v !== null) f[k] = v; };
+  if (p.sheet) f.sheetEngine = p.sheet.engine || "auto";
   put("mmTe", p.mm_te); put("mmPe", p.mm_pe); put("mmTiled", p.vae_tiled);
   put("mmRatio", p.mm_ratio); put("mmMp", p.mm_mp);
   put("prompt", p.prompt); put("negative", p.negative); put("steps", p.steps); put("cfg", p.cfg);
   put("sampler", p.sampler); put("scheduler", p.scheduler); put("model", p.model);
+  f.clipSel=p.clip_name||""; f.clipSel2=p.clip_name2||""; f.clipSkip=p.clip_skip??"";
+  f.ctrlStart=(p.moss_control||p.control)?.start??0;
+  f.hiresSteps=p.hires?.steps??""; f.hiresCfg=p.hires?.cfg??"";
+  f.shift = p.shift ?? ""; f.vaeSel = p.vae ?? "";
   if (p.width && p.height && p.mode !== "upscale") { f.width = p.width; f.height = p.height; }
   f.turboLora = p.turbo_lora === true ? defTurbo() : (p.turbo_lora || "");
   if (p.hires) { f.hiresOn = !!p.hires.enabled; put("hiresScale", p.hires.scale); put("hiresDenoise", p.hires.denoise); }
+  if (p.steppe && typeof p.steppe === "object") {
+    f.steppeOn = !!p.steppe.enabled;
+    if (p.steppe.scale != null) f.steppeScale = String(p.steppe.scale);
+    put("steppeHff", p.steppe.hff);
+  }
   if (p.mode === "img2img" && p.denoise != null) f.denoise = p.denoise;
   if (p.strip) {
+    f.stages = stageFields(p.strip);
+    f.stripEngine = p.strip.engine || "auto";
     put("stripTarget", p.strip.target); put("stripKeep", p.strip.keep); put("stripDenoise", p.strip.refine_denoise);
     put("stripExtra", p.strip.extra); put("stripTags", p.strip.tags);
     f.stripRefine = p.strip.refine !== false; f.stripMerge = p.strip.merge !== false;
   }
+  // 從圖庫收配方也保留當次種子、輸入圖、遮罩、控制及工作流節點值。
+  f.recipe={version:1,params:structuredClone(p)};
+  f.seed=p.seed??"";
+  const source=name=>name?{name,width:p.width,height:p.height}:null;
+  f.init=source(p.init_image); f.mask=source(p.mask); f.sheetRef=source(p.sheet?.ref);
+  f.refs=f.mode==="img2img"&&f.init?[f.init]:[]; f.locked=[]; f.layout=[];
+  f.snapEnabled=false; f.snapSettings={mode:"cs",fidelity:1};
+  const ctrl=p.moss_control||p.control;
+  f.ctrl=source(ctrl?.image); f.ctrlOn=!!ctrl?.enabled;
+  put("ctrlStr",ctrl?.strength);put("ctrlEnd",ctrl?.end);put("ctrlType",ctrl?.type);put("ctrlPre",ctrl?.preprocess);
+  put("ctrlInvert",ctrl?.invert);put("ctrlMossDepth",ctrl?.depth);put("ctrlMossColor",ctrl?.color);
+  f.amOn=!!p.artist_mixer?.enabled; put("amChain",p.artist_mixer?.chain);put("amStrength",p.artist_mixer?.strength);
+  f.hiresOn=!!p.hires?.enabled; f.steppeOn=!!p.steppe?.enabled;
+  put("hiresUpscaler",p.hires?.upscaler);put("refPixels",p.ref_pixels);
+  f.autoSize=p.size_mode==="auto"; f.mossTe=p.moss_te||"9b";
+  put("ipMethod",p.inpaint?.method);put("ipArea",p.inpaint?.area);put("ipGrow",p.inpaint?.grow);
+  put("ipBlur",p.inpaint?.blur);put("ipPad",p.inpaint?.padding);put("denoise",p.denoise);
+  put("upModel",p.upscale?.upscaler);put("upScale",p.upscale?.scale);put("upHff",p.upscale?.hff);
+  put("upRefine",p.upscale?.refine);put("upDenoise",p.upscale?.denoise);
   if (p.sheet) put("sheetReq", p.sheet.req);
   if (p.outpaint) Object.assign(f, { opTop: p.outpaint.top, opBottom: p.outpaint.bottom, opLeft: p.outpaint.left, opRight: p.outpaint.right, opFeather: p.outpaint.feather });
   if (p.layout?.length) f.layout = p.layout;
@@ -1985,6 +2328,8 @@ async function generate() {
     ok = S.mode === "strip" || S.mode === "sheet" || await pe.beforeGenerate();
   } finally { F("genBtn").disabled = false; }
   if (!ok) return;
+  const encoderError = encoderUI();
+  if (encoderError) { F("advMore").open = true; return toast(encoderError,"err"); }
   const p = collectParams();
   const sourceRevision = (p.init_image || p.refs?.length) ? viewsrc.inputRevision() : null;
   if (fam() === "custom") {
@@ -2027,7 +2372,17 @@ async function generate() {
     const hasMm = Object.values(fams).includes("mmimage");
     const wantMm = eng === "mmimage" || (eng === "auto" && fam() === "mmimage");
     if (wantMm && !hasMm) return toast(modeName[S.mode] + "選了 MiniMax H3 Image，但模型清單裡找不到 MiniMax 模型", "err");
-    if (!wantMm && !hasQwenTurbo) return toast(modeName[S.mode] + "選了 Qwen 2.1（qwen_image_2.1_turbo_int8_convrot），模型清單裡找不到（可改選 MiniMax H3 Image）", "err");
+    if (S.mode === "strip") {
+      for (const [key,family] of [["edit",editFamily()],["refine",p.strip.refine_family || "anima"]]) {
+        if (key === "refine" && !p.strip.refine) continue;
+        const name = p.strip[key+"_model"];
+        if (name && fams[name] !== family) return toast("底模不存在或不相容，請重新選擇 "+name,"err");
+        for (const l of stages[key+"_loras"] || []) {
+          if (!l.name || loraFam(l) !== family) return toast("請選擇相容的 LoRA 或移除空白項目","err");
+        }
+      }
+    }
+    if (!wantMm && !hasQwenTurbo && !p.strip?.edit_model) return toast(modeName[S.mode] + "選了 Qwen 2.1（qwen_image_2.1_turbo_int8_convrot），模型清單裡找不到（可改選 MiniMax H3 Image）", "err");
   }
   const count = S.mode === "upscale" ? 1 : +F("count").value;
   const btn = F("genBtn");
@@ -2040,6 +2395,7 @@ async function generate() {
     const r = await api("/api/generate", { json: { params: q, count } });
     for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
     S.lastSeed = r.jobs[0]?.seed;
+    if (r.jobs[0]?.job) globalThis.document?.dispatchEvent(new CustomEvent("paintdeck:submitted", { detail: r.jobs[0].job }));
     renderStrip();
     if (r.jobs[0]?.skipped_loras?.length) skippedToast(r.jobs[0].skipped_loras);
     // 開了卻不會生效的設定（後端 ignored_notes）：照樣會畫，但要講
@@ -2135,7 +2491,7 @@ function enableActions(enabled) {
 
 function paintFavorite(rec) {
   const button = $("#viewActions [data-act=fav]");
-  const label = rec.fav ? "★ 已收藏" : "☆ 收藏";
+  const label = rec.fav ? "已收藏" : "收藏";
   button.querySelector(".va-name").textContent = label;
   button.title = label;
   button.setAttribute("aria-label", label);

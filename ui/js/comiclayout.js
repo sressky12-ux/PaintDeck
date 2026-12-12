@@ -647,8 +647,8 @@ export function openWorkbench(host) {
 export function aiBox(host, onDone) {
   const ask = el("input", { type: "text", class: "grow", maxlength: 300, "aria-label": "用說的排版",
     placeholder: "例：左邊一格大特寫貫穿整頁，右邊切三格，右下疊一個小格（空白＝照劇情排）" });
-  const brain = el("select", { class: "cl-brain", "aria-label": "用哪顆語言模型", title: "35B 排得準（第一次要載入約 1 分鐘，之後幾秒）；9B 省記憶體但常排錯" },
-    el("option", { value: "35b" }, "35B"), el("option", { value: "9b" }, "9B"));
+  const brain = el("select", { class: "cl-brain", "aria-label": "用哪顆語言模型", title: "35B 排得準（第一次要載入約 1 分鐘，之後幾秒）；9B 是舊模型、常排錯，沒有就用 35B" },
+    el("option", { value: "35b" }, "35B"), el("option", { value: "9b" }, "9B 舊"));
   const go = el("button", { type: "button", class: "akey sm go", onclick: () => run() }, "排");
   ask.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); run(); } });
   async function run() {

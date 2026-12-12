@@ -21,7 +21,7 @@ const B = (kind, id = kind) => ({ id, kind, role: 'system', content: '', enabled
 test('腦袋選項：照頁面、本機、雲端，再加每組連線（值是 api:<id>）', () => {
   const { brainOptions } = load();
   const opts = brainOptions([{ id: 'a1', name: 'DeepSeek', ready: true }, { id: 'b2', name: '空的', ready: false }]);
-  assert.deepEqual(plain(opts.map((o) => o[0])), ['page', '9b', '35b', 'cloud', 'api:a1', 'api:b2']);
+  assert.deepEqual(plain(opts.map((o) => o[0])), ['page', '35b', '9b', 'cloud', 'api:a1', 'api:b2']);
   assert.match(opts[5][1], /沒填好/);
   assert.equal(brainOptions(undefined).length, 4);
 });

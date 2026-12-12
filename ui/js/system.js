@@ -2,6 +2,7 @@
 import { $, el, api, toast, store, fmtBytes, GB, typing, openModal } from "./util.js";
 import { app } from "./state.js";
 import { setComfyNote, restartComfy } from "./deck.js";
+import { closeDrawer, toggle as toggleJobs } from "./queue.js";
 import { altPage } from "./topbar.js";
 import { displayVersion } from "./updates.js";
 
@@ -45,6 +46,7 @@ export function openHelp() {
 
 // ---------------------------------------------------------------- 全域快捷鍵
 function globalKeys(e) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (e.altKey && !e.ctrlKey && /^[0-9]$/.test(e.key) && !typing(e)) {
     const page = altPage(e.key);
     if (page) { e.preventDefault(); app.showPage(page); }
@@ -55,12 +57,12 @@ function globalKeys(e) {
     const open = [...document.querySelectorAll(".modal:not([hidden])")].filter((m) => !["lightbox", "cmpModal", "maskModal"].includes(m.id));
     // preventDefault：同一個 Esc 不要再讓燈箱自己也關掉（燈箱上面開著存檔、反推之類的視窗時）
     if (open.length) { const modal = open[open.length - 1]; if (modal.oncancel) modal.oncancel(); else modal.hidden = true; e.preventDefault(); return; }
-    if (!F("jobsDrawer").hidden) { F("jobsDrawer").hidden = true; return; }
+    if (!F("jobsDrawer").hidden && !document.querySelector(".modal:not([hidden])")) { e.preventDefault(); closeDrawer(); return; }
     if (!F("sysPop").hidden) { F("sysPop").hidden = true; return; }
   }
   if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || document.querySelector(".modal:not([hidden])")) return;
   if (e.key === "?") { e.preventDefault(); openHelp(); }
-  else if (e.key.toLowerCase() === "q") { e.preventDefault(); import("./queue.js").then((q) => q.toggle()); }
+  else if (e.key.toLowerCase() === "q" && !e.repeat) { e.preventDefault(); toggleJobs(); }
 }
 
 // ---------------------------------------------------------------- 狀態列

@@ -997,14 +997,14 @@ pub fn board_plan_of(s: &str) -> Option<Value> {
 }
 
 /// {idea, mode, seconds, media: [{label, role, name?}], brain: 9b|35b|cloud, path?, plan?} → {prompt}；素材板（mode board）→ {plan} 或 {prompt}
-/// 頁面送來的腦袋：9b／35b／cloud／api（預設連線）／api:<連線 id>；其他當 9b
+/// 頁面送來的腦袋：9b／35b／cloud／api（預設連線）／api:<連線 id>；其他當 35b（2026-12-12 起 9B 退場）
 pub(super) fn page_brain(b: &Value) -> String {
     match tx(&b["brain"]).as_str() {
-        "35b" => "35b".into(),
+        "9b" => "9b".into(),
         "cloud" => "cloud".into(),
         "api" => "api".into(),
         x if x.strip_prefix("api:").is_some_and(|i| !i.is_empty()) => x.into(),
-        _ => "9b".into(),
+        _ => "35b".into(),
     }
 }
 

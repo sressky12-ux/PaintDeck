@@ -1,7 +1,10 @@
-// 漫畫台：選版型、每格寫景別／內容／台詞／狀聲詞 → MOSS-Image 一次畫完整頁和字（2026-10-20 起只剩這一條路；以前的 Anima＋Qwen 填字、Qwen 一次畫完拿掉了）
+import { ensureFeature } from "./feature-install.js";
+// 漫畫台：選版型、每格寫景別／內容／台詞／狀聲詞 → 畫整頁。沒指定模型用 MOSS-Image 一次畫完整頁和字；
+// 2026-12-12 起「用生成頁目前的設定」可換 Qwen 2.1、Krea 2、MiniMax H3 Image（一樣連字）或 Anima、SDXL（對話框留白，畫完按「Qwen 填字」）
 // 後端在 src-tauri\src\comic.rs（版型、組提示詞）、server\api_comic.rs（背景工作）；websocket type=comic
 // 實測與模板：design\漫畫頁提示詞設計.md（不用 AI 改寫模型）
-import { api, el, toast, debounce, store, copyText, galleryThumbUrl } from "./util.js";
+import * as Board from "./comicboard.js";
+import { api, uploadFile, el, toast, debounce, store, copyText, galleryThumbUrl } from "./util.js";
 import { openLightbox } from "./gallery.js";
 import * as gen from "./gen.js";
 import * as drawer from "./assetdrawer.js";
@@ -112,6 +115,8 @@ export async function show() {
     try { META = await api("/api/comic/meta"); } catch (e) { return toast("讀不到漫畫台設定：" + e.message, "err"); }
     fillStatic();
   }
+  if (running) return reload();
+  if (dirty && !await save()) return;
   await loadProjects(store.get("cmProject", null));
 }
 
@@ -141,6 +146,7 @@ async function loadProjects(want) {
     const p = await api("/api/comic/project/new", { json: { title: "第一頁漫畫" } });
     list = [{ id: p.id, title: p.title }];
   }
+  catalog = list;
   const sel = F("cmProj");
   sel.replaceChildren(...list.map((p) => el("option", { value: p.id }, p.title)));
   const id = list.some((p) => p.id === want) ? want : list[0].id;
@@ -155,11 +161,20 @@ async function openProject(id) {
   ++reloadSeq;
   const p = await api(`/api/comic/project/${id}`);
   if (seq !== openSeq) return;
+  if (P?.id !== id) {
+    undoBoard = null;
+    step = p.panels?.some(c=>c.what || c.pick) ? "board" : "story";
+  }
+  dirty = false;
   P = p;
+  F("cbSaved").textContent = "已儲存";
+  refreshBook();
   store.set("cmProject", id);
   await fillForm();
   renderRuns();
   setRunning(!!P.running);
+  go(step);
+  if (running) schedulePoll();
 }
 
 // 事件一來就重讀；回應晚到的舊結果不要蓋掉新的（不然畫完了按鈕還是停用）
@@ -167,8 +182,29 @@ let reloadSeq = 0;
 async function reload() {
   if (!P) return;
   const seq = ++reloadSeq;
-  try { const p = await api(`/api/comic/project/${P.id}`); if (seq !== reloadSeq || p.id !== P.id) return; P.runs = p.runs; setRunning(!!p.running); } catch { return; }
-  renderRuns();
+  try {
+    const p = await api("/api/comic/project/" + P.id);
+    if (seq !== reloadSeq || p.id !== P.id) return;
+    if (running && !p.running && !dirty) {
+      undoBoard = null;
+      return await openProject(P.id);
+    }
+    P.runs = p.runs;
+    if (running && !dirty) {
+      P.updated = p.updated;
+      P.panels = p.panels;
+      ensurePanels();
+      renderPanels();
+      if (step === "press") press.render();
+    }
+    renderRuns();
+  } finally {
+    if (running && seq === reloadSeq) schedulePoll();
+  }
+}
+function schedulePoll() {
+  clearTimeout(poll);
+  poll = setTimeout(() => reload().catch(()=>status("重新連線中…","amb")), 3200);
 }
 
 // ---------------------------------------------------------------- 左邊：表單
@@ -189,6 +225,8 @@ async function fillForm() {
   renderChars();
   renderLoras();
   imgInfo();
+  mapPage();
+  if (step==="press") press.render();
   preview();
 }
 
@@ -206,6 +244,7 @@ function ensurePanels() {
 
 async function setLayout(id) {
   if (running || id === P.layout) return;
+  checkpoint();
   // 第一次切到自訂：從剛剛的版型開始改（格子內容照順序對得上）；以前排過的自訂版面照舊留著
   if (id === "custom" && !CL.isFree(P.custom) && !P.custom?.rows?.length) P.custom = CL.presetCustom(P.layout) || CL.blank();
   P.layout = id;
@@ -215,6 +254,8 @@ async function setLayout(id) {
   layoutUi();
   renderPanels();
   renderWire();
+  mapPage();
+  if(step==="press")press.render();
   changed();
 }
 
@@ -239,7 +280,7 @@ function renderWire() {
     const id = e.target.closest?.("[data-id]")?.dataset.id;
     const i = id ? g.cells.findIndex((c) => c.id === id) : -1;
     if (i < 0) return openBench();
-    F("cmPanels").querySelectorAll(".cm-panel")[i]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    go(step === "press" ? "press" : "board", i);
   });
   box.replaceChildren(svg);
   ctl.replaceChildren(
@@ -253,7 +294,14 @@ function renderWire() {
 /** 套上新版面。byOrder＝格子內容照順序（換版型、AI 排的）；不然照格子 id 搬（切、併、疊小格時寫好的內容跟著格子走） */
 function commitCustom(next, { byOrder = false } = {}) {
   if (!P || running) return;
-  if (!byOrder) P.panels = CL.remap(CL.readingIds(freeCustom()), CL.readingIds(next), P.panels, blankPanel);
+  checkpoint();
+  if (!byOrder) {
+    const old = CL.readingIds(freeCustom()), ids = CL.readingIds(next);
+    const removed = old.flatMap((id,i)=>ids.includes(id)?[]:[P.panels[i]]).filter(Boolean);
+    if (removed.some(c=>c.locked)) return toast("請先解除要移除的格子的鎖定","err");
+    if (removed.some(c=>taken(c)||c.what||c.line||c.sfx) && !confirm("新版面會移除有內容的格子，確定繼續？")) return;
+    P.panels = CL.remap(old, ids, P.panels, blankPanel);
+  }
   P.custom = next;
   wireChanged();
 }
@@ -263,7 +311,7 @@ function wireChanged() {
   renderWire();
   renderPanels();
   changed();
-  refreshSlots().then(() => { renderPanels(); renderWire(); });
+  refreshSlots().then(() => { renderPanels(); renderWire(); mapPage(); if(step==="press")press.render(); });
 }
 
 function benchHost() {
@@ -303,13 +351,15 @@ function renderPanels() {
     box.append(el("article", { class: "cm-panel" },
       el("div", { class: "cm-panel-hd" }, el("span", { class: "vfd amb dir-no" }, String(i + 1).padStart(2, "0")), el("b", {}, slot),
         sel(META.shots, c.shot || "a medium shot", (v) => (c.shot = v))),
-      inp("textarea", c.what, { rows: 2, spellcheck: "false", placeholder: i === 0 ? "這格畫什麼（英文最準），例：the woman leaning over his desk, smiling as he looks up" : "這格畫什麼（英文最準）" }, (v) => (c.what = v)),
+      inp("textarea", c.what, { rows: 3, spellcheck: "false", placeholder: "描述畫面、人物動作或提示詞…" }, (v) => (c.what = v)),
       whoRow(c),
       el("div", { class: "cm-line" },
         inp("input", c.line, { type: "text", placeholder: "台詞（中文，可空）" }, (v) => (c.line = v)),
-        sel(META.bubbles.map(([en, zh]) => [en, `框在${zh}`]), c.bubble || "top", (v) => (c.bubble = v)),
+        sel(META.bubbles.map(([en, zh]) => [en, `框在${zh}`]), c.bubble || "top", (v) => { c.bubble = v; delete c.letter?.x; delete c.letter?.y; }),
         inp("input", c.sfx, { type: "text", list: "cmSfxList", placeholder: "狀聲詞（可空）", class: "cm-sfx" }, (v) => (c.sfx = v)))));
+    decorate(box.lastElementChild,c,i);
   });
+  updateCounter();
 }
 
 /** 這格有誰：角色卡的名字一個一個勾（修角色照這個找參考圖；沒勾就看內容有沒有寫到名字） */
@@ -395,7 +445,7 @@ function renderLoras() {
   if (!P.loras.length) { box.replaceChildren(el("div", { class: "muted sm" }, "沒有掛 LoRA")); imgInfo(); return; }
   box.replaceChildren(...P.loras.map((l, i) => {
     const fam = loraMeta(l.name)?.family;
-    const bad = !!fam && fam !== "moss";
+    const bad = !!fam && fam !== pageFam();
     const num = el("input", { type: "number", min: -2, max: 3, step: 0.05, value: l.strength ?? 0.8, disabled: running, "aria-label": "強度",
       onchange: (e) => { l.strength = Math.min(3, Math.max(-2, +e.target.value || 0)); e.target.value = l.strength; changed(); imgInfo(); } });
     const nm = loras.loraNames(loraMeta(l.name)?.title || short(l.name), l.name);   // 兩行卡：全名換行、檔名小字（固定舞台 A 案）
@@ -404,7 +454,7 @@ function renderLoras() {
       el("div", { class: "nmw" }, el("b", { class: "nm" }, nm.name), nm.file ? el("small", { class: "fn" }, nm.file) : null),
       el("button", { type: "button", class: "icon lx", title: "移除", disabled: running, onclick: () => { P.loras.splice(i, 1); renderLoras(); changed(); } }, "✕"),
       num,
-      bad ? el("div", { class: "lora-note" }, `不是 MOSS 用的 LoRA（${fam}），畫整頁時會被略過`) : null);
+      bad ? el("div", { class: "lora-note" }, `不是 ${PAGE_FAMS[pageFam()]} 用的 LoRA（${fam}），畫整頁時會被略過`) : null);
   }));
   imgInfo();
 }
@@ -423,12 +473,17 @@ function addLora(l, withTriggers) {
   changed();
 }
 
+// 漫畫台畫得了整頁的家族（後端 comic::page_family_ok）；前四個會把台詞畫進圖裡，Anima／SDXL 對話框留白、畫完用 Qwen 2.1 填字
+const PAGE_FAMS = { moss: "MOSS-Image", qwen21: "Qwen 2.1", krea2: "Krea 2", mmimage: "MiniMax H3 Image", anima: "Anima", sdxl: "SDXL" };
+const drawsText = (f) => ["moss", "qwen21", "krea2", "mmimage"].includes(f);
+const pageFam = () => (P?.image && PAGE_FAMS[P.image.family] ? P.image.family : "moss");
+
 function imgInfo() {
   const im = P.image;
   let t;
-  if (!im) t = "自動：挑 MOSS-Image（25 步、CFG 3）；不掛 LoRA。";
-  else if (im.family !== "moss") t = `生成頁帶來的是 ${im.model}，漫畫台只用 MOSS-Image，會自動挑 MOSS 模型。`;
-  else t = `${im.model}（MOSS-Image）・${im.steps} 步・CFG ${im.cfg}${im.loras?.length ? `・LoRA：${im.loras.map((l) => `${l.name.split(/[\\/]/).pop().replace(/\.safetensors$/, "")} ${l.strength}`).join("、")}` : ""}`;
+  if (!im) t = "自動：挑 MOSS-Image（25 步、CFG 3）；不掛 LoRA。要用別的模型：在生成頁選好，再按「用生成頁目前的設定」。";
+  else if (!PAGE_FAMS[im.family]) t = `生成頁帶來的是 ${im.model}，漫畫台畫不了這種模型（只收 MOSS-Image、Qwen 2.1、Krea 2、MiniMax H3 Image、Anima、SDXL），會自動挑 MOSS。`;
+  else t = `${im.model}（${PAGE_FAMS[im.family]}）・${im.steps} 步・CFG ${im.cfg}${im.loras?.length ? `・LoRA：${im.loras.map((l) => `${l.name.split(/[\\/]/).pop().replace(/\.safetensors$/, "")} ${l.strength}`).join("、")}` : ""}${drawsText(im.family) ? "" : "・不會寫字：對話框留白，畫完按「Qwen 填字」"}`;
   const own = (P.loras || []).filter((l) => l.enabled !== false);
   if (own.length) t += `・漫畫台 LoRA：${own.map((l) => `${short(l.name)} ${l.strength ?? 0.8}`).join("、")}`;
   F("cmImgInfo").textContent = t;
@@ -466,22 +521,47 @@ function readForm() {
 
 const payload = () => ({ ...P, panels: (P.panels || []).slice(0, Math.max(n(), 1)) });
 
+let dirty = false, timer, serial = 0;
 function changed() {
-  saveSoon();
+  if (!P || running) return;
+  dirty = true;
+  serial++;
+  F("cbSaved").textContent = "待儲存";
+  updateCounter();
+  if (step === "press") press.redraw();
+  clearTimeout(timer);
+  timer = setTimeout(() => save(), 600);
   previewSoon();
-  const vis = P.panels.slice(0, n());
-  const orphan = vis.filter((c) => !c.what?.trim() && (c.line?.trim() || c.sfx?.trim())).length;
-  F("cmCountInfo").textContent = `${vis.filter((c) => c.what?.trim()).length} / ${n()} 格有內容`
-    + (orphan ? `（${orphan} 格只寫了台詞或狀聲詞：沒寫內容的格不會畫，字也不會填）` : "");
 }
 
-const saveSoon = debounce(() => save(), 600);
-// 回傳 true＝存好了（或沒東西要存）；false＝存檔失敗（已跳通知）。呼叫端要先確認再往下，失敗就留著目前草稿
-async function save() {
-  if (!P) return true;
-  const body = { id: P.id };
-  for (const k of ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras", "size"]) body[k] = P[k];
-  try { await api("/api/comic/project", { json: body }); return true; } catch (e) { toast("作品存檔失敗：" + e.message, "err"); return false; }
+// 排隊寫入，每次採用上次存檔傳回的版本，避免自動存檔蓋掉新圖。
+function save(force=false) {
+  clearTimeout(timer);
+  const doc = P;
+  const task = async () => {
+    if (!doc) return true;
+    if (P !== doc || (running && !force)) return false;
+    const stamp = serial;
+    const body = { id: doc.id, revision: doc.updated };
+    for (const k of ["book","title","layout","trigger","cast","light","mood","panels","custom","script","image","count","chars","loras","size"]) body[k] = doc[k];
+    try {
+      const res = await api("/api/comic/project", {json: body});
+      doc.updated = res.updated;
+      if (P !== doc || stamp !== serial) return false;
+      dirty = false;
+      F("cbSaved").textContent = "已儲存";
+      const item = catalog.find(x=>x.id===doc.id);
+      if(item) { item.book=doc.book; item.title=doc.title; }
+      refreshBook();
+      return true;
+    } catch(e) {
+      F("cbSaved").textContent = "儲存失敗";
+      toast("作品存檔失敗：" + e.message,"err");
+      return false;
+    }
+  };
+  seqSave = seqSave.then(task,task);
+  return seqSave;
 }
 
 const previewSoon = debounce(() => preview(), 400);
@@ -490,6 +570,9 @@ async function preview() {
   try {
     const r = await api("/api/comic/prompts", { json: { project: payload() } });
     F("cmPrPage").value = r.page || "";
+    F("cmPrPageLabel").textContent = `畫整頁（${PAGE_FAMS[r.family] || r.family} 文生圖）`;
+    F("cmPrFill").value = r.fill || "";
+    F("cmPrFill").hidden = F("cmPrFillLabel").hidden = !r.fill;
   } catch (e) { F("cmPrPage").value = e.message; }
 }
 
@@ -503,22 +586,27 @@ function renderRuns() {
   box.innerHTML = "";
   const runs = P?.runs || [];
   if (!runs.length) {
-    box.append(el("div", { class: "empty-span muted pad" }, "還沒畫過。左邊選版型、寫好每一格，按「畫這一頁」。不知道怎麼寫？上面「套用範例」挑一個先跑跑看。"));
+    box.append(el("div", { class: "empty-span muted pad" }, "尚無整頁作品。先到「分鏡」寫好每格，再按「直接畫整頁」。逐格出圖請到「繪製」。"));
     return;
   }
   for (const r of runs) {
-    // r.flow "a"＝舊版 Anima 畫完再填字的紀錄（page 是沒字的整頁、fill 是填好字的）；其他＝MOSS 一次畫完（字在整頁裡）
+    // r.flow "a"＝10 月以前舊版 Anima 畫完再填字的紀錄（page 是沒字的整頁、fill 是填好字的）；
+    // r.family 是不會寫字的家族（Anima、SDXL）＝page 只有空白對話框，fill 是 Qwen 填好字的；其他＝一次畫完（字在整頁裡）
     const pic = (id, label) => el("button", { type: "button", class: "cm-pic", title: `${label}（點一下看大圖）`, onclick: () => openRec(id) },
-      el("img", { src: galleryThumbUrl(id), alt: label, loading: "lazy" }), el("span", { class: "cm-tag" }, label));
+      el("img", { src: galleryThumbUrl(id), alt: "", loading: "lazy", onerror: (e) => { e.target.replaceWith(el("span", { class: "cm-gone" }, "這張圖已不在圖庫（刪掉或在回收區）")); } }), el("span", { class: "cm-tag" }, label));
     const canFix = r.flow !== "a" && (P.chars || []).some((c) => c.refs?.length);
+    const blank = r.flow !== "a" && !!r.family && !drawsText(r.family);
     box.append(el("article", { class: "cm-run" },
-      el("div", { class: "cm-pics" }, pic(r.page, r.flow === "a" ? "整頁" : "整頁（含字）"), r.fill ? pic(r.fill, "填好字") : null, r.fix ? pic(r.fix, "修好角色") : null),
+      el("div", { class: "cm-pics" }, pic(r.page, r.flow === "a" ? "整頁" : blank ? "整頁（對話框留白）" : "整頁（含字）"), r.fix ? pic(r.fix, "修好角色") : null, r.fill ? pic(r.fill, "填好字") : null),
       el("div", { class: "row gap wrap" },
         el("span", { class: "muted sm grow" }, r.seed != null ? `種子 ${r.seed}` : ""),
         r.flow !== "a" ? el("button", { type: "button", class: "akey sm", disabled: running || !canFix,
           title: canFix ? "照角色卡的參考圖把每一格的角色修得更像，再把表情改回原本的樣子（上方可選 Qwen 2.1 或 MiniMax H3 Image；找不齊格子就整頁一次修）。原圖留著，修好的另存一張"
             : "先在「這頁的角色」用資產抽屜加角色（資產要有正面特寫或多視圖）",
           onclick: () => fixRun(r.page) }, r.fix ? "再修一次" : "照資產修角色") : null,
+        blank ? el("button", { type: "button", class: "akey sm", disabled: running,
+          title: "用 Qwen 2.1 照每一格的台詞、狀聲詞把字寫進空白對話框（有修好角色的版本就填那張）。原圖留著，填好的另存一張",
+          onclick: () => letterRun(r.page) }, r.fill ? "再填一次" : "Qwen 填字") : null,
         el("button", { type: "button", class: "minikey", title: "從這個清單拿掉（圖還在圖庫）", "aria-label": "從清單拿掉",
           onclick: () => removeRun(r.page) }, "✕"))));
   }
@@ -536,13 +624,30 @@ async function fixRun(page) {
   } catch (e) { status("待機"); toast(e.message, "err"); }
 }
 
+async function letterRun(page) {
+  if (!P || running) return;
+  if (!(await save())) return;  // 填字照存好的台詞：沒存成功就不送
+  const work = P.id;
+  if (!Object.values(app.state?.models?.unet_family || {}).includes("qwen21") && !(await ensureFeature("lite_qwen","Qwen 填字"))) return;
+  if (P?.id !== work || running) return;
+  status("Qwen 填字…", "amb");
+  try {
+    await api("/api/comic/letter", { json: { id: P.id, page } });
+    setRunning(true);
+    reload();
+  } catch (e) { status("待機"); toast(e.message, "err"); }
+}
+
 async function removeRun(page) {
-  try { await api("/api/comic/run/remove", { json: { id: P.id, page } }); await reload(); } catch (e) { toast(e.message, "err"); }
+  if(!await save()) return;
+  try { await api("/api/comic/run/remove", { json: { id: P.id, page } }); await openProject(P.id); } catch (e) { toast(e.message, "err"); }
 }
 
 // ---------------------------------------------------------------- 背景工作
 function setRunning(on) {
   running = on;
+  if (!on) { clearTimeout(poll); drawing=[]; }
+  for (const id of ["cbNewPage","cbChapter","cbPage","cbLines","cbBatch","cbExport"]) F(id).disabled=on;
   F("cmStop").hidden = !on;
   for (const id of ["cmRun", "cmNew", "cmDel", "cmRename", "cmProj", "cmExample", "cmImgUse", "cmImgAuto", "cmLoraAdd"]) F(id).disabled = on;
   // 畫的時候改了也不會影響這一輪（提示詞已經組好送出），乾脆鎖住免得以為有生效
@@ -550,6 +655,8 @@ function setRunning(on) {
   for (const box of ["cmPanels", "cmLayouts", "cmChars", "cmLoras"]) F(box).querySelectorAll("input, textarea, select, button").forEach((x) => (x.disabled = on));
   if (P?.layout === "custom") renderWire();
   bench?.refresh();
+  renderPanels();
+  if(step==="press")press.render();
   if (!on && F("cmStatus").classList.contains("amb")) status("待機");
   renderRuns();
 }
@@ -575,14 +682,19 @@ async function run() {
 /** websocket：main.js 收到 type=comic 轉給這裡 */
 export function onEvent(m) {
   if (!P || m.id !== P.id) return;
-  if (m.phase === "end") { status(m.msg || "完成", "g"); toast(`漫畫台：${m.msg || "完成"}`, "ok"); setRunning(false); openProject(P.id); return; }
-  if (m.phase === "error") { status("失敗", "r"); toast(`漫畫台：${m.msg}`, "err"); setRunning(false); reload(); return; }
+  if (m.phase === "end") { status(m.msg || "完成", "g"); toast(`漫畫台：${m.msg || "完成"}`, "ok"); if (running) reload(); return; }
+  if (m.phase === "error") { status("失敗", "r"); toast(`漫畫台：${m.msg}`, "err"); if (running) reload(); return; }
   status(m.msg || m.phase, "amb");
-  if (m.phase === "page") reload();
+  if (m.phase === "panel" || m.phase === "msg") {
+    const i = Number(m.msg?.match(/第 (\d+) 格/)?.[1])-1;
+    if (drawing.includes(i)) { drawing = drawing.slice(drawing.indexOf(i)); renderPanels(); }
+  }
+  if (m.phase === "page" || m.phase === "panel") reload();
 }
 
 // ---------------------------------------------------------------- 初始化
 export function init() {
+  initBoard();
   const fixEng = F("cmFixEngine");
   if (fixEng) {
     fixEng.value = store.get("editEngine", "qwen21");
@@ -590,7 +702,7 @@ export function init() {
   }
   // 漫畫：角色 → 角色卡（claim）；場景、道具、片段…的文字照舊接在外貌補充後面
   drawer.mount(F("cmAssets"), { family: () => "comic", insert: drawer.appendTo(F("cmCast")), claim: (it, p) => it.kind === "char" && addChar(it, p) });
-  F("cmLoraAdd").onclick = () => loras.openPicker((l, trig) => addLora(l, trig), "moss", { multi: true, have: new Set((P?.loras || []).map((x) => x.name)) });
+  F("cmLoraAdd").onclick = () => loras.openPicker((l, trig) => addLora(l, trig), pageFam(), { multi: true, have: new Set((P?.loras || []).map((x) => x.name)) });
   F("cmProj").onchange = async () => {
     const to = F("cmProj").value;
     if (!(await save())) { if (P) F("cmProj").value = P.id; return; }  // 存檔失敗：留在原作品，草稿才不會丟
@@ -600,7 +712,7 @@ export function init() {
     const title = prompt("新作品的名字", "");
     if (title === null) return;
     if (!(await save())) return;
-    const p = await api("/api/comic/project/new", { json: { title, copy_from: P?.id } });
+    const p = await api("/api/comic/project/new", { json: { title, copy_from: P?.id, fresh:true } });
     await loadProjects(p.id);
   };
   F("cmRename").onclick = async () => {
@@ -618,10 +730,12 @@ export function init() {
     const x = EXAMPLES[+F("cmExample").value];
     F("cmExample").value = "";
     if (!x || running) return;
-    if (P.panels.some((c) => c.what?.trim()) && !confirm(`套用範例「${x.name}」會蓋掉現在寫的內容。繼續？`)) return;
+    if (P.panels.some(c=>c.locked)) return toast("請先解除鎖定或新增下一頁","err");
+    if (P.panels.some((c) => c.what?.trim() || taken(c)) && !confirm(`套用範例「${x.name}」會蓋掉現在寫的內容。繼續？`)) return;
+    checkpoint();
     Object.assign(P, { layout: x.layout, cast: x.cast || "", light: x.light || "", mood: x.mood || "", panels: x.panels.map((c) => ({ ...c })) });
     await fillForm();
-    changed();
+    changed(); go("board");
   };
   // cmScript（劇情）也要聽：2026-11-10 以前漏了，只打劇情不動別的欄位就不會存，重開作品劇情是空的
   for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript"]) F(id).addEventListener("input", readForm);
@@ -633,17 +747,17 @@ export function init() {
   });
   for (const id of ["cmW", "cmH"]) F(id).addEventListener("change", readSize);
   F("cmImgUse").onclick = () => {
-    const b = gen.baseParams();
+    const b = gen.familyParams();
     if (!b.model) return toast("生成頁還沒選模型", "err");
     if (b.family === "custom") return toast("生圖工作流只能在生成頁用：先在生成頁換成一般模型", "err");
-    P.image = b;
+    P.image = JSON.parse(JSON.stringify(b));  // 沒設的欄位（undefined）不存進作品
     // 觸發詞空著就帶生成頁掛的 LoRA 的觸發詞（jgdx 之類的畫風 LoRA 要有觸發詞才穩）
     if (!F("cmTrigger").value.trim()) { const t = gen.triggerWords(); if (t.length) F("cmTrigger").value = t.join(", "); }
     readForm();
-    imgInfo();
+    renderLoras();  // LoRA 合不合用要照新的家族重新標
     toast("畫整頁會用：" + b.model, "ok");
   };
-  F("cmImgAuto").onclick = () => { P.image = null; imgInfo(); changed(); };
+  F("cmImgAuto").onclick = () => { P.image = null; renderLoras(); changed(); };
   // AI 排分鏡：35B 照劇情把每格寫好（背景跑，回來走 type=comic 的 script／end 事件）
   F("cmScriptGo").onclick = async () => {
     if (!P || running) return;
@@ -659,6 +773,7 @@ export function init() {
     try {
       await api("/api/comic/script", { json: { id: P.id, story, mode: fillOnly ? "fill" : "all", brain: F("cmScriptBrain").value } });
       setRunning(true);
+      go("board");
       reload(); // 跟 run() 一樣：一開始就失敗時 error 事件可能比這個回應先到，照後端的狀態解除，不然會一直卡在執行中
     } catch (e) { status("待機"); toast(e.message, "err"); }
   };
@@ -668,3 +783,198 @@ export function init() {
 }
 
 export const isShown = () => shown;
+
+// 每個舊作品都是一本書的起始頁，續頁各自存檔，不需要遷移。
+let step = "story", press, catalog = [], undoBoard = null, drawing = [], poll, seqSave = Promise.resolve();
+const visibleCards = () => P?.panels?.slice(0, n()) || [];
+const bookId = p => p.book?.id || p.id;
+const numPage = p => p.book?.page || 1;
+const taken = c => !!(c?.pick || c?.takes?.length);
+const btn = (label, onclick, title=label, cls="akey sm") => el("button", {type:"button",class:cls,title,onclick},label);
+function refreshBook(){
+  const list = catalog.filter(x=>bookId(x)===bookId(P)).sort((a,b)=>numPage(a)-numPage(b));
+  if(!list.length)list.push(P);
+  F("cbPage").replaceChildren(...list.map(x=>el("option",{value:x.id,selected:x.id===P.id},
+    (x.book?.chapter ? x.book.chapter+" · " : "")+"第 "+numPage(x)+" 頁")));
+  F("cbChapter").value=P.book?.chapter||"";
+}
+function updateCounter(){
+  if (!P) return;
+  const v=visibleCards(), count=v.filter(c=>c.what?.trim()).length, done=v.filter(c=>c.pick).length;
+  F("cmCountInfo").textContent=count+" / "+v.length+" 格有內容";
+  F("cbProgress").textContent=done+" 格有圖 · "+v.filter(c=>c.locked).length+" 格鎖定";
+  F("cbSummary").textContent="第 "+numPage(P)+" 頁 · "+(P.layout==="custom"?"自訂 "+n()+" 格":layoutOf(P.layout)?.name);
+  F("cbUndo").disabled=running||!undoBoard;
+  F("cbAdd").disabled=running||n()>=CL.MAX_PANELS;
+  F("cbMissing").disabled=running||!v.some(c=>!c.pick&&!c.locked&&c.what?.trim());
+  F("cbAll").disabled=running||!v.some(c=>!c.locked&&c.what?.trim());
+}
+function mapPage(){
+  if(!P)return;
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  const custom=P.layout==="custom"?freeCustom():CL.presetCustom(P.layout);
+  CL.draw(svg,custom || CL.blank());
+  F("cbMap").replaceChildren(svg);
+  updateCounter();
+}
+function go(to,index){
+  if(!P)return;
+  step=to;
+  F("cbDesk").dataset.view=to;
+  F("cbSteps").querySelectorAll("[data-step]").forEach(b=>b.setAttribute("aria-current",b.dataset.step===to?"step":"false"));
+  F("cbMain").scrollTop=0;
+  F("cbHint").textContent=to==="board"?"拖格號調整順序，或用前移、後移。每格可單獨出圖，也能直接放入現成圖片。":
+    "逐格生成不含字。角色勾選會帶入外貌與觸發詞；台詞在拼版時疊上。鎖定的圖會跳過。";
+  if(to==="press")press.render(index);
+  else if(to==="story")mapPage();
+  else if(to==="board"||to==="draw") {
+    renderPanels();
+    if(index!=null) F("cmPanels").children[index]?.scrollIntoView({block:"nearest"});
+  }
+  updateCounter();
+}
+function checkpoint(){
+  undoBoard=structuredClone({layout:P.layout,panels:P.panels,custom:P.custom});
+}
+async function arrange(cards,reflow){
+  if(!P||running||cards.length<1||cards.length>CL.MAX_PANELS)return;
+  checkpoint();
+  P.panels=[...cards,...P.panels.slice(n())];
+  if(reflow){
+    P.custom=Board.autoGrid(cards.length);
+    P.layout="custom";
+  }
+  await fillForm();changed();
+}
+function moveCard(i,j){
+  const v=visibleCards();
+  if(i===j||!v[i]||!v[j]||running)return;
+  v.splice(j,0,...v.splice(i,1));
+  arrange(v,false);
+}
+async function drawCards(indexes,bulk=false){
+  if(running||!P)return;
+  const list=indexes.filter(i=>!P.panels[i]?.locked&&P.panels[i]?.what?.trim());
+  if(!list.length)return toast("先填寫畫面，或解除這一格的鎖定","err");
+  const count=step==="draw"?+F("cbBatch").value:1;
+  if((bulk||count*list.length>1)&&!confirm("這次會畫 "+list.length+" 格，共 "+count*list.length+" 張。原有候選圖會保留。繼續？"))return;
+  const project=P;
+  drawing=list;
+  setRunning(true);
+  status("準備逐格繪製…","amb");
+  try{
+    if(!await save(true)||P!==project){setRunning(false);status("請確認儲存狀態","r");return;}
+    undoBoard=null;
+    await api("/api/comic/panels",{json:{id:P.id,indexes:list,ratios:Board.ratios(P),count,revision:P.updated}});
+    if(P===project)reload();
+  }catch(e){setRunning(false);status("送出失敗","r");toast(e.message,"err");}
+}
+function pickTake(c,id){
+  if(running||c.locked)return;
+  undoBoard=null;
+  c.pick=id;delete c.crop;renderPanels();changed();
+}
+function decorate(card,c,i){
+  const v=visibleCards(), header=card.firstElementChild, no=header.firstElementChild;
+  no.draggable=!running;no.title="拖曳格號排序";
+  no.ondragstart=e=>e.dataTransfer.setData("application/x-paintdeck-panel",String(i));
+  card.ondragover=e=>{if(e.dataTransfer.types.includes("application/x-paintdeck-panel"))e.preventDefault();};
+  card.ondrop=e=>{const from=e.dataTransfer.getData("application/x-paintdeck-panel");if(from!==""){e.preventDefault();moveCard(+from,i);}};
+  const lock=btn(c.locked?"已鎖定":"鎖圖",()=>{undoBoard=null;c.locked=!c.locked;renderPanels();changed();},
+    "保留候選和選圖，AI 拆分鏡與重畫會跳過；仍可調整文字","chip"+(c.locked?" on":""));
+  lock.setAttribute("aria-pressed",String(!!c.locked));header.append(lock);
+  const pic=el("div",{class:"cb-picture"});
+  const upload=el("input",{type:"file",accept:"image/*",hidden:true,onchange:async()=>{
+    const f=upload.files[0], doc=P;
+    if(!f||running||c.locked)return;
+    try{
+      const r=await uploadFile(f);
+      if(doc!==P||running||c.locked||!P.panels.includes(c))return;
+      (c.takes??=[]).push({id:r.name});pickTake(c,r.name);
+    }catch(e){toast(e.message,"err");}
+  }});
+  const add=btn("放入圖片",()=>upload.click(),"放入本機圖片，使用 ComfyUI input 保存");
+  add.disabled=running||!!c.locked;
+  if(c.pick) {
+    pic.append(el("img",{src:typeof c.pick==="number"?galleryThumbUrl(c.pick):Board.artURL(c.pick),alt:"第 "+(i+1)+" 格",loading:"lazy",
+      onclick:()=>go("press",i),onerror:e=>e.target.replaceWith(el("span",{},"圖檔不存在，請換候選圖"))}));
+  }else {
+    const mark=el("span",{class:"cb-mark"},String(i+1).padStart(2,"0"));
+    pic.append(mark,el("span",{},c.what?.trim()?"已寫好畫面":"待填畫面"));
+  }
+  if(drawing.includes(i))pic.append(el("span",{class:"cb-state"},drawing[0]===i?"處理中":"等待中"));
+  const bar=el("div",{class:"cb-takes"});
+  for(const [j,t] of (c.takes||[]).entries()){
+    const b=btn(String(j+1),()=>pickTake(c,t.id),"候選 "+(j+1)+(t.seed!=null?" · 種子 "+t.seed:""),"chip"+(t.id===c.pick?" on":""));
+    b.setAttribute("aria-label",b.title);
+    if(c.takes.length>1) {
+      const thumbnail=el("img",{loading:"lazy",alt:"",src:typeof t.id==="number"?galleryThumbUrl(t.id):Board.artURL(t.id)});
+      b.replaceChildren(thumbnail,el("span",{},String(j+1)));
+    }
+    b.disabled=running||!!c.locked;
+    b.setAttribute("aria-pressed",String(t.id===c.pick));bar.append(b);
+  }
+  const draw=btn(c.pick?"重畫這格":"畫這格",()=>drawCards([i]),"只生成本格，保留其他格","akey sm go");
+  draw.disabled=running||!!c.locked;
+  const line=el("div",{class:"cb-tools"},upload,add,el("span",{class:"grow"}),draw);
+  if(bar.childElementCount>1)header.after(pic,line,bar);
+  else header.after(pic,line);
+  const actions=el("div",{class:"cb-tools cb-edit"});
+  const command=(label,fn,disabled)=>{const b=btn(label,fn,label,"chip");b.disabled=!!disabled;actions.append(b);};
+  command("前移",()=>moveCard(i,i-1),!i);
+  command("後移",()=>moveCard(i,i+1),i===v.length-1);
+  command("插入",()=>{v.splice(i+1,0,blankPanel());arrange(v,true);},v.length>=CL.MAX_PANELS);
+  command("拆格",()=>{
+    const pos=card.querySelector("textarea").selectionStart;
+    const what=c.what||"", k=pos>0&&pos<what.length?pos:Math.ceil(what.length/2);
+    v.splice(i,1,{...c,what:what.slice(0,k)}, {...blankPanel(),who:[...(c.who||[])],what:what.slice(k)});
+    arrange(v,true);
+  },v.length>=CL.MAX_PANELS||c.locked);
+  const next=v[i+1];
+  command("併下格",()=>{
+    v.splice(i,2,{...c,what:[c.what,next.what].filter(Boolean).join(" "),line:[c.line,next.line].filter(Boolean).join(" "),
+      sfx:[c.sfx,next.sfx].filter(Boolean).join(" "),who:[...new Set([...(c.who||[]),...(next.who||[])])],
+      takes:[...(c.takes||[]),...(next.takes||[])],pick:c.pick||next.pick});
+    arrange(v,true);
+  },!next||c.locked||next?.locked);
+  command("移除",()=>{
+    if((taken(c)||c.what||c.line||c.sfx)&&!confirm("移除第 "+(i+1)+" 格？不會刪圖檔。"))return;
+    v.splice(i,1);arrange(v,true);
+  },c.locked||v.length===1);
+  card.append(actions);
+  if(running)card.querySelectorAll("input,textarea,select,button").forEach(e=>e.disabled=true);
+}
+function initBoard(){
+  press=Board.createPress({canvas:F("cbCanvas"),form:F("cbText"),note:F("cbNote"),project:()=>P,changed,busy:()=>running,choose:i=>go("board",i)});
+  document.querySelectorAll("#cbSteps [data-step], #cbDesk [data-go]").forEach(b=>b.onclick=()=>go(b.dataset.step||b.dataset.go));
+  F("cbSettings").onclick=()=>{
+    F("cbDesk").classList.toggle("cb-toggle");
+    F("cbSettings").setAttribute("aria-expanded",String(!!F("cbSide").offsetWidth));
+  };
+  F("cbExport").onclick=async()=>{if(await save())await press.download();};
+  F("cbChapter").oninput=e=>{P.book={id:bookId(P),page:numPage(P),chapter:e.target.value};changed();};
+  F("cbPage").onchange=async e=>{
+    const id=e.target.value;
+    if(await save())await loadProjects(id);else refreshBook();
+  };
+  F("cbNewPage").onclick=async()=>{
+    if(!P||running||!await save())return;
+    const id=bookId(P), page=1+Math.max(1,...catalog.filter(p=>bookId(p)===id).map(numPage));
+    const title=prompt("續頁名稱（沿用角色、畫風、模型和版型）",(catalog.find(p=>p.id===id)?.title||P.title)+" · "+page);
+    if(!title?.trim())return;
+    const doc=await api("/api/comic/project/new",{json:{copy_from:P.id,fresh:true,book:{id,page,chapter:P.book?.chapter||""},title:title.trim()}});
+    await loadProjects(doc.id);go("story");
+  };
+  F("cbLines").onclick=async()=>{
+    const lines=Board.storyLines(F("cmScript").value);
+    if(!lines.length||lines.length>CL.MAX_PANELS)return toast("請輸入 1～8 行；長篇可用 AI 拆分鏡或新增下一頁","err");
+    const v=visibleCards();
+    if(v.some(c=>c.locked))return toast("先解除鎖定或另開下一頁，避免覆寫鎖定格","err");
+    if(v.some(c=>c.what||c.line||c.sfx||taken(c))&&!confirm("重新拆格會替換本頁分鏡，圖庫原圖仍保留。繼續？"))return;
+    await arrange(lines.map(l=>({...blankPanel(),...l})),lines.length!==n());go("board");
+  };
+  F("cbAdd").onclick=()=>arrange([...visibleCards(),blankPanel()],true);
+  F("cbUndo").onclick=async()=>{if(undoBoard&&!running){Object.assign(P,undoBoard);undoBoard=null;await fillForm();changed();}};
+  F("cbMissing").onclick=()=>drawCards(visibleCards().map((c,i)=>c.pick?-1:i).filter(i=>i>=0));
+  F("cbAll").onclick=()=>drawCards(visibleCards().map((_,i)=>i),true);
+}

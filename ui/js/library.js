@@ -190,6 +190,12 @@ export function saveSnippetFromSelection() {
 }
 
 // ---------------------------------------------------------------- 套用
+export const recipeItems = () => items.filter(x=>x.kind==="set");
+export function recipeUsed(item) {
+  const it=items.find(x=>x.id===item.id) || item;
+  markUsed(it);
+  changed();
+}
 function markUsed(it) {
   it.used = Date.now() / 1000;
   it.uses = (it.uses || 0) + 1;
@@ -197,6 +203,7 @@ function markUsed(it) {
 }
 
 export function applySet(it) {
+  if (ctx.recipe) return ctx.recipe(it);
   const warn = ctx.apply(it.data || {});
   markUsed(it);
   if (warn.length) toast(`已套用「${it.name}」，但是：\n${warn.join("\n")}`, "err");
@@ -459,7 +466,7 @@ function openEdit({ it, kind, data, imageId, name }) {
   E = { id: it?.id ?? null, kind: it?.kind || kind, it, imageId: imageId ?? null, clear: false, tags: [...(it?.tags || [])],
     setData: (it?.kind || kind) === "set" ? structuredClone(it ? it.data : data) : null };
   const text = it ? (it.kind === "snippet" ? it.data?.text : "") : kind === "snippet" ? data?.text : "";
-  F("leTitle").textContent = it ? `編輯「${it.name}」` : E.kind === "set" ? "把設定存進提示詞庫" : "存成片段";
+  F("leTitle").textContent = it ? `編輯「${it.name}」` : E.kind === "set" ? "儲存生成配方" : "存成片段";
   F("leName").value = it?.name || name || suggestName(E.kind, E.kind === "set" ? E.setData : data);
   F("leKind").hidden = !!it;
   F("leFolder").value = it ? it.folder : V.folder || "";
@@ -493,6 +500,7 @@ function editKindUi() {
     const d = E.setData || {};
     const ls = (d.loras || []).filter((l) => l.enabled !== false).map((l) => `${short(l.name)} ${l.strength}`);
     F("leSum").replaceChildren(
+      d.recipe ? el("div", {class:"rc-id"}, "生成配方 · 種子 "+(String(d.seed??"")||"隨機")+" · 素材按檔名引用，請保留原檔") : null,
       el("div", {}, el("span", { class: "k" }, "模型　"), short(d.model) || "（沒記）", el("span", { class: "k" }, `　${d.width || "?"}×${d.height || "?"}・${d.steps || "?"} 步・CFG ${d.cfg ?? "?"}・${d.sampler || ""}`)),
       el("div", {}, el("span", { class: "k" }, "LoRA　"), ls.length ? ls.join("、") : "沒有"),
       el("div", { class: "v" }, (d.prompt || "（提示詞是空的）").slice(0, 600)));
@@ -550,7 +558,8 @@ async function saveEdit() {
     put(r);
     closeModal("#libEdit");
     if (r.thumb_error) toast(r.thumb_error, "err");
-    toast(`已存進提示詞庫：${KIND[kind]}「${name}」`, "ok");
+    if (data.recipe) toast("已儲存配方「"+name+"」","ok");
+    else toast(`已存進提示詞庫：${KIND[kind]}「${name}」`, "ok");
   } catch (e) {
     toast("存不進去：" + e.message, "err");
     if (/找不到這一筆/.test(e.message)) { closeModal("#libEdit"); load(); }

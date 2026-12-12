@@ -4,7 +4,7 @@
 // ③ 正面特寫（鎖臉的固定參考圖）④ 選填：轉身圖走四視圖編輯變裸體版
 // ⑤ 角色設定表（AI 看圖填 → 改 → 鎖定；鎖定的固定文字由後端 charspec.rs 組）⑥ 外觀描述＋反推 tag，存成資產庫的角色（新的或加到現有的）
 // 生成頁四視圖、資產庫角色卡、導演台角色設定卡、圖片動作「做設定圖」都開這一個視窗。資產庫的角色開進來會帶入已有的圖和設定表，缺什麼補什麼。
-import { api, el, toast, openModal, pickFile, uploadFile, store, galleryThumbUrl } from "./util.js";
+import { api, el, toast, openModal, pickFile, uploadFile, store, galleryThumbUrl, galleryImgUrl, dbEpoch } from "./util.js";
 import { pickFromGallery } from "./gallery.js";
 import { app } from "./state.js";
 import * as gen from "./gen.js";
@@ -114,7 +114,7 @@ export function startRound(step, jobs) { rounds[step] = { jobs: new Set(jobs), r
 export function takeImage(job, rec) {
   for (const step of STEPS) {
     const r = rounds[step];
-    if (r?.jobs.has(job)) { r.recs.push(rec); return step; }
+    if (r?.jobs.has(job)) { if (!r.recs.some(x=>x.id===rec.id)) r.recs.push(rec); return step; }
   }
   return null;
 }
@@ -127,7 +127,9 @@ function blank() {
     asset_id: null, spec: emptySpec() };
 }
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* 私密視窗之類：不記也能用 */ }
+  const candidates = {};
+  for (const [k,r] of Object.entries(rounds)) if (r) candidates[k]={jobs:[...r.jobs],ids:r.recs.map(x=>x.id)};
+  try { localStorage.setItem(KEY, JSON.stringify({...st,epoch:dbEpoch(),candidates})); } catch { /* 私密視窗之類：不記也能用 */ }
 }
 function restore() {
   try {
@@ -149,6 +151,11 @@ const fileUrl = (f) => `/api/assets/file/${encodeURIComponent(f)}`;
  */
 export async function open(opts = {}) {
   restore();
+  for (const step of STEPS) {
+    const r=st.candidates?.[step];
+    if(st.epoch===dbEpoch() && r?.ids && Array.isArray(r.jobs) && Array.isArray(r.ids))
+      rounds[step]={jobs:new Set(r.jobs),recs:r.ids.map(id=>({id}))};
+  }
   onSaved = opts.onSaved || null;
   if (opts.asset || opts.gallery) {
     st = blank();
@@ -177,6 +184,7 @@ export async function open(opts = {}) {
   persist();
   await loadTargets();
   paint();
+  STEPS.forEach(paintCands);
 }
 
 async function setStartFromGallery(rec) {
@@ -272,42 +280,142 @@ function readForm() {
   persist();
 }
 
-/** 候選格：等待中的字、畫好的縮圖（點一張就選定） */
+// 縮圖只預覽。另按「選這張」才改定稿，保留整輪以及晚到的候選。
+const stepTitle = {base:"角色定稿",turnaround:"全身轉身圖",face:"臉部特寫表",portrait:"正面特寫",nude:"延伸設定圖"};
+const picked = step => step==="base" ? st.start : st.pick[step];
+const csBtn = (title, onclick, cls="akey sm") => el("button",{type:"button",class:cls,onclick},title);
+let compareStep=null, zoom=1, single=null;
 function paintCands(step) {
-  const box = F({ base: "csBaseCands", turnaround: "csTurnCands", face: "csFaceCands", portrait: "csPortCands", nude: "csNudeCands" }[step]);
-  const r = rounds[step];
-  box.hidden = !r;
-  if (!r) return;
-  const left = r.jobs.size - r.recs.length;
-  box.replaceChildren(
-    ...r.recs.map((rec) => el("button", { type: "button", class: "dir-cand", title: "選這張", onclick: () => choose(step, rec) },
-      el("img", { src: galleryThumbUrl(rec.id), alt: "候選" }))),
-    ...(left > 0 ? [el("span", { class: "muted sm" }, `畫圖中…還有 ${left} 張（每張約 1 分鐘，第一張要載入模型）`)] : []));
+  const box=F({base:"csBaseCands",turnaround:"csTurnCands",face:"csFaceCands",portrait:"csPortCands",nude:"csNudeCands"}[step]);
+  const r=rounds[step];
+  box.hidden=!r;
+  box.replaceChildren();
+  if(!r)return;
+  const left=r.jobs.size-r.recs.length;
+  if(r.recs.length) {
+    box.append(el("div",{class:"row gap wrap cs-cand-hd"},
+      csBtn(r.recs.length>1?"並排比較":"看大圖",()=>compare(step)),
+      el("span",{class:"muted sm"},"點圖放大，選定後仍可改選")));
+  }
+  for(const [i,rec] of r.recs.entries()) {
+    const on=picked(step)?.gallery_id===rec.id;
+    const view=csBtn("",()=>compare(step,i),"cs-zoom");
+    view.setAttribute("aria-label","放大候選 "+(i+1));
+    view.append(el("img",{src:galleryThumbUrl(rec.id),alt:"候選 "+(i+1)}));
+    const chooseBtn=csBtn(on?"✓ 已選定":"選這張",()=>choose(step,rec),on?"akey sm go":"akey sm");
+    chooseBtn.disabled=on;
+    box.append(el("div",{class:"cs-option"+(on?" chosen":"")},view,
+      el("div",{class:"row between gap"},el("b",{},"候選 "+(i+1)),chooseBtn)));
+  }
+  if(left>0)box.append(el("span",{class:"muted sm"},"繪製中，還有 "+left+" 張"));
+}
+async function choose(step,rec) {
+  if(picked(step)?.gallery_id===rec.id)return;
+  if(step==="base")await setStartFromGallery(rec);
+  else {
+    st.pick[step]={gallery_id:rec.id,url:galleryThumbUrl(rec.id)};
+    if(step==="turnaround") {
+      st.pick.nude=null;
+      rounds.nude=undefined;
+      paintCands("nude");
+    }
+  }
+  persist(); paint(); paintCands(step);
+  if(!F("csCompare").hidden)markChosen();
+}
+function markChosen(){
+  for(const b of F("csViews").querySelectorAll("[data-candidate]")){
+    const on=+b.dataset.candidate===picked(compareStep)?.gallery_id;
+    b.disabled=on;
+    b.textContent=on?"✓ 已選定":"選這張";
+    b.classList.toggle("go",on);
+    b.closest("article").classList.toggle("chosen",on);
+  }
+}
+function compare(step,index=null){
+  compareStep=step;
+  single=index;
+  zoom=1;
+  openModal("#csCompare");
+  renderCompare();
+}
+function renderCompare(){
+  const step=compareStep, list=rounds[step]?.recs||[];
+  const holder=F("csViews");
+  holder.replaceChildren();
+  F("csTitle").textContent=stepTitle[step]+" · "+list.length+" 張";
+  F("csTogether").disabled=list.length<2 || single===null;
+  holder.classList.toggle("solo",single!==null||list.length<2);
+  F("csWhich").replaceChildren(...list.map((_,i)=>{
+    const b=csBtn(String(i+1),()=>{single=i;renderCompare();},"chip"+(single===i?" on":""));
+    b.setAttribute("aria-label","單獨看候選 "+(i+1));
+    return b;
+  }));
+  // 每格各用一個捲動區，並排時按比例同步位置，方便比較同一部位。
+  for(const [i,rec] of list.entries()){
+    if(single!==null&&i!==single)continue;
+    const view=el("div",{class:"cs-viewport"});
+    const img=el("img",{src:galleryImgUrl(rec.id),alt:"候選 "+(i+1),draggable:false});
+    img.onerror=()=>{view.replaceChildren(el("span",{class:"vfd amb"},"原圖已無法讀取"));pick.hidden=true;};
+    const pick=csBtn("選這張",()=>choose(step,rec));
+    pick.dataset.candidate=rec.id;
+    view.append(img);
+    let drag=null;
+    view.onpointerdown=e=>{
+      if(e.button!==0)return;
+      drag={x:e.clientX,y:e.clientY,u:view.scrollLeft,v:view.scrollTop};
+      view.setPointerCapture(e.pointerId);
+    };
+    view.onlostpointercapture=()=>{drag=null;};
+    view.onpointermove=e=>{
+      if(!drag||zoom<=1)return;
+      view.scrollLeft=drag.u+drag.x-e.clientX;
+      view.scrollTop=drag.v+drag.y-e.clientY;
+      for(const peer of holder.querySelectorAll(".cs-viewport"))if(peer!==view){
+        peer.scrollLeft=view.scrollLeft;peer.scrollTop=view.scrollTop;
+      }
+    };
+    view.onpointerup=e=>{
+      if(drag&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)setZoom(zoom===1?2:1);
+      drag=null;
+    };
+    holder.append(el("article",{},view,el("div",{class:"row gap wrap"},
+      el("strong",{class:"grow"},"候選 "+(i+1)),pick)));
+  }
+  setZoom(zoom);
+  markChosen();
+}
+function setZoom(next){
+  const old=zoom;
+  zoom=Math.max(1,Math.min(4,next));
+  const box=F("csViews");
+  const positions=[...box.querySelectorAll(".cs-viewport")].map(v=>[v,(v.scrollLeft+v.clientWidth/2)/Math.max(1,v.scrollWidth),(v.scrollTop+v.clientHeight/2)/Math.max(1,v.scrollHeight)]);
+  box.style.setProperty("--cs-zoom",zoom*100+"%");
+  box.classList.toggle("magnified",zoom>1);
+  F("csScale").textContent=zoom===1?"符合視窗":zoom*100+"%";
+  F("csMinus").disabled=zoom===1; F("csPlus").disabled=zoom===4;
+  for(const [v,x,y] of positions) {
+    v.scrollLeft=v.scrollWidth*(old === 1 ? .5 : x)-v.clientWidth/2;
+    v.scrollTop=v.scrollHeight*(old === 1 ? .5 : y)-v.clientHeight/2;
+  }
 }
 
-async function choose(step, rec) {
-  if (step === "base") {
-    await setStartFromGallery(rec);
-  } else {
-    st.pick[step] = { gallery_id: rec.id, url: galleryThumbUrl(rec.id) };
-    // 轉身圖換了，舊的裸體版就不是這張的了
-    if (step === "turnaround") st.pick.nude = null;
-  }
-  rounds[step] = undefined;
-  persist(); paint(); paintCands(step);
-}
 
 /** websocket 的 image 事件 */
 export function onImage(job, rec) {
   if (!rec) return;
   const step = takeImage(job, rec);
-  if (step) paintCands(step);
+  if (step) {
+    persist(); paintCands(step);
+    if (!F("csCompare").hidden && compareStep===step) renderCompare();
+  }
 }
 
 async function send(step, params, count) {
   try {
     const r = await api("/api/generate", { json: { params, count } });
     startRound(step, r.jobs.map((j) => j.job));
+    persist();
     paintCands(step);
   } catch (e) { toast(e.message, "err"); }
 }
@@ -463,6 +571,18 @@ async function save() {
 }
 
 export function init() {
+  F("csTogether").onclick=()=>{single=null;renderCompare();};
+  F("csMinus").onclick=()=>setZoom(zoom-.5);
+  F("csPlus").onclick=()=>setZoom(zoom+.5);
+  F("csScale").onclick=()=>setZoom(1);
+  F("csCompare").onkeydown=e=>{
+    if(!["ArrowLeft","ArrowRight"].includes(e.key))return;
+    const n=rounds[compareStep]?.recs.length;
+    if(!n)return;
+    e.preventDefault();
+    single=single===null?(e.key==="ArrowLeft"?n-1:0):(single+n+(e.key==="ArrowLeft"?-1:1))%n;
+    renderCompare();
+  };
   for (const id of ["csName", "csSex", "csText", "csDesc", "csDescZh", "csTags"]) F(id).onchange = readForm;
   const engSel = F("csEngine");
   if (engSel) {

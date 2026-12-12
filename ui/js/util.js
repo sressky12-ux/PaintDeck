@@ -56,14 +56,133 @@ export function toast(msg, kind = "") {
 
 export const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
-export function openModal(id) { $(id).hidden = false; }
+const modalStack = [];
+const modalObservers = typeof WeakMap === "function" ? new WeakMap() : null;
+const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), summary';
+
+function isVisibleEl(node, stopAt = null) {
+  if (!node || node.hidden || node.disabled) return false;
+  for (let cur = node; cur && cur !== stopAt; cur = cur.parentElement) {
+    if (cur.hidden) return false;
+  }
+  if (typeof getComputedStyle === "function" && node.nodeType === 1) {
+    try {
+      const cs = getComputedStyle(node);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+    } catch { /* mock DOM */ }
+  }
+  return true;
+}
+
+function getFocusables(m) {
+  const list = m?.querySelectorAll ? [...m.querySelectorAll(FOCUSABLE_SEL)] : [];
+  return list.filter((node) => node.getAttribute?.("tabindex") !== "-1" && isVisibleEl(node, m));
+}
+
+function syncModalA11y(m) {
+  if (!m) return;
+  if (m.tagName !== "DIALOG" && !m.getAttribute?.("role")) m.setAttribute?.("role", "dialog");
+  if (!m.getAttribute?.("aria-modal")) m.setAttribute?.("aria-modal", "true");
+  if (m.getAttribute?.("aria-labelledby") || m.getAttribute?.("aria-label")) return;
+  const titleEl = [...(m.querySelectorAll?.("h1, h2, h3, .dialog > .row b, .mask-bar > b, .lb-side > .row b, b") || [])]
+    .find((node) => !node.hidden && !node.closest?.("[hidden]") && node.textContent?.trim());
+  if (!titleEl) return;
+  if (titleEl.id) m.setAttribute?.("aria-labelledby", titleEl.id);
+  else m.setAttribute?.("aria-label", titleEl.textContent.trim());
+}
+
+function pruneModalStack() {
+  for (let i = modalStack.length - 1; i >= 0; i--) {
+    const modal = modalStack[i].modal;
+    if (!modal || modal.hidden || modal.isConnected === false) modalStack.splice(i, 1);
+  }
+}
+
+function restoreModalFocus(m, entry, wasTop) {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const shouldRestore = wasTop && (!active || active === document.body || m.contains?.(active));
+  if (!shouldRestore) return;
+  const opener = entry?.opener;
+  if (opener && typeof opener.focus === "function" && opener.isConnected !== false && isVisibleEl(opener)) {
+    opener.focus({ preventScroll: true });
+    return;
+  }
+  const top = modalStack[modalStack.length - 1]?.modal;
+  if (top && !top.hidden) {
+    const next = getFocusables(top)[0] || top;
+    next.focus?.({ preventScroll: true });
+  }
+}
+
+function onModalHidden(m) {
+  if (!m) return;
+  m.querySelectorAll?.("video").forEach((v) => v.pause());
+  const idx = modalStack.findIndex((x) => x.modal === m);
+  if (idx === -1) return;
+  const wasTop = idx === modalStack.length - 1;
+  const [entry] = modalStack.splice(idx, 1);
+  pruneModalStack();
+  restoreModalFocus(m, entry, wasTop);
+}
+
+function observeModal(m) {
+  if (typeof MutationObserver !== "function" || !modalObservers || modalObservers.has(m)) return;
+  const ob = new MutationObserver(() => { if (m.hidden) onModalHidden(m); });
+  ob.observe(m, { attributes: true, attributeFilter: ["hidden"] });
+  modalObservers.set(m, ob);
+}
+
+function onModalKeyDown(e) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  pruneModalStack();
+  const top = modalStack[modalStack.length - 1]?.modal;
+  if (!top || top.hidden) return;
+  const focusables = getFocusables(top);
+  if (!focusables.length) {
+    e.preventDefault();
+    if (!top.hasAttribute?.("tabindex")) top.setAttribute?.("tabindex", "-1");
+    top.focus?.({ preventScroll: true });
+    return;
+  }
+  const first = focusables[0], last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey) {
+    if (active === first || !top.contains?.(active)) {
+      e.preventDefault();
+      last.focus?.({ preventScroll: true });
+    }
+  } else if (active === last || !top.contains?.(active)) {
+    e.preventDefault();
+    first.focus?.({ preventScroll: true });
+  }
+}
+
+export function openModal(id) {
+  const m = typeof id === "string" ? $(id) : id;
+  if (!m) return;
+  pruneModalStack();
+  const idx = modalStack.findIndex((x) => x.modal === m);
+  const opener = idx >= 0 ? modalStack[idx].opener : (typeof document !== "undefined" ? document.activeElement : null);
+  if (idx >= 0) modalStack.splice(idx, 1);
+  m.hidden = false;
+  modalStack.push({ modal: m, opener });
+  observeModal(m);
+  syncModalA11y(m);
+  if (!m.contains?.(typeof document !== "undefined" ? document.activeElement : null)) {
+    const focusables = getFocusables(m);
+    const target = focusables.find((x) => x.hasAttribute?.("autofocus")) || focusables[0] || m;
+    if (target === m && !m.hasAttribute?.("tabindex")) m.setAttribute?.("tabindex", "-1");
+    target.focus?.({ preventScroll: true });
+  }
+}
 // 關掉浮層時，裡面的影片也停掉（不然聲音會繼續播）
-const hideModal = (m) => { m.hidden = true; m.querySelectorAll("video").forEach((v) => v.pause()); };
-export function closeModal(id) { hideModal($(id)); }
-document.addEventListener("click", (e) => {
-  const c = e.target.closest("[data-close]");
+const hideModal = (m) => { if (!m) return; m.hidden = true; onModalHidden(m); };
+export function closeModal(id) { hideModal(typeof id === "string" ? $(id) : id); }
+if (typeof document !== "undefined") document.addEventListener?.("keydown", onModalKeyDown);
+if (typeof document !== "undefined") document.addEventListener?.("click", (e) => {
+  const c = e.target?.closest?.("[data-close]");
   if (c) hideModal(c.closest(".modal"));
-  else if (e.target.classList.contains("modal")) hideModal(e.target);
+  else if (e.target?.classList?.contains?.("modal")) hideModal(e.target);
 });
 
 /** 檔案 → Base64（不含 data: 前綴）。讀失敗回「讀不到這個檔案」；rawError：改丟 FileReader 原本的錯誤（訓練台要原始訊息） */

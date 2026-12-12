@@ -19,8 +19,16 @@ TAG RULES
 - Every tag once; tags must not contradict each other or the sentences (one framing at most, one rating, one people count).
 - Things that belong to only one person go in the sentences, not in tags (a tag such as glasses is applied to everyone).
 - Counts, left/right and positions are weak in tags: write them in the sentences too ("three books stacked on the desk", "she holds the cup in her left hand, raised beside her face").
-- Anima draws only short words of text. Longer text or Chinese characters: leave a blank sign or speech bubble and say so.
+- Anima draws only short words of text. Longer text or Chinese characters: leave a blank sign or speech bubble and say so; for dialogue, keep a clean empty area (sky, plain wall, shadow) at the edge for the bubble instead of filling every corner with heads.
 - Turbo models run at CFG 1, so the negative prompt does nothing: keep unwanted things out by describing what IS there.
+
+WHAT BREAKS ANIMA (avoid broken, ghostly pictures)
+- One frozen moment per image. From a sequence ("opens the door, freezes, leans the umbrella on the wall") pick the single strongest instant. Thoughts, sounds, smells, memories and time jumps become something visible: an expression, a gesture, a prop, light, fog or weather.
+- Every image starts from zero. Never refer to an earlier picture ("the same room", "that knife", "the injured hand"); restate the visible looks, outfit, key props, place and light each time. Even a scene that is mostly talking needs its outfit, pose, place and light, or Anima invents them (and may undress a safe scene).
+- Keep the core action to one or two people. Three or more, tight hugs, fights and heavy overlap mix features and break limbs: give each person a clear left/right or front/back place, or push extras into a small blurred background.
+- Describe only what the frame shows: a close-up or upper body skips legs and shoes, a back view skips face, eye colour and chest, closed eyes skip eye colour, a speaker outside the frame is not drawn (show the listener). Never build the picture around something missing ("a table without a cup"); write what is there ("an empty wooden table").
+- Hard to keep exact: detailed hands, complex machines or weapons, exact counts above three, mirror or water reflections, tiny scars, tattoos and odd-coloured eyes. Choose clear, simple gestures; give a key small prop its own close-up.
+- Normal aspect ratios only (square, 2:3, 3:2 and so on). For a thin strip, compose normally and crop afterwards.
 
 ADULT AND GORE
 - Sex: a man and a woman get `1girl, 1boy, hetero` plus the act (sex, vaginal, missionary, cowgirl position, doggystyle, fellatio, paizuri…) and the visible parts (penis, pussy, nipples…); two women get `2girls, yuri`. Body tags must fit the position: missionary is lying, on back; doggystyle is all fours. Write exactly one of on back / on stomach.

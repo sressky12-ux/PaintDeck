@@ -1,3 +1,4 @@
+import { ensureFeature } from "./feature-install.js";
 // 生圖玩法（2026-10-20 加）：X/Y 對照表、塗鴉畫布、差分（表情／動作）、修臉／修手（SAM3）、一鍵去背（BiRefNet）、變體，
 // 以及觀景窗／燈箱的「玩法…」選單。浮層都由這支程式自己建（不寫在 index.html），樣式在 css\play.css。
 // 後端：/api/generate 的 mode outpaint／diff／rembg／detail（graphs.rs）、/api/detail、/api/play/save_grid、/api/play/models（server\api_play.rs）
@@ -121,6 +122,7 @@ export async function detail(rec, what = "face", quiet = false) {
   try {
     const p = await fullParams(rec);
     if (["rembg", "xy", "video"].includes(p.mode)) return toast("這張圖不能修細節", "err");
+    if (!quiet && !(await api("/api/play/models")).sam3 && !(await ensureFeature("face","修臉與修手"))) return;
     const r = await toInput(rec);
     p.init_image = r.name;
     if (!quiet) toast(`正在找${WHAT[what]}…（第一次要載入偵測模型，多等十幾秒）`);
@@ -137,7 +139,7 @@ export async function detail(rec, what = "face", quiet = false) {
 export async function rembg(rec) {
   try {
     const m = await api("/api/play/models");
-    if (!m.bg) return toast(`缺少去背模型 ${m.bg_name}：到「設定 → 安裝與修復」再按一次安裝補下載（基本版就有），或自己放進 ComfyUI\\models\\background_removal`, "err");
+    if (!m.bg && !(await ensureFeature("bg","一鍵去背"))) return;
     const r = await toInput(rec);
     const res = await api("/api/generate", { json: { count: 1, params: { mode: "rembg", model: curModel(), init_image: r.name, prompt: "", negative: "", seed: 0 } } });
     track(res.jobs);
@@ -210,13 +212,12 @@ export async function openDiff(rec) {
     const fams = Object.values(app.state?.models?.unet_family || {});
     const hasQwen = !!app.state?.models?.unet_family?.[QWEN_EDIT] || fams.includes("qwen21");
     const hasMm = fams.includes("mmimage");
-    if (!hasQwen && !hasMm)
-      return toast(`差分需要 Qwen 2.1（${QWEN_EDIT}）或 MiniMax H3 Image，模型清單裡都找不到`, "err");
+    if (!hasQwen && !hasMm && !(await ensureFeature("lite_qwen","差分改圖"))) return;
     diffSrc = rec.name ? rec : await toInput(rec);
     diffDlg ||= buildDiff();
     const eng = $("#diffEngine");
     const saved = store.get("editEngine", "qwen21");
-    eng.value = saved === "mmimage" && hasMm ? "mmimage" : hasQwen ? "qwen21" : "mmimage";
+    eng.value = saved === "mmimage" && hasMm ? "mmimage" : hasQwen || !hasMm ? "qwen21" : "mmimage";
     $("#diffImg").src = `/input/${encodeURIComponent(diffSrc.name)}`;
     diffDlg.count();
     diffDlg.open();
@@ -482,8 +483,8 @@ function progress() {
 export function onImage(job, rec) {
   if (run?.jobs.has(job)) { run.cells.set(run.jobs.get(job), rec); progress(); check(); }
   else if (gen.S.pending.has(job) && ["txt2img", "img2img", "multiref"].includes(rec?.mode) && !rec?.params?.xy) {
+    // Steppe 勾選改由 gen.js collectParams 送 p.steppe 在同一個任務裡直出大圖（第三百八十二筆），這裡不再另開放大任務
     if ($("#autoDetail")?.checked) detail(rec, "face", true);
-    if ($("#steppeOn")?.checked) steppeUpscale(rec, true);
   }
 }
 /** main.js 收到任務結束時呼叫（要在 gen.onFinish 之前）：失敗、取消的格子也算完成 */

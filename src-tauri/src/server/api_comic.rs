@@ -1,8 +1,8 @@
-//! 漫畫台 API（/api/comic/*）與背景工作（MOSS-Image 一次畫整頁）。提示詞與存檔格式在 crate::comic。
+//! 漫畫台 API（/api/comic/*）與背景工作（畫整頁、照資產修角色、Qwen 填字）。提示詞與存檔格式在 crate::comic。
 //!
 //! 背景工作一個作品同時只跑一個；進度用 hub 送 {"type":"comic", id, phase, msg, image?}：
 //! phase＝msg（進度文字）／page（畫好一頁）／end／error。網頁收到 page／end 就重新讀作品。
-//! 2026-10-20 起只用 MOSS-Image（Anima＋Qwen 填字、Qwen 一次畫完都拿掉了）。換家族前先叫 ComfyUI /free：
+//! 畫整頁的家族見 crate::comic 開頭（2026-12-12 起不只 MOSS）。換家族前先叫 ComfyUI /free：
 //! 同一個 ComfyUI 同時留著兩個家族的模型，32GB 會被吃光卡死（2026-10-16 Anima＋Qwen 實測剩 3.4GB）。
 use super::api_director::{job_image, random_seed, wait_job};
 use super::api_gen::submit_jobs;
@@ -82,9 +82,19 @@ pub async fn project_new(State(app): State<Shared>, Body(b): Body) -> ApiResult 
     let mut p = c::blank(&tx(&b["title"]));
     if let Some(src) = b.get("copy_from").map(tx).filter(|v| !v.is_empty()).and_then(|v| app.comic.store.project(&v)) {
         for k in EDITABLE {
-            if k != "title" && !src[k].is_null() {
+            if !matches!(k, "title" | "book") && !src[k].is_null() {
                 p[k] = src[k].clone();
             }
+        }
+    }
+    // 新頁沿用共用設定，分鏡與成品從空白開始。複製範本也不複製候選圖。
+    if b["fresh"] == true {
+        p["panels"] = json!([]);
+        p["script"] = json!("");
+        p["book"] = b["book"].clone();
+    } else if let Some(cards) = p["panels"].as_array_mut() {
+        for card in cards.iter_mut().filter_map(Value::as_object_mut) {
+            for key in ["takes", "pick", "locked", "crop", "letter"] { card.remove(key); }
         }
     }
     app.comic.store.save(&mut p).map_err(internal)?;
@@ -93,18 +103,22 @@ pub async fn project_new(State(app): State<Shared>, Body(b): Body) -> ApiResult 
 
 /// 網頁可以改的欄位（runs 是背景工作寫的，網頁存檔不能蓋掉）
 /// chars＝角色卡（資產抽屜加的，見 comic::chars）、loras＝漫畫台自己掛的 LoRA（2026-11-16）、size＝頁面尺寸 [寬, 高]（2026-12-06，comic::page_size）
-const EDITABLE: [&str; 14] = ["title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras", "size"];
+const EDITABLE: [&str; 15] = ["book", "title", "layout", "trigger", "cast", "light", "mood", "panels", "custom", "script", "image", "count", "chars", "loras", "size"];
 
 pub async fn project_save(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
-    let p = update(&app, &id, |p| {
-        for k in EDITABLE {
-            if let Some(v) = b.get(k) {
-                p[k] = v.clone();
-            }
+    let _guard = app.comic.lock.lock().await;
+    if app.comic.running(&id) { return Err(bad("作品正在處理，請等完成後再存檔")); }
+    let mut p = load(&app, &id)?;
+    if let Some(rev) = b["revision"].as_f64() {
+        if p["updated"].as_f64() != Some(rev) { return Err(bad("另一個視窗已更新作品，請保留目前文字再重新載入")); }
+    }
+    for k in EDITABLE {
+        if let Some(v) = b.get(k) {
+            p[k] = v.clone();
         }
-    })
-    .await?;
+    }
+    app.comic.store.save(&mut p).map_err(internal)?;
     ok(json!({"ok": true, "updated": p["updated"]}))
 }
 
@@ -157,32 +171,58 @@ fn auto_params(model: &str) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
-/// 畫整頁的參數：生成頁帶來的設定是 MOSS 才用，不然自動挑
-async fn page_params(app: &Shared, p: &Value) -> Result<Map<String, Value>, String> {
-    let base = p["image"].as_object().filter(|b| families::family_of(&app.paths.unet_roots(), &tx(&b["model"])) == MOSS);
-    let mut q = match base {
-        Some(b) => {
+/// 生成頁帶來的設定（「用生成頁目前的設定」）是哪個家族；沒帶、或是漫畫台畫不了的家族（生圖工作流、SD1.5…）＝None
+fn image_family(app: &Shared, p: &Value) -> Option<&'static str> {
+    let b = p["image"].as_object()?;
+    // 本機找不到檔（雲端、外部資料夾還沒掃到）就信生成頁當時標的家族
+    let fam = match families::family_of(&app.paths.unet_roots(), &tx(&b["model"])) {
+        families::OTHER => families::BUILTIN.iter().copied().find(|f| *f == tx(&b["family"]))?,
+        f => f,
+    };
+    c::page_family_ok(fam).then_some(fam)
+}
+
+/// 畫整頁的參數＋家族：生成頁帶來的設定是漫畫台畫得了的家族（MOSS、Qwen 2.1、Krea 2、MiniMax H3 Image、Anima、SDXL）就照用，
+/// 沒帶就自動挑 MOSS（25 步 CFG 3）。2026-12-12 使用者：「把漫畫功能做兼容優化，能用其他模型畫」
+async fn drawing_params(app: &Shared, p: &Value) -> Result<(Map<String, Value>, &'static str), String> {
+    let (mut q, fam) = match (p["image"].as_object(), image_family(app, p)) {
+        (Some(b), Some(fam)) => {
             let mut q = Map::new();
-            for k in ["model", "turbo_lora", "negative", "steps", "cfg", "sampler", "scheduler", "loras"] {
+            for k in ["model", "turbo_lora", "negative", "steps", "cfg", "sampler", "scheduler", "loras", "shift", "vae", "clip_name", "clip_name2", "clip_skip", "moss_te", "mm_te", "vae_tiled"] {
                 if let Some(v) = b.get(k) {
                     q.insert(k.into(), v.clone());
                 }
             }
-            q
+            // MiniMax H3 Image 的提示詞增強會改寫句子、弄丟台詞，整頁一律關掉
+            if fam == families::MMIMG {
+                q.insert("mm_pe".into(), json!(""));
+            }
+            (q, fam)
         }
-        None => auto_params(&pick_moss(app).await.ok_or("找不到 MOSS-Image 模型（漫畫台只用 MOSS-Image）")?),
+        _ => {
+            let m = pick_moss(app)
+                .await
+                .ok_or("找不到 MOSS-Image 模型：自動只挑 MOSS。要用別的模型，先在生成頁選好模型，再按漫畫台的「用生成頁目前的設定」")?;
+            (auto_params(&m), MOSS)
+        }
     };
     let loras = merge_loras(q.get("loras"), &p["loras"]);
     q.insert("loras".into(), loras);
     let (w, h) = c::page_size(p);
     q.insert("mode".into(), json!("txt2img"));
     q.insert("seed".into(), json!(random_seed()));
-    q.insert("prompt".into(), json!(c::moss_page(p)?));
+
     q.insert("width".into(), json!(w));
     q.insert("height".into(), json!(h));
     q.insert("idea".into(), json!(format!("漫畫：{}", tx(&p["title"]))));
-    q.insert("comic".into(), json!({"id": p["id"], "kind": "page"}));
-    Ok(q)
+    Ok((q, fam))
+}
+
+async fn page_params(app: &Shared, p: &Value) -> Result<(Map<String, Value>, &'static str), String> {
+    let (mut q, fam) = drawing_params(app, p).await?;
+    q.insert("prompt".into(), json!(c::page_prompt(p, fam)?));
+    q.insert("comic".into(), json!({"id": p["id"], "kind": "page", "family": fam}));
+    Ok((q, fam))
 }
 
 /// 漫畫台自己的 LoRA 清單（有勾的）接在生成頁帶來的後面；同一個 LoRA 以漫畫台的強度為準。
@@ -267,6 +307,7 @@ async fn adopt(app: &Shared, id: &str) -> Result<(), ApiError> {
             from: r["src"].as_i64(),
             seed: r["seed"].as_i64(),
             at: r["created"].as_f64(),
+            family: tx(&r["family"]),
         })
         .collect();
     if found.is_empty() || !c::adopt_runs(&mut load(app, id)?, &found) {
@@ -279,7 +320,100 @@ async fn adopt(app: &Shared, id: &str) -> Result<(), ApiError> {
     .map(|_| ())
 }
 
-/// 畫這一頁：{id, count?}。MOSS-Image 一次畫完整頁（格子、台詞、狀聲詞都在同一張圖裡）
+/// indexes 使用 0 起算，照指定順序逐格送；完成一張就寫入作品，取消不丟已完成的圖。
+fn panel_plan(p: &Value, b: &Value) -> Result<Vec<(usize, String, i64, i64)>, String> {
+    let total = c::layout_of(p)?.1.len();
+    let indexes = b["indexes"].as_array().filter(|v| !v.is_empty() && v.len() <= total).ok_or("請選擇要畫的格子")?;
+    let mut out = Vec::new();
+    for v in indexes {
+        let i = v.as_u64().filter(|i| *i < total as u64).ok_or("格子超出版面")? as usize;
+        if out.iter().any(|&(j, _, _, _)| j == i) { return Err("格子重複".into()); }
+        let panel = &p["panels"][i];
+        if panel["locked"] == true { return Err(format!("第 {} 格已鎖定", i + 1)); }
+        let prompt = c::single_prompt(p, panel).map_err(|e| format!("第 {} 格：{e}", i + 1))?;
+        let ratio = b["ratios"][i].as_f64().unwrap_or(1.).clamp(0.4, 2.5);
+        let side = |r: f64| ((896. * r.sqrt() / 32.).round() as i64 * 32).clamp(512, 1408);
+        out.push((i, prompt, side(ratio), side(1. / ratio)));
+    }
+    Ok(out)
+}
+
+fn add_take(panel: &mut Value, image: i64, seed: &Value) {
+    let mut takes = panel["takes"].as_array().cloned().unwrap_or_default();
+    takes.push(json!({"id":image, "seed":seed}));
+    panel["takes"] = json!(takes);
+    panel["pick"] = json!(image);
+    panel["crop"] = Value::Null;
+}
+
+pub async fn panels(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let id = tx(&b["id"]);
+    let (run, p) = {
+        let _guard = app.comic.lock.lock().await;
+        let p = load(&app, &id)?;
+        if b["revision"].is_number() && p["updated"].as_f64() != b["revision"].as_f64() {
+            return Err(bad("作品已更新，請重新開啟後再畫"));
+        }
+        (begin(&app, &id)?, p)
+    };
+    let plan = panel_plan(&p, &b).map_err(bad)?;
+    if !app.comfy.live().online { return Err(bad("ComfyUI 沒有連線")); }
+    let (base, fam) = drawing_params(&app, &p).await.map_err(bad)?;
+    let count = b["count"].as_u64().unwrap_or(1).clamp(1, 4);
+    let (a, key, token) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move {
+        a.pe.release_for_generation().await;
+        ensure_family(&a, fam).await;
+        for (i, prompt, width, height) in plan {
+            for k in 1..=count {
+                if token.is_cancelled() { return Err("已停止".into()); }
+                let mut q = base.clone();
+                q.insert("prompt".into(), json!(prompt));
+                q.insert("width".into(), json!(width));
+                q.insert("height".into(), json!(height));
+                q.insert("seed".into(), json!(random_seed()));
+                q.insert("comic".into(), json!({"id":key,"kind":"panel","index":i,"family":fam}));
+                emit(&a, &key, "msg", format!("正在畫第 {} 格 · {k}/{count}", i+1), None);
+                let jobs = submit_jobs(&a, q, 1).await.map_err(|e| e.1)?;
+                let j = jobs.first().ok_or("沒有建立生成任務")?;
+                let pid = tx(&j["job"]);
+                wait_job(&a, &pid, &token).await?;
+                let image = job_image(&a, &pid)?["id"].as_i64().ok_or("結果沒有編號")?;
+                update(&a, &key, |doc| add_take(&mut doc["panels"][i], image, &j["seed"])).await.map_err(|e| e.1)?;
+                emit(&a, &key, "panel", format!("第 {} 格已畫好", i+1), Some(image));
+            }
+        }
+        Ok(())
+    });
+    ok(json!({"ok":true}))
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+    #[test]
+    fn panel_story_is_not_lettered_and_locks_hold() {
+        let mut p = c::blank("test");
+        p["chars"] = json!([{"name":"Ari","text":"pink coat"},{"name":"Kai","text":"blue hat"}]);
+        p["panels"][0] = json!({"what":"on a pier","shot":"a wide shot","line":"hello","who":["Ari"]});
+        let b = json!({"indexes":[0],"ratios":[2.0]});
+        let plan = panel_plan(&p, &b).unwrap();
+        let (_, text, w, h) = &plan[0];
+        assert!(text.contains("on a pier") && text.contains("pink coat") && !text.contains("hello") && !text.contains("blue hat") && w > h);
+        for bad in [json!([1]), json!([99]), json!([0,0]), json!([])] {
+            assert!(panel_plan(&p, &json!({"indexes":bad})).is_err());
+        }
+        let card = &mut p["panels"][0];
+        add_take(card, 22, &json!(1));
+        add_take(card, 33, &json!(2));
+        assert_eq!(card["takes"][0]["id"], 22);
+        assert_eq!(card["pick"], 33);
+        card["locked"] = json!(true);
+        assert!(panel_plan(&p, &b).is_err());
+    }
+}
+
+/// 畫這一頁：{id, count?}。會寫字的家族一次畫完整頁（格子、台詞、狀聲詞都在同一張圖裡）；Anima／SDXL 對話框留白，之後按「Qwen 填字」（letter）
 pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
     let p = load(&app, &id)?;
@@ -290,7 +424,7 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         return Err(bad("ComfyUI 沒有連線"));
     }
     let count = b.get("count").and_then(crate::py::int).or_else(|| p["count"].as_i64()).unwrap_or(4).clamp(1, 8);
-    let q = page_params(&app, &p).await.map_err(bad)?;
+    let (q, fam) = page_params(&app, &p).await.map_err(bad)?;
     let run = begin(&app, &id)?;
     let (a, id2, t2) = (app.clone(), id.clone(), run.token());
     spawn(&app, &id, run, async move {
@@ -298,7 +432,7 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         // 畫圖前先關掉 AI 改寫的 llama-server（35B 會占 7～8GB 顯存），跟生成頁走同一套；
         // 排分鏡反過來：PE 載入前會叫 ComfyUI /free（pe.rs 的 ensure），兩邊互相讓路
         app.pe.release_for_generation().await;
-        ensure_family(&app, MOSS).await;
+        ensure_family(&app, fam).await;
         emit(&app, &id, "msg", format!("畫 {count} 張整頁…"), None);
         let jobs = submit_jobs(&app, q, count).await.map_err(|e| e.1)?;
         for (k, j) in jobs.iter().enumerate() {
@@ -308,7 +442,7 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             let one = async {
                 wait_job(&app, &pid, &token).await?;
                 let img = job_image(&app, &pid)?["id"].as_i64().ok_or("結果沒有編號")?;
-                update(&app, &id, |p| push_run(p, json!({"at": now(), "page": img, "seed": j["seed"]})))
+                update(&app, &id, |p| push_run(p, json!({"at": now(), "page": img, "seed": j["seed"], "family": fam})))
                     .await
                     .map_err(|e| e.1)?;
                 Ok::<i64, String>(img)
@@ -327,9 +461,62 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     ok(json!({"ok": true}))
 }
 
-/// 預覽組好的提示詞：{project}（網頁還沒存的內容也可以）→ {page, family}
-pub async fn prompts(Body(b): Body) -> ApiResult {
-    ok(json!({"page": c::moss_page(&b["project"]).map_err(bad)?, "family": MOSS}))
+/// 預覽組好的提示詞：{project}（網頁還沒存的內容也可以）→ {page, family, fill}。
+/// family＝畫整頁用的家族（生成頁帶來的設定，沒帶＝MOSS）；fill＝Anima／SDXL 畫完後 Qwen 填字的指令（會自己寫字的家族、沒台詞＝null）
+pub async fn prompts(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let p = &b["project"];
+    let fam = image_family(&app, p).unwrap_or(MOSS);
+    let fill = if c::draws_text(fam) { None } else { c::fill_prompt(p).map_err(bad)? };
+    ok(json!({"page": c::page_prompt(p, fam).map_err(bad)?, "family": fam, "fill": fill}))
+}
+
+/// Qwen 2.1 填字：{id, page}。Anima／SDXL 畫的整頁只有空白對話框，照每格的台詞、狀聲詞把字寫進去
+/// （有修好角色的版本就填那張）。填好的另存一張，記在那一筆結果的 fill
+pub async fn letter(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let id = tx(&b["id"]);
+    let page = b["page"].as_i64().ok_or_else(|| bad("要給 page（哪一張整頁）"))?;
+    let p = load(&app, &id)?;
+    let Some(run) = p["runs"].as_array().into_iter().flatten().find(|r| r["page"].as_i64() == Some(page)).cloned() else {
+        return Err(bad("這一張不在這個作品的結果裡"));
+    };
+    let prompt = c::fill_prompt(&p).map_err(bad)?.ok_or_else(|| bad("這頁每一格都沒有台詞或狀聲詞，沒有字可以填"))?;
+    let from = run["fix"].as_i64().unwrap_or(page);
+    let row = app.db.image(from)?.ok_or_else(|| not_found("圖庫裡找不到這一張"))?;
+    let src = local_file(&app, &row).await.map_err(|_| not_found("這一張的檔案不在硬碟上了，ComfyUI 那邊也要不回來"))?;
+    if !app.comfy.live().online {
+        return Err(bad("ComfyUI 沒有連線"));
+    }
+    let title = tx(&p["title"]);
+    let job = begin(&app, &id)?;
+    let (a, id2, t2) = (app.clone(), id.clone(), job.token());
+    spawn(&app, &id, job, async move {
+        let (app, id, token) = (a, id2, t2);
+        app.pe.release_for_generation().await;
+        ensure_family(&app, families::QWEN21).await;
+        emit(&app, &id, "msg", "Qwen 2.1 填字…", None);
+        let seed = random_seed();
+        let iname = super::api_director::to_input(&app, &src, &format!("comicfill_{id}_{page}_{seed}.png"))?;
+        let _input = FixInputs { dir: app.paths.input.clone(), prefix: format!("comicfill_{id}_{page}_{seed}") };
+        let params = json!({
+            "mode": "multiref", "refs": [{"image": iname}], "model": crate::graphs::STRIP_QWEN, "size_mode": "auto", "pixels": crate::graphs::QWEN21_PIXELS,
+            "prompt": prompt, "negative": "", "steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "simple", "seed": seed, "loras": [],
+            "width": 1024, "height": 1024, "idea": format!("漫畫填字：{title}"), "comic": {"id": id, "kind": "fill", "from": page},
+        });
+        let jobs = submit_jobs(&app, params.as_object().cloned().unwrap_or_default(), 1).await.map_err(|e| e.1)?;
+        let pid = jobs.first().map(|j| tx(&j["job"])).ok_or("沒送出任務")?;
+        wait_job(&app, &pid, &token).await?;
+        let img = job_image(&app, &pid)?["id"].as_i64().ok_or("結果沒有編號")?;
+        update(&app, &id, |p| {
+            if let Some(r) = p["runs"].as_array_mut().and_then(|a| a.iter_mut().find(|r| r["page"].as_i64() == Some(page))) {
+                r["fill"] = json!(img);
+            }
+        })
+        .await
+        .map_err(|e| e.1)?;
+        emit(&app, &id, "page", "字填好了", Some(img));
+        Ok(())
+    });
+    ok(json!({"ok": true}))
 }
 
 /// 這一頁的版面長什麼樣：{project} → {desc, slots:[{en, zh}]}。網頁的自訂版面編輯器用它算格子名字，
@@ -417,13 +604,14 @@ async fn write_script(app: &Shared, id: &str, story: &str, all: bool, brain: &st
                     let new = panels[i].clone();
                     let old = olds.get(i).cloned().unwrap_or_else(|| json!({}));
                     // 只填空白的格：原本寫好內容的格不動；台詞／對話框位置有寫過就留著
-                    if !all && !tx(&old["what"]).trim().is_empty() {
+                    if old["locked"] == true || (!all && !tx(&old["what"]).trim().is_empty()) {
                         return old;
                     }
-                    if all {
-                        return new;
-                    }
                     let mut v = new;
+                    for key in ["takes", "pick", "crop", "letter", "refs"] {
+                        if let Some(data) = old.get(key) { v[key] = data.clone(); }
+                    }
+                    if all { return v; }
                     // 對話框位置跟著台詞走：使用者自己寫了台詞才留他選的位置。
                     // 空白格的 bubble 預設就是 "top"（不是空字串），以前照「有寫過就留著」會把 AI 排的位置全部蓋回 top
                     let own_line = !tx(&old["line"]).trim().is_empty();

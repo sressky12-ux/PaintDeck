@@ -30,6 +30,8 @@ pub(crate) async fn query_node_models(
             ("samplers", "KSampler", "sampler_name"),
             ("schedulers", "KSampler", "scheduler"),
             ("text_encoders", "CLIPLoader", "clip_name"),
+            // 生成頁「進階」的 VAE 選單
+            ("vaes", "VAELoader", "vae_name"),
         ];
         for (k, node, field) in wanted {
             match c.options_checked(node, field).await {
@@ -602,9 +604,18 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
     }
     // 跟 graphs::sample 同一個條件：Qwen 2.1 的 Turbo 走固定的 ManualSigmas
     let model = p.get("model").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let qturbo = fam == families::QWEN21 && (model.contains("turbo") || crate::graphs::is_official_qwen21_turbo(&Value::Object(p.clone())));
     if fam == families::QWEN21 && model.contains("turbo") {
         if let Some(n) = p.get("steps").and_then(crate::py::int).filter(|n| *n != 8) {
             out.push(format!("Qwen 2.1 Turbo 用固定的蒸餾排程：步數 {n} 和排程器沒有作用（要調步數請換非 Turbo 的模型）"));
+        }
+    }
+    // 跟 graphs::user_shift 同一份家族清單
+    if p.get("shift").and_then(Value::as_f64).is_some_and(|v| v > 0.0) {
+        if !matches!(fam, families::ANIMA | families::QWEN21 | families::MOSS | families::KREA2 | families::MMIMG) {
+            out.push(format!("shift 只對 Anima、Qwen 2.1、MOSS、Krea 2、MiniMax H3 Image 有作用：這次（{name}）沒有套用"));
+        } else if qturbo {
+            out.push("Qwen 2.1 Turbo 用固定的蒸餾排程（直接給 sigma）：shift 沒有作用".into());
         }
     }
     if fam == families::MMIMG && matches!(mode, "txt2img" | "img2img" | "multiref" | "inpaint" | "outpaint" | "detail") {
@@ -653,7 +664,10 @@ async fn resolve_mm_edit_model(app: &Shared, p: &mut Map<String, Value>) -> Resu
         p.shift_remove("mm_edit_model");
         return Ok(());
     }
-    let chosen = if cur_is_mm && !model.is_empty() {
+    let explicit = p.get("strip").and_then(|v| v["edit_model"].as_str()).filter(|s| !s.is_empty() && mode == "strip");
+    let chosen = if let Some(name) = explicit {
+        name.to_owned()
+    } else if cur_is_mm && !model.is_empty() {
         model.to_string()
     } else {
         pick_mmimage_model(app)
@@ -782,6 +796,38 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
     // LoRA 照家族篩。工作流組認不出家族就全留；認得出家族時，家族看不出來（other）的 LoRA 也留（可能只是檔頭格式沒見過）
     let lora_roots = paths.lora_roots();
     let lora_meta = app.db.lora_meta().unwrap_or_default();
+    if mode == "strip" {
+        let st = &p["strip"];
+        let engine = st["engine"].as_str().unwrap_or("auto");
+        let edit = if engine == families::MMIMG || (engine == "auto" && fam == families::MMIMG) {
+            families::MMIMG
+        } else { families::QWEN21 };
+        let safe = |s: &str| !s.contains([':', '\0']) && !s.split(['/', '\\']).any(|v| matches!(v, "" | "." | ".."));
+        for (stage, expected) in [("edit", edit), ("refine", st["refine_family"].as_str().unwrap_or(ANIMA))] {
+            if stage == "refine" && st["refine"] == false { continue; }
+            let key = format!("{stage}_model");
+            if let Some(name) = st[&key].as_str() {
+                if !safe(name) { return Err(bad("請從模型清單選擇底模")); }
+                let roots = paths.unet_roots();
+                let actual = if is_remote_node { families::family_of_remote(&roots, name) } else {
+                    if let Some(e) = families::missing_model(&roots, name) { return Err(bad(e)); }
+                    families::family_of(&roots, name)
+                };
+                if actual != expected { return Err(bad(format!("底模「{name}」與 {expected} 不相容，請重新選擇"))); }
+            } else if stage == "refine" && expected != ANIMA {
+                return Err(bad("請指定精修底模"));
+            }
+            for item in st[format!("{stage}_loras")].as_array().into_iter().flatten() {
+                let name = item["name"].as_str().unwrap_or("");
+                if !safe(name) || !(-2.0..=3.0).contains(&item["strength"].as_f64().unwrap_or(1.0)) {
+                    return Err(bad("請檢查 LoRA 名稱與權重"));
+                }
+                let actual = if is_remote_node { families::lora_family_remote(&lora_roots, name, lora_meta.get(name)) }
+                    else { families::lora_family(&lora_roots, name, lora_meta.get(name)) };
+                if actual != expected { return Err(bad(format!("LoRA「{name}」與 {expected} 不相容"))); }
+            }
+        }
+    }
     let (mut kept, mut skipped) = (vec![], vec![]);
     for l in p.get("loras").and_then(Value::as_array).into_iter().flatten() {
         let Some(name) = l["name"].as_str() else { continue };
@@ -1079,6 +1125,7 @@ pub async fn interrupt(State(app): State<Shared>) -> ApiResult {
 }
 
 pub async fn clear_queue(State(app): State<Shared>) -> ApiResult {
+    let open = app.db.open_jobs()?;
     app.pool
         .broadcast("/queue", &json!({"clear": true}))
         .await
@@ -1088,8 +1135,8 @@ pub async fn clear_queue(State(app): State<Shared>) -> ApiResult {
         .await
         .map_err(internal)?;
     // 把資料庫裡還沒結束的任務也收掉；不然它們永遠停在 queued，恢復原廠會一直被擋、導演台／助手的等待也不會停
-    for job in app.db.open_jobs().unwrap_or_default() {
-        let _ = app.db.set_job(&job, "cancelled", None);
+    for job in open {
+        if !app.db.cancel_open_job(&job, true)? { continue; }
         app.hub
             .send(json!({"type": "finish", "job": job, "status": "cancelled"}));
     }
@@ -1102,17 +1149,9 @@ pub async fn cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
         .and_then(Value::as_str)
         .ok_or_else(|| bad("缺少 job"))?
         .to_string();
-    // 找這件工作所在的那台（工作節點）
-    let c = app.pool.for_job(&job);
-    if c.live().running.as_deref() == Some(job.as_str()) {
-        c.post("/interrupt", &json!({})).await.map_err(internal)?;
-    } else {
-        c.post("/queue", &json!({"delete": [job]})).await.map_err(internal)?;
-        app.db.set_job(&job, "cancelled", None)?;
-        app.hub
-            .send(json!({"type": "finish", "job": job, "status": "cancelled"}));
-    }
-    ok(json!({"ok": true}))
+    if job.trim().is_empty() { return Err(bad("缺少 job")); }
+    let status = app.pool.cancel_one(&job).await.map_err(internal)?;
+    ok(json!({"ok": true, "status": status}))
 }
 
 // ---------------------------------------------------------------- 系統狀態

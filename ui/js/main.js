@@ -20,6 +20,7 @@ import * as studio from "./studio.js";
 import * as comic from "./comic.js";
 import * as colorbook from "./colorbook.js";
 import * as agent from "./agent.js";
+import { fromAI as previewRecipe } from "./recipes.js";
 import { onAgentUi } from "./agentui.js";
 import * as play from "./play.js";
 import * as h3 from "./h3.js";
@@ -38,8 +39,11 @@ import { mountToc } from "./formtoc.js";
 import * as topbar from "./topbar.js";
 import { closeAllCaps, mountDock } from "./dock.js";
 import * as taglibPage from "./taglibpage.js";
+import * as modeldrop from "./modeldrop.js";
 
 function showPage(p) {
+  // 忽略局部導覽或失效的舊連結，避免把所有主頁一起隱藏。
+  if (!document.getElementById("page-" + p)?.matches("main.page")) return;
   if (app.page !== p) closeAllCaps();
   // 隨機頁借走的生成頁面板：離開就還回去（要在生成頁顯示之前，自由版面才量得到）
   if (app.page === "taglib" && p !== "taglib") taglibPage.hide();
@@ -62,8 +66,8 @@ function showPage(p) {
   if (p === "train") train.show();
 }
 $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-page]"); if (b && !b.disabled) showPage(b.dataset.page); });
-// 頁面裡「到 API 頁」這種跳頁按鈕：data-go＝頁名
-document.addEventListener("click", (e) => { const b = e.target.closest("button[data-go]"); if (b) showPage(b.dataset.go); });
+// 頁面裡「到 API 頁」這種跳頁按鈕：data-page-target＝頁名
+document.addEventListener("click", (e) => { const b = e.target.closest("button[data-page-target]"); if (b) showPage(b.dataset.pageTarget); });
 app.showPage = showPage;
 
 // 好幾個地方會同時要求重讀（換設定、ComfyUI 上線、重新連線）：只收最後一次的結果，晚回的舊狀態不能蓋掉新的
@@ -124,6 +128,7 @@ function connect() {
       case "comic": comic.onEvent(m); break;
       case "colorbook": colorbook.onEvent(m); break;
       case "agent": case "agent_llm": case "agent_lora": agent.onEvent(m); break;
+      case "recipe_preview": previewRecipe(m.id); break;
       case "agent_ui": onAgentUi(m); break;
       case "agent_cloud": agent.onEvent(m); h3.onEvent(m); h3chain.onEvent(m); break;
       case "h3": h3.onEvent(m); break;
@@ -249,7 +254,6 @@ const agDock = mountDock($("#agHost"), {
   dockCols("assets", "#page-assets .as-wrap", 0, [{ id: "edit", title: "編輯資產", zone: "right", at: 1, min: 360 }], { right: 420 });
   dockCols("director", "#page-director section[data-tab=plan] > .dir-cols", 1, [{ id: "story", title: "劇情與設定", zone: "left", at: 0, min: 300 }], { left: 400 });
   dockCols("frames", "#frCols", 0, [{ id: "frames", title: "全部的幀", zone: "right", at: 1 }], { right: 420 });
-  dockCols("comic", "#page-comic .cm-cols", 1, [{ id: "layout", title: "版型與分格", zone: "left", at: 0, min: 320 }], { left: 440 });
 }
 
 // 介面語言：存的不是繁中才載入（簡中 OpenCC、英文字典）；先翻好原始畫面再讓各頁初始化（觀景窗的字會被 deck.js 切成小段），
@@ -262,6 +266,7 @@ gen.init();
 stage.init(stageDock);
 finder.init(stageDock);
 taglibPage.init();   // 要在 gen.init 之後：隨機頁接的是生成頁的提示詞框
+modeldrop.init();   // 全域拖放加裝模型（視窗任何地方）
 gallery.init();
 assets.init();
 loras.init();
@@ -269,6 +274,8 @@ hub.init();
 train.init();
 feature.initFeatures();
 settings.init();
+import { initHealth } from "./health.js";
+initHealth();
 llm.init();
 queue.init();
 director.init();
@@ -309,6 +316,8 @@ function fromHash() {
 }
 window.addEventListener("hashchange", fromHash);
 fromHash();
+import { initGuide } from "./guide.js";
+if (!new URLSearchParams(location.search).has("solo")) initGuide();
 
 // 生圖助手改成獨立視窗：頂列的「✦ 助手」開新視窗（桌面版走 main.rs 的 open_assistant，瀏覽器版用 window.open），
 // 新視窗載入同一頁加 ?solo=agent，只顯示助手頁（css 的 .solo）

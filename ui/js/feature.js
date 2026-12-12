@@ -42,12 +42,12 @@ export function applyStrip(u) {
   opt("#stripKeep", "all", u.keeps?.all);
   opt("#stripKeep", "shoes", u.keeps?.shoes);
   opt("#stripKeep", "underwear", u.keeps?.underwear);
-  t("#stripRefineLbl", u.refine_label);
+  t("#stripRefineLbl", u.refine_label?.startsWith("動漫精修（Anima") ? "第二段精修" : u.refine_label);
   t("#stripDenoiseLbl", u.denoise_label);
-  t("#stripMergeLbl", u.merge_label);
+  t("#stripMergeLbl", u.merge_label?.includes("臉、背景用 Qwen") ? "只在改圖區套用精修，其他地方保留第一段結果" : u.merge_label);
   t("#stripTagsLbl", u.tags_label);
   t("#stripExtraLbl", u.extra_label);
-  t("#stripNote", u.note);
+  t("#stripNote", u.note?.startsWith("不用切模型：自動用 Qwen") ? "手動指定精修底模會套用該家族的取樣預設。兩段可分別指定 LoRA，或沿用生成頁同家族的 LoRA。" : u.note);
   ph("#stripTags", u.tags_ph);
   ph("#stripExtra", u.extra_ph);
 }

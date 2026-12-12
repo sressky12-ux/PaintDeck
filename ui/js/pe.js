@@ -1,3 +1,4 @@
+import { prepareLocal } from "./health.js";
 // AI 改寫提示詞（通用模型 9B／35B；官方 PE 2026-10-30 拿掉了）：想法 → 官方格式的完整提示詞；版本歷史、差異標示、反覆微調、中文對照、建議比例、生成時自動改寫。
 // 後端是 /api/pe/rewrite（SSE 串流）；llama-server 的啟動、顯存協調、快取都在伺服器那邊。
 import { $, $$, el, toast, store, api, fmtBytes } from "./util.js";
@@ -206,8 +207,8 @@ function mismatch(t) {
 // 底下那行「模型：…」照後端 pe.rs::rewrite_kind 寫出這次會用哪顆。2026-10-30 官方 PE 整個拿掉：只剩通用模型，看圖的還要它的看圖檔
 function modelNote(t) {
   const av = app.state?.pe?.available;
-  if (!av) return "模型：通用模型 Qwen3.5-9B／Qwen3.6-35B（跟生圖助手同一顆）";
-  if (!av.adult) return "模型：找不到改寫模型，到「安裝與修復」勾「AI 改寫、生圖助手」下載通用 9B";
+  if (!av) return "模型：通用模型 Qwen4 35B（或 Qwen3.6 35B，跟生圖助手同一顆）";
+  if (!av.adult) return "模型：找不到改寫模型，到「安裝與修復」勾「AI 改寫、生圖助手」下載 Qwen4 35B，或在 API 頁接外部模型";
   if (t === "i2i" && !av.vision) return `模型：通用模型 ${av.adult}（看圖要它的看圖檔 mmproj，改寫時會附下載按鈕）`;
   return `模型：通用模型 ${t === "i2i" ? av.vision : av.adult}`;
 }
@@ -239,7 +240,7 @@ export function refreshTask() {
   let txt = TASK_TEXT[t];
   if (t === "adult") txt += prose() ? `；${qwen ? "Qwen 2.1" : "MOSS-Image"}：寫成英文句子` :"；Anima：品質、評級、人數、姿勢 tag 由程式加，模型補外觀和場景 tag";
   if (isNoctAnime()) txt += "；Noct Q Anime：開頭固定 An anime illustration of";
-  if (t === "adult" && app.state?.pe?.available && !app.state.pe.available.adult) txt += "（找不到通用版模型 Qwen3.5-9B Defiant Fable，請到「安裝與修復」勾「AI 改寫、生圖助手」下載）";
+  if (t === "adult" && app.state?.pe?.available && !app.state.pe.available.adult) txt += "（找不到通用模型，請到「安裝與修復」勾「AI 改寫、生圖助手」下載 Qwen4 35B）";
   if (t === "i2i") {
     const n = ctx.images().length;
     txt += n ? `（目前 ${n} 張圖）` : "（還沒有放圖）";
@@ -328,6 +329,12 @@ async function run(opts = {}) {
   if (t === "i2i" && !images.length) { toast("這個模式要先放入圖片，AI 才看得到要改哪張圖", "err"); return null; }
   const prev = refining ? (F("peOut").value.trim() || cur()?.prompt || "") : "";
   if (refining && !prev) { toast("先改寫出第一版，才能微調", "err"); return null; }
+  {
+    const brain = F("peBrain").value;
+    const snapshot = JSON.stringify([ctx.model(),images,prev]);
+    if (!(await prepareLocal("rewrite",brain)) || busy || F("peBrain").value !== brain || task() !== t || idea !== F("peIdea").value.trim()
+        || snapshot !== JSON.stringify([ctx.model(),t === "i2i" ? ctx.images() : [],refining ? (F("peOut").value.trim() || cur()?.prompt || "") : ""])) return null;
+  }
   const body = {
     task: refining ? "refine" : t, base: t, idea, images, prev, instruction: opts.instruction || "", ratio: cur()?.wh_ratio || "",
     seed: peSeed, zh: F("peZhOn").checked, think: F("peThinkOn").checked, noct_anime: isNoctAnime(), family: ctx.family(),
@@ -547,7 +554,7 @@ export function restore(p) {
   render();
 }
 
-// 升級換模型（拿掉官方 PE、換上新的通用 9B，後端 server\api_pe.rs retire_old_models）：改寫框裡顯示進度，換階段時跳一次通知
+// 升級換模型（拿掉官方 PE、舊的 Huihui 9B，後端 server\api_pe.rs retire_old_models）：改寫框裡顯示進度，換階段時跳一次通知
 let retirePhase = "";
 function showRetire(r) {
   const box = $("#peRetire");
@@ -601,7 +608,7 @@ export function mmprojFix(text) {
     mm.text = "準備下載…";
     mmPaint();
     try {
-      const r = await api("/api/pe/mmproj", { json: { brain: /qwen3\.6/i.test(text) ? "35b" : "9b" } });
+      const r = await api("/api/pe/mmproj", { json: { brain: /qwen3\.5-9b/i.test(text) ? "9b" : "35b" } });
       if (r.have) {
         mm.busy = false;
         mm.text = "讀圖檔已經在了，再試一次就好";
@@ -634,5 +641,5 @@ export function mmprojFix(text) {
 
 export function peModelFix(text) {
   if (!/找不到 AI 改寫用的通用模型/.test(text || "")) return null;
-  return el("a", { class: "akey sm go", href: "/setup#models" }, "去下載通用 9B");
+  return el("a", { class: "akey sm go", href: "/setup#models" }, "去下載 Qwen4 35B");
 }

@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="/static/css/play.css">
 <link rel="stylesheet" href="/static/css/motion.css">
 <link rel="stylesheet" href="/static/css/style-a.css">
+<link rel="stylesheet" href="/static/css/compact-nav.css">
+<link rel="stylesheet" href="/static/css/fontscale.css">
+<link rel="stylesheet" href="/static/css/guide.css">
 <!-- three.js（軟糖小熊用，放在本機 vendor	hree，等圖時才載入） -->
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/addons/" } }
@@ -48,6 +51,7 @@
           <button type="button" role="radio" data-t="light" aria-checked="false">淺</button><button type="button" role="radio" data-t="auto" aria-checked="true">自動</button><button type="button" role="radio" data-t="dark" aria-checked="false">深</button>
         </div></div>
       <button class="minikey" id="soundBtn" type="button" data-ic="spk" aria-pressed="true" title="按鍵音效" aria-label="按鍵音效"></button>
+      <button type="button" class="akey sm" data-guide-open id="guideBtn">✦ 導覽</button>
       <button class="minikey txt" id="helpBtn" type="button" title="快捷鍵與說明（?）" aria-label="快捷鍵與說明">?</button>
       <div class="wctl" id="wctl" hidden><button class="minikey" type="button" data-ic="min" data-win="min" aria-label="最小化"></button><button class="minikey" type="button" data-ic="max" data-win="max" aria-label="最大化"></button><button class="minikey red" type="button" data-ic="power" data-win="close" aria-label="關閉"></button></div>
     </div>
@@ -93,7 +97,12 @@
   <div class="dock-grp" data-dock="source">
 
     <section class="group" id="modelBox">
-      <span class="lbl" data-silk="ENGINE">模型</span>
+      <div class="rc-toolbar row gap wrap"><span class="lbl grow" data-silk="ENGINE">模型</span>
+        <button class="akey sm" id="rcOpen" type="button">配方</button>
+        <button class="akey sm" id="rcStore" type="button">存配方</button>
+        <button class="akey sm" id="rcUndo" type="button" title="復原上次套用配方前的設定" disabled>復原</button>
+      </div>
+      <div id="rcState" class="muted sm" role="status"></div><div id="rcFast"></div>
       <div class="cart-slot"><div class="cart-well" id="modelWell"><span class="cart-reels" aria-hidden="true"><i></i><i></i></span><select id="model" aria-label="模型"></select></div></div>
       <div id="turboRow"><span class="sub">加速 LoRA（只有非 turbo 模型需要）</span><select id="turboLora"><option value="">不使用（30 步、品質優先）</option></select></div>
       <label class="check" id="mossFastRow" hidden><input type="checkbox" id="mossFast"> MOSS 快速：自動掛加速 LoRA 0.35、步數改 10（一張約 16 秒，原本約 40 秒）</label>
@@ -118,6 +127,19 @@
       </div>
       <!-- 只有 SDXL／Flux 這類內建畫不了的模型（老手）：告訴他用匯入工作流（gen.js fillModels） -->
       <div class="warnbox sm" id="otherModels" hidden><span id="otherModelsText"></span> <button class="akey sm go" id="otherModelsGo" type="button">去匯入工作流</button></div>
+      <div class="warnbox sm" id="engineNotice" hidden><span id="engineMessage"></span>
+        <button class="akey sm go" id="engineFix" type="button">修復引擎</button>
+        <button class="akey sm" id="engineLater" type="button">稍後</button>
+      </div>
+      <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
+      <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
+        <strong>已更新至 <span id="releaseVersion"></span></strong>
+        <p>按「導覽」進入密涅瓦的月下畫室，練習構圖、改圖與角色資產。「設定 → 系統」可檢查環境，圖片反推與 AI 改寫也能在原頁面修復共用引擎。</p>
+        <p id="releaseDeps" role="status">正在檢查選配節點…</p>
+        <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
+        <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
+        <button type="button" class="akey sm" id="releaseDismiss">知道了</button>
+      </aside>
       <!-- 基本版的檔只裝了一半（安裝中途關掉）：提醒去補（gen.js checkBasic） -->
       <div class="warnbox sm" id="basicMissing" hidden><span id="basicMissingText"></span> <a class="akey sm go" href="/setup#models">去補下載</a> <button class="akey sm" id="basicMissingHide" type="button">不要再提醒</button></div>
     </section>
@@ -227,7 +249,7 @@
     </section>
   </div>
     <div id="genRow" class="genrow">
-      <div id="capRow"></div>
+      <div id="capRow" role="group" aria-label="生成參數，可左右捲動"></div>
       <span id="sizeVfd" hidden>—</span><span id="sizeAspect" hidden></span>
       <span id="genNodeWrap" hidden><span class="sub">送到</span><select id="genNode"></select></span>
       <button class="akey sm" id="genNodeCfg" type="button" title="設定遠端 ComfyUI（SSH 金鑰直連／網址）或多張顯卡">遠端 ComfyUI</button>
@@ -274,7 +296,7 @@
             <option value="t2i">文生圖版（Qwen 2.1／MOSS）</option>
             <option value="i2i">改圖版（Qwen 2.1，會看參考圖）</option>
             <option value="anima">Anima 版（tag＋英文句子）</option>
-            <option value="adult" title="成人內容改用通用版去審查模型（Qwen3.5-9B Defiant Fable），體位照「姿勢大彙整」擺；Qwen／MOSS 寫成句子、Anima 寫成 tag＋句子">成人（體位）</option>
+            <option value="adult" title="成人內容改用通用版去審查模型（Qwen4 35B 這類），體位照「姿勢大彙整」擺；Qwen／MOSS 寫成句子、Anima 寫成 tag＋句子">成人（體位）</option>
           </select>
         </div>
         <div class="row gap wrap" id="peAdultRow" hidden>
@@ -306,8 +328,8 @@
           <div class="chips" id="peQuick"></div>
         </div>
         <div class="row gap"><span class="sub">用哪顆腦袋</span><select id="peBrain" class="sm" aria-label="AI 改寫用哪顆腦袋" title="本機＝下面選的通用模型；雲端＝生圖助手開的雲端機；API＝API 頁設好的連線（DeepSeek、GPT、Claude…）。API 頁「誰用哪顆腦袋」對照表裡「AI 改寫」有指定的話，以對照表為準"><option value="">本機（下面選的那顆）</option><option value="cloud">雲端（生圖助手的雲端機）</option></select></div>
-        <div class="row gap"><span class="sub">用哪顆模型</span><select id="peGeneral" class="sm" aria-label="AI 改寫用哪顆通用模型" title="跟設定頁的「通用模型」是同一個設定：生圖助手、導演台分段也跟著換"><option value="auto">自動（有 35B 就用 35B）</option><option value="35b">35B（較聰明、吃記憶體）</option><option value="9b">9B（較快、省記憶體）</option></select></div>
-        <div class="muted sm"><span id="peModelNote">模型：通用模型 Qwen3.5-9B／Qwen3.6-35B（跟生圖助手同一顆）</span>。改寫時會暫時占用顯存，按「生成」前會自動釋放。</div>
+        <div class="row gap"><span class="sub">用哪顆模型</span><select id="peGeneral" class="sm" aria-label="AI 改寫用哪顆通用模型" title="跟設定頁的「通用模型」是同一個設定：生圖助手、導演台分段也跟著換"><option value="auto">自動（有 35B 就用 35B）</option><option value="35b">35B（較聰明、吃記憶體）</option><option value="9b">9B 舊模型（較快、省記憶體）</option></select></div>
+        <div class="muted sm"><span id="peModelNote">模型：通用模型 Qwen4 35B（或 Qwen3.6 35B，跟生圖助手同一顆）</span>。改寫時會暫時占用顯存，按「生成」前會自動釋放。</div>
         <div class="warnbox sm" id="peRetire" hidden></div>
       </details>
   </div>
@@ -339,7 +361,7 @@
 
     <section class="group" id="denoiseBox" hidden>
       <span class="fader-row"><span class="name">重繪幅度</span><output id="denoiseOut" class="vfd"></output></span>
-      <input type="range" id="denoise" min="0.05" max="1" step="0.05" aria-label="重繪幅度">
+      <input type="range" id="denoise" min="0.05" max="1" step="0.01" aria-label="重繪幅度">
       <div class="muted sm" id="denoiseHint"></div>
     </section>
 
@@ -397,12 +419,14 @@
     <section class="group" id="stripBox" hidden>
       <span class="lbl" id="stripLbl" data-silk="STRIP"></span>
       <div class="row gap wrap"><span class="sub inline">改圖引擎</span><select id="stripEngine" class="sm" aria-label="改圖引擎" title="自動：生成頁是 Qwen 2.1 或 MiniMax H3 Image 就用它，否則用 Qwen 2.1"><option value="auto">自動（跟生成頁／預設 Qwen 2.1）</option><option value="qwen21">Qwen 2.1</option><option value="mmimage">MiniMax H3 Image</option></select></div>
+      <div id="editStage" class="stage-models"></div>
       <div class="grid2">
         <div><span class="sub" id="stripTargetLbl"></span><select id="stripTarget"><option value="female"></option><option value="male"></option></select></div>
         <div><span class="sub" id="stripKeepLbl"></span><select id="stripKeep"><option value="all"></option><option value="shoes"></option><option value="underwear"></option></select></div>
       </div>
       <label class="check"><input type="checkbox" id="stripRefine"> <span id="stripRefineLbl"></span></label>
       <div id="stripRefineRow">
+        <div id="refineStage" class="stage-models"></div>
         <div><span class="fader-row"><span class="name" id="stripDenoiseLbl"></span><output id="stripDenoiseOut" class="vfd"></output></span><input type="range" id="stripDenoise" min="0.2" max="0.6" step="0.05" aria-label="精修幅度"></div>
         <label class="check"><input type="checkbox" id="stripMerge"> <span id="stripMergeLbl"></span></label>
         <div><span class="sub" id="stripTagsLbl"></span><input type="text" id="stripTags"></div>
@@ -438,7 +462,9 @@
         <summary><label class="check inline toggle"><input type="checkbox" id="hiresOn"><span>高解析修復<small>放大後再畫一次細節</small></span></label></summary>
         <div class="grid2">
           <div><span class="fader-row"><span class="name">放大倍率</span><output id="hiresScaleOut" class="vfd"></output></span><input type="range" id="hiresScale" min="1.25" max="2" step="0.05" aria-label="放大倍率"></div>
-          <div><span class="fader-row"><span class="name">重繪幅度</span><output id="hiresDenoiseOut" class="vfd"></output></span><input type="range" id="hiresDenoise" min="0.2" max="0.7" step="0.05" aria-label="重繪幅度"></div>
+          <div><span class="fader-row"><span class="name">重繪幅度</span><output id="hiresDenoiseOut" class="vfd"></output></span><input type="range" id="hiresDenoise" min="0.2" max="0.7" step="0.01" aria-label="重繪幅度"></div>
+          <label><span class="sub">二次步數</span><input id="hiresSteps" type="number" min="1" max="80" placeholder="沿用主步數"></label>
+          <label><span class="sub">二次 CFG</span><input id="hiresCfg" type="number" min="1" max="15" step="0.1" placeholder="沿用主 CFG"></label>
           <div class="span2"><span class="sub">放大模型</span><select id="hiresUpscaler"></select></div>
         </div>
       </details>
@@ -460,6 +486,7 @@
           <div id="ctrlPreWrap"><span class="sub">前處理</span><select id="ctrlPre">
             <option value="canny">自動抽邊緣</option><option value="depth">自動算深度</option><option value="pose">自動抽骨架</option><option value="none">直接使用這張圖</option></select></div>
           <div><span class="fader-row"><span class="name">強度</span><output id="ctrlStrOut" class="vfd"></output></span><input type="range" id="ctrlStr" min="0.2" max="1.5" step="0.05" aria-label="強度"></div>
+          <div><span class="fader-row"><span class="name">起始點</span><output id="ctrlStartOut" class="vfd"></output></span><input type="range" id="ctrlStart" min="0" max="0.95" step="0.05" aria-label="構圖控制起始點"></div>
           <div><span class="fader-row"><span class="name">結束點</span><output id="ctrlEndOut" class="vfd"></output></span><input type="range" id="ctrlEnd" min="0.2" max="1" step="0.05" aria-label="結束點"></div>
         </div>
         <label class="check" id="ctrlInvertRow"><input type="checkbox" id="ctrlInvert"> 反轉黑白（自動抽邊緣時建議開）</label>
@@ -506,6 +533,21 @@
         <div><span class="sub">排程</span><select id="scheduler"></select></div>
       </div>
       <div class="warn-line sm" id="samplerLock" hidden>Qwen 2.1 Turbo 固定用作者的 6 步排程（依尺寸自動計算），步數和排程改了不會生效；取樣器、CFG 仍然有作用。</div>
+      <details class="fold" id="advMore">
+        <summary id="advMoreSum">進階模型設定</summary>
+        <div id="encoderBox">
+          <label><span class="sub" id="clipLabel">CLIP／文字編碼器</span><select id="clipSel"></select></label>
+          <label id="clipPair"><span class="sub">CLIP-G</span><select id="clipSel2"></select></label>
+          <label id="skipRow"><span class="sub">CLIP Skip</span><input type="number" id="clipSkip" min="1" max="12" step="1" placeholder="預設（通常為 2）"></label>
+          <div class="muted sm" id="encoderHint" aria-live="polite"></div>
+        </div>
+        <div class="grid2">
+          <div><span class="sub">Shift</span><input type="number" id="shift" min="0.1" max="100" step="0.05" placeholder="預設" aria-label="Shift（空白＝模型預設）"></div>
+          <div><span class="sub">VAE</span><select id="vaeSel" aria-label="VAE（照模型預設，或指定一顆）"></select></div>
+        </div>
+        <button class="akey sm" type="button" id="encoderReset">還原此模型預設</button>
+        <div class="muted sm" id="advHint">Shift 留白沿用預設。VAE 請配合模型架構，例如 Anima 用 qwen_image_vae、MOSS 用 flux2-vae。</div>
+      </details>
     </section>
 
     <section class="group">
@@ -517,7 +559,7 @@
       </div>
       <div class="row gap presets">
         <select id="presetSel" aria-label="套用整套設定" title="提示詞庫裡的整套設定（只列目前模型能用的）"><option value="">套用整套設定…</option></select>
-        <button class="akey sm" id="presetSave" type="button" data-ic="floppy" title="把目前的提示詞、模型、LoRA、尺寸、步數…整套存進提示詞庫（縮圖自動抓目前預覽的圖）">存成整套</button>
+        <button class="akey sm" id="presetSave" type="button" data-ic="floppy" title="把目前的提示詞、模型、LoRA、尺寸、步數…整套存進提示詞庫（縮圖自動抓目前預覽的圖）">存成配方</button>
         <button class="akey sm" id="presetLib" type="button" data-ic="tape" title="打開提示詞庫：整套設定、片段、資料夾、標籤都在這裡">提示詞庫</button>
       </div>
     </section>
@@ -542,7 +584,15 @@
         </div>
         <img id="viewImg" alt="目前選取的生成結果">
         <video id="viewVid" controls loop playsinline hidden></video>
-        <div class="empty" id="viewEmpty">按「生成」開始。圖片會出現在這裡。</div>
+        <div class="empty" id="viewEmpty"><svg viewBox="0 0 144 96" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M20 18V8H31M113 8H124V18M20 78V88H31M113 88H124V78" stroke="#817863" stroke-width="2"/>
+  <g transform="rotate(-9 70 48)" stroke="#96896b" stroke-width="2"><rect x="34" y="20" width="71" height="56" rx="5" fill="#24251e"/></g>
+  <g transform="rotate(5 74 49)" stroke="#ead7ae" stroke-width="2">
+    <rect x="40" y="20" width="72" height="56" rx="4" fill="#292a21"/>
+    <path d="M46 63L63 44L78 56L88 47L106 63V68H46Z" fill="#536958" stroke="#a2b198"/>
+    <circle cx="88" cy="35" r="6" fill="#ee9840" stroke="none"/>
+  </g><path d="M112 14v14m-7-7h14" stroke="#ee9840" stroke-width="2.5"/>
+</svg><strong>準備好開始創作了</strong>輸入提示詞，按「生成」或 <kbd>Ctrl</kbd> + <kbd>Enter</kbd></div>
         <div class="live" id="liveBadge" hidden>生成中 <span id="liveStep"></span></div>
         <!-- 軟糖小熊：等圖時掉進觀景窗，可以抓來玩；圖畫完地板打開、掉出去（deck.js＋gummy.js） -->
         <div class="gummy" id="gummy" hidden aria-hidden="true"></div>
@@ -571,7 +621,7 @@
       <button class="akey" data-act="img2img" data-ic="i2i" type="button" disabled title="圖生圖／改圖（設為主圖）" aria-label="圖生圖／改圖"><span class="va-name">圖生圖／改圖</span></button>
       <button class="akey" data-act="inpaint" data-ic="inpaint" type="button" disabled title="修圖" aria-label="修圖"><span class="va-name">修圖</span></button>
       <button class="akey" data-act="upscale" data-ic="zoom" type="button" disabled title="放大" aria-label="放大"><span class="va-name">放大</span></button>
-      <button class="akey" data-act="fav" data-ic="star" type="button" disabled title="☆ 收藏" aria-label="☆ 收藏"><span class="va-name">☆ 收藏</span></button>
+      <button class="akey" data-act="fav" data-ic="star" type="button" disabled title="收藏" aria-label="收藏"><span class="va-name">收藏</span></button>
       <button class="akey" data-act="sheet" data-ic="multi" type="button" disabled title="多視圖編輯" aria-label="多視圖編輯"><span class="va-name">多視圖編輯</span></button>
       <button class="akey" id="viewMore" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="viewMoreMenu" disabled>更多 ▾</button>
       <div id="viewMoreMenu" role="menu" aria-labelledby="viewMore" hidden>
@@ -594,7 +644,7 @@
 
   <aside class="mag stage-tasks" data-dock="tasks" aria-label="任務">
     <div class="row gap wrap"><span class="vfd sm" id="stageQueue">QUEUE · 0</span>
-      <span class="grow"></span><button class="minikey red txt" id="clearBtn" type="button" title="清空佇列並停止">全停</button>
+      <span class="grow"></span><button class="minikey red txt" id="clearBtn" type="button" title="清空所有節點的佇列並停止全部任務">全停</button>
       <button class="akey sm" id="stageJobs" type="button" aria-controls="jobsDrawer">開完整面板</button>
     </div>
     <div class="cassette" id="cassette"><div class="win2"><span class="reel" id="reelL"></span><span class="reel" id="reelR"></span></div>
@@ -1174,7 +1224,7 @@
           <div id="h3Assets" class="adr-slot"></div>
           <textarea id="h3Idea" rows="3" placeholder="例：小克推門進咖啡廳，跟店員點一杯不加糖的拿鐵，店員笑著回她「馬上好」。溫暖午後、日系動畫。"></textarea>
           <div class="row gap wrap">
-            <select id="h3Brain" autocomplete="off" class="sm" aria-label="用哪顆腦袋寫"><option value="9b">本機 9B（快）</option><option value="35b">本機 35B（寫得比較好）</option><option value="cloud">雲端的腦袋（要勾生圖助手）</option><option value="api">外接 API（API 頁的預設連線）</option></select>
+            <select id="h3Brain" autocomplete="off" class="sm" aria-label="用哪顆腦袋寫"><option value="35b">本機 35B</option><option value="9b">本機 9B 舊模型（沒有就用 35B）</option><option value="cloud">雲端的腦袋（要勾生圖助手）</option><option value="api">外接 API（API 頁的預設連線）</option></select>
             <button class="akey sm go" id="h3Write" type="button" title="AI 會照素材板的用途寫，已經寫的分鏡會留著再補滿；寫完每一格都能改。放好的圖會一起給它看。">AI 幫我寫滿分鏡</button>
           </div>
         <div class="v-run" id="h3RunRow">
@@ -1265,95 +1315,119 @@
 <main id="page-comic" class="page">
   <div class="row gap dir-tabs">
     <div class="piano row" id="cmTabs" role="tablist" aria-label="漫畫台分頁">
-      <button data-t="draw" class="on" data-ic="comic" type="button" role="tab" title="選版型、每格寫內容和台詞 → MOSS-Image 畫一整頁">畫漫畫</button>
+      <button data-t="draw" class="on" data-ic="comic" type="button" role="tab" title="從故事拆分鏡、逐格繪製、拼版加字或直接畫整頁">畫漫畫</button>
       <button data-t="color" data-ic="palette" type="button" role="tab" title="整本黑白漫畫丟進來，照作者彩頁的配色一頁一頁自動上色">整本上色</button>
     </div>
   </div>
   <section class="panel lib screws cm" data-tab="draw">
   <div class="toolbar">
     <select id="cmProj" aria-label="作品" style="max-width:240px"></select>
-    <button class="akey sm" id="cmNew" type="button">新作品</button>
+    <button class="akey sm" id="cmNew" type="button">新作品</button><button class="akey sm" id="cbNewPage">＋ 下一頁</button>
     <button class="akey sm" id="cmRename" type="button">改名</button>
     <button class="akey sm warn" id="cmDel" type="button" data-ic="eject">移到待刪除</button>
     <select id="cmExample" aria-label="套用範例" style="max-width:220px"><option value="">套用範例…</option></select>
-    <span class="grow"></span>
-    <span class="vfd g dir-status" id="cmStatus" role="status" aria-live="polite">待機</span>
+    <span class="grow"></span><button class="akey sm warn" id="cmStop" type="button" hidden>停止</button>
+        <span id="cbSaved" class="muted sm"></span><span class="vfd g dir-status" id="cmStatus" role="status" aria-live="polite">待機</span>
   </div>
-  <div class="dir-cols cm-cols">
-    <div class="dir-left lib-scroll">
-      <section class="box">
+
+  <nav id="cbSteps" aria-label="漫畫製作流程">
+    <button data-step="story"><b>1</b> 劇本</button>
+    <button data-step="board"><b>2</b> 分鏡</button>
+    <button data-step="draw"><b>3</b> 繪製</button>
+    <button data-step="press"><b>4</b> 拼版與文字</button>
+    <span class="grow"></span><button data-step="quick">整頁直出與舊圖</button>
+    <button id="cbSettings">共用設定</button>
+  </nav>
+  <div class="cm-cols" id="cbDesk" data-view="story">
+    <aside class="lib-scroll" id="cbSide">
+      <details open><summary>頁面與版型</summary>
+        <div class="cb-chapter"><input id="cbChapter" aria-label="章節" placeholder="章節（可選）"><select id="cbPage" aria-label="本作品頁面"></select></div>
+        <section class="box">
         <label>版型</label>
         <div class="cm-layouts" id="cmLayouts"></div>
         <div class="muted sm" id="cmLayoutName"></div>
-      </section>
-      <section class="box" id="cmCustomBox" hidden>
+      </section><section class="box" id="cmCustomBox" hidden>
         <label>自訂版面</label>
         <div class="muted sm">示意圖就是這一頁的分格，編號是閱讀順序（上面先、右邊先）；點格子跳到那一格的內容。要切格、拉大小、疊小格、斜切、破格，打開排版工作台；也可以直接用說的請 AI 排。</div>
         <div class="cm-wire" id="cmWire"></div>
         <div id="cmWireCtl"></div>
         <div class="muted sm" id="cmWireInfo"></div>
-      </section>
-      <section class="box">
+      </section><label class="row gap" title="這一頁畫多大（寬×高）。每邊 512～2048，會對齊 16">尺寸 <select id="cmSize" class="sm"><option value="832x1248">832×1248（預設）</option><option value="1024x1536">1024×1536（高解析）</option><option value="880x1248">880×1248（B5／A4 比例）</option><option value="1248x832">1248×832（橫式）</option><option value="1024x1024">1024×1024（方形）</option><option value="custom">自訂…</option></select></label>
+        <span class="row gap" id="cmSizeCustom" hidden><input id="cmW" type="number" min="512" max="2048" step="16" class="sm" style="width:5.5em" aria-label="寬">×<input id="cmH" type="number" min="512" max="2048" step="16" class="sm" style="width:5.5em" aria-label="高"></span>
+
+      </details>
+      <details><summary>角色、畫風與場景</summary><section class="box">
         <label>整頁共用</label>
         <span class="sub">畫風觸發詞（可空；有掛畫風 LoRA 才需要）</span>
         <input type="text" id="cmTrigger" placeholder="例：jgdxstyle">
         <span class="sub">這頁的角色（資產抽屜點角色加進來；名字會寫進提示詞，每一格可以勾「這格有誰」）</span>
         <div class="cm-chars" id="cmChars"></div>
         <div id="cmAssets" class="adr-slot"></div>
-        <span class="sub">其他外貌補充（英文句子；沒有角色卡的角色、動物、道具寫這裡）</span>
+        <span class="sub">其他外貌補充／共用場景</span>
         <textarea id="cmCast" rows="3" spellcheck="false" placeholder="例：A tall woman in her late twenties with long pink hair and yellow eyes; a young man with short black hair."></textarea>
-        <span class="sub">光線（英文一句，可空）</span>
+        <span class="sub">光線</span>
         <input type="text" id="cmLight" placeholder="例：Warm lamplight on sweaty skin in a dark bedroom.">
-        <span class="sub">整頁氣氛（英文，可空）</span>
+        <span class="sub">整頁氣氛</span>
         <input type="text" id="cmMood" placeholder="例：sweet, awkward romantic-comedy">
-      </section>
-      <section class="box">
-        <label>AI 排分鏡</label>
-        <div class="muted sm">寫一段劇情（中文就好），本機 35B 會照目前的版型、角色和氣氛拆成每一格的畫面與台詞。第一次要載入模型，約 1～2 分鐘。</div>
-        <textarea id="cmScript" rows="4" spellcheck="false" placeholder="例：她半夜醒來，發現旁邊的人不見了；走到客廳，看見桌上留著一封信，手開始發抖。"></textarea>
-        <div class="row gap wrap">
-          <button class="akey sm" id="cmScriptGo" type="button">AI 排分鏡</button>
-          <label class="row gap" title="35B 台詞比較好，但要吃很多記憶體（建議同時關掉其他大模型）；記憶體不夠就用 9B"><select id="cmScriptBrain"><option value="35b">35B（台詞好）</option><option value="9b">9B（快、省記憶體）</option></select></label>
-          <label class="row gap" title="已經寫好內容的格不會被蓋掉"><input type="checkbox" id="cmScriptFill" checked> 只填空白的格</label>
-        </div>
-      </section>
-      <section class="box">
-        <label>每一格</label>
-        <div class="muted sm">照閱讀順序（右上先）。內容用英文寫最準；台詞寫中文，小格子的台詞放 8 個字以內最不會錯。</div>
-        <div class="cm-panels" id="cmPanels"></div>
-      </section>
-      <section class="box">
+      </section></details>
+      <details><summary>模型與 LoRA</summary><section class="box">
         <label>模型</label>
         <div class="muted sm" id="cmImgInfo"></div>
         <div class="row gap wrap">
           <button class="akey sm" id="cmImgUse" type="button">用生成頁目前的設定</button>
           <button class="akey sm" id="cmImgAuto" type="button">改回自動</button>
         </div>
-        <span class="sub">LoRA（畫整頁用；角色卡綁的 LoRA 會自動掛上來，跟生成頁帶來的疊在一起，同一個以這裡為準）</span>
+        <span class="sub">LoRA（逐格和整頁通用；角色卡綁的 LoRA 會自動掛上來，跟生成頁帶來的疊在一起，同一個以這裡為準）</span>
         <div class="lora-stack" id="cmLoras"></div>
         <div class="row gap"><button class="akey sm" id="cmLoraAdd" type="button">＋ 加 LoRA</button></div>
-      </section>
+      </section></details>
       <section class="box">
         <details class="dir-pr" id="cmPreview">
           <summary>組好的提示詞（可以複製到生成頁自己改）</summary>
-          <span class="sub">畫整頁（MOSS-Image 文生圖）</span>
+          <span class="sub" id="cmPrPageLabel">畫整頁（MOSS-Image 文生圖）</span>
           <textarea id="cmPrPage" rows="7" readonly spellcheck="false"></textarea>
           <div class="row gap"><button class="akey sm" id="cmCopyPage" type="button">複製整頁提示詞</button></div>
+          <span class="sub" id="cmPrFillLabel" hidden>Qwen 填字（Anima／SDXL 畫完後按「Qwen 填字」用的指令）</span>
+          <textarea id="cmPrFill" rows="4" readonly spellcheck="false" hidden></textarea>
         </details>
       </section>
-    </div>
-    <div class="dir-right lib-scroll">
-      <div class="toolbar dir-run">
-        <button class="akey go" id="cmRun" type="button" data-ic="rec">畫這一頁</button>
-        <button class="akey sm warn" id="cmStop" type="button" hidden>停止</button>
-        <label class="row gap" title="這一頁畫多大（寬×高）。每邊 512～2048，會對齊 16">尺寸 <select id="cmSize" class="sm"><option value="832x1248">832×1248（預設）</option><option value="1024x1536">1024×1536（高解析）</option><option value="880x1248">880×1248（B5／A4 比例）</option><option value="1248x832">1248×832（橫式）</option><option value="1024x1024">1024×1024（方形）</option><option value="custom">自訂…</option></select></label>
-        <span class="row gap" id="cmSizeCustom" hidden><input id="cmW" type="number" min="512" max="2048" step="16" class="sm" style="width:5.5em" aria-label="寬">×<input id="cmH" type="number" min="512" max="2048" step="16" class="sm" style="width:5.5em" aria-label="高"></span>
+    </aside>
+    <div id="cbMain" class="lib-scroll">
+      <section id="cbStory"><section class="box">
+        <h2>這一頁，發生什麼事？</h2>
+        <div class="muted sm">寫一段劇情（中文就好），AI 會依目前格數拆解畫面與台詞。第一次要載入模型，約 1～2 分鐘。</div>
+        <textarea id="cmScript" rows="7" spellcheck="false" placeholder="例：她半夜醒來，發現旁邊的人不見了；走到客廳，看見桌上留著一封信，手開始發抖。"></textarea>
+        <div class="row gap wrap">
+          <button class="akey sm" id="cmScriptGo" type="button">AI 拆分鏡</button>
+          <label class="row gap" title="35B 台詞比較好，但要吃很多記憶體（建議同時關掉其他大模型）；記憶體不夠就改用 API 頁的外部模型"><select id="cmScriptBrain"><option value="35b">35B（台詞好）</option><option value="9b">9B 舊模型（沒有就用 35B）</option></select></label>
+          <label class="row gap" title="已經寫好內容的格不會被蓋掉"><input type="checkbox" id="cmScriptFill" checked> 只填空白的格</label>
+        </div>
+      <div class="cb-linecut"><button class="akey sm" id="cbLines">每行一格</button> 每行寫「畫面｜台詞」，最多 8 格。免載入 AI。</div></section>
+        <div class="cb-intro"><div id="cbMap"></div><div><strong id="cbSummary"></strong><p class="muted sm">先寫故事，或直接到分鏡逐格填寫。角色與畫風可從共用設定加入。</p><button class="akey go" data-go="board">編輯分鏡 →</button></div></div>
+      </section>
+      <div id="cbStrip" class="row gap wrap">
+        <strong id="cmCountInfo"></strong><span class="muted sm" id="cbProgress"></span>
+        <button class="akey sm" id="cbAdd">＋ 加一格</button><button class="akey sm" id="cbUndo">復原編排</button>
+        <span class="grow"></span><button class="akey sm" id="cbToDraw" data-go="draw">開始繪製 →</button>
+        <label class="row gap" id="cbBatchLabel">每格候選<select id="cbBatch"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        <button class="akey go" id="cbMissing">畫缺圖的格</button>
+        <button class="akey sm" id="cbAll">重畫未鎖定</button>
+        <button class="akey sm" id="cbToPress" data-go="press">去拼版 →</button>
+      </div>
+      <div id="cbHint" class="muted sm"></div>
+      <div class="cm-panels" id="cmPanels"></div>
+      <section id="cbPress">
+        <div class="cb-paper"><canvas id="cbCanvas" aria-label="拼版預覽"></canvas></div>
+        <div class="cb-controls"><div id="cbText"></div><span id="cbNote" class="muted sm" role="status"></span>
+        <button class="akey go" id="cbExport">匯出本頁 PNG</button></div>
+      </section>
+      <section id="cbQuick"><div class="toolbar"><button class="akey go" id="cmRun" type="button" data-ic="rec">直接畫整頁</button>
         <label class="row gap">張數 <select id="cmCount"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
         <label class="row gap" title="點「照資產修角色」時使用的改圖模型（與其他編輯功能共用預設）">修角色 <select id="cmFixEngine" class="sm"><option value="qwen21">Qwen 2.1</option><option value="mmimage">MiniMax H3 Image</option></select></label>
-        <span class="grow"></span>
-        <span class="muted sm" id="cmCountInfo"></span>
-      </div>
-      <div class="cm-runs" id="cmRuns"></div>
+        </div>
+        <p class="muted sm">一次畫好整頁，沿用原本的整頁工作流。這裡不會取代各格候選圖。要自由改字請用「繪製 → 拼版與文字」。</p>
+        <div class="cm-runs" id="cmRuns"></div>
+      </section>
     </div>
   </div>
   </section>
@@ -1386,7 +1460,7 @@
       <section class="box">
         <label>怎麼上色</label>
         <div class="row gap"><label class="row gap" title="本機的通用模型看每一頁，照位置寫「最上面那格的女孩：藍黑髮…」，比較不會把角色的顏色弄錯；關掉就每頁用同一段通用指令"><input type="checkbox" id="cbAi" checked> AI 看每一頁寫上色指令</label>
-          <select id="cbBrain" class="sm" aria-label="用哪顆語言模型" title="配色表和每頁指令都用這顆。35B 比較準、要吃很多記憶體；9B 快、省記憶體"><option value="35b">35B（準）</option><option value="9b">9B（快、省記憶體）</option></select></div>
+          <select id="cbBrain" class="sm" aria-label="用哪顆語言模型" title="配色表和每頁指令都用這顆。35B 要吃很多記憶體；9B 是舊模型，沒有就用 35B"><option value="35b">35B（準）</option><option value="9b">9B 舊模型</option></select></div>
         <div class="row gap"><span class="sub inline">上色引擎</span>
           <select id="cbEngine" class="sm" aria-label="上色引擎" title="用哪個改圖模型上色（跟其他編輯功能共用預設）"><option value="qwen21">Qwen 2.1</option><option value="mmimage">MiniMax H3 Image</option></select></div>
         <label class="row gap" title="成品的線條、字、網點全部用原稿的（亮度用原稿、只拿 AI 的顏色），解析度也是原稿的"><input type="checkbox" id="cbKeep" checked> 線條和字保持原稿</label>
@@ -1449,7 +1523,7 @@
   </div>
   <div class="ag-cols" id="agHost">
     <div class="ag-bezel">
-      <div class="ag-readout"><span>AGENT · <b id="agBrainR">9B</b></span><span>ROUND <b id="agRoundR">0/3</b></span><span>LAST <b id="agSecsR">—</b></span><span><b id="agStateR" class="g">IDLE</b></span></div>
+      <div class="ag-readout"><span>AGENT · <b id="agBrainR">35B</b></span><span>ROUND <b id="agRoundR">0/3</b></span><span>LAST <b id="agSecsR">—</b></span><span><b id="agStateR" class="g">IDLE</b></span></div>
       <div class="ag-screen" id="agScreen"></div>
       <form class="ag-input" id="agForm">
         <div class="ag-att" id="agAtt">
@@ -1474,7 +1548,7 @@
     <div class="dock-grp" data-dock="agbrain">
         <div class="ag-controls">
           <div class="ag-ctl"><span class="lbl">腦袋</span>
-            <div class="rocker ag-brain" role="radiogroup" aria-label="腦袋" id="agBrain"><span class="cap"></span><button type="button" role="radio" data-b="9b" aria-checked="true">9B</button><button type="button" role="radio" data-b="35b" aria-checked="false">35B 精細</button><button type="button" role="radio" data-b="cloud" aria-checked="false">雲端</button><button type="button" role="radio" data-b="api" aria-checked="false">API</button></div>
+            <div class="rocker ag-brain" role="radiogroup" aria-label="腦袋" id="agBrain"><span class="cap"></span><button type="button" role="radio" data-b="35b" aria-checked="true">35B</button><button type="button" role="radio" data-b="9b" aria-checked="false">9B 舊</button><button type="button" role="radio" data-b="cloud" aria-checked="false">雲端</button><button type="button" role="radio" data-b="api" aria-checked="false">API</button></div>
             <span class="muted sm" id="agBrainNote"></span>
             <button class="akey sm" id="agApiCfg" type="button" hidden>API 設定…</button>
           </div>
@@ -1557,7 +1631,7 @@
             <button class="akey sm warn" id="agLearnStop" type="button" hidden>停止</button>
             <label class="check inline"><input type="checkbox" id="agProbe" checked> 線索不夠就自動生詞試畫比較</label>
           </div>
-          <div class="muted sm">會直接沿用目前助手選的腦袋（支援本機 9B／35B 或「API 頁對照表」的外接看圖 API）；試畫時會依 LoRA 線索自動生成對應提示詞（含滑桿與 NSFW），不再固定套白衣全身照。</div>
+          <div class="muted sm">會直接沿用目前助手選的腦袋（支援本機 35B 或「API 頁對照表」的外接看圖 API）；試畫時會依 LoRA 線索自動生成對應提示詞（含滑桿與 NSFW），不再固定套白衣全身照。</div>
           <div class="ag-loras" id="agLoraList"></div>
         </section>
     </div>
@@ -1662,10 +1736,39 @@
       <div class="muted sm">每頁的面板位置固定；每一區、每一塊都可以收起、展開（按區的 « » 或面板標題列）。參數平常收在提示詞卡下面的膠囊裡，點了彈出來。</div>
       <div class="row gap"><button class="akey" id="dockReset" type="button">全部展開</button></div>
     </section>
+    <section class="box" id="fontScaleBox" data-group="general">
+      <label>外觀與字級</label>
+      <div class="muted sm">分別調整介面正文與提示詞字級；預設維持原版 100% 不動版面，並鎖定側邊欄與頂列防止破版，隨時可按「恢復原版」還原。</div>
+      <div class="fs-presets" id="fsPresets" role="group" aria-label="字級預設">
+        <button class="chip" type="button" data-preset="compact">緊湊 90%</button>
+        <button class="chip on" type="button" data-preset="default">原版 100%</button>
+        <button class="chip" type="button" data-preset="comfort">舒適 115%</button>
+        <button class="chip" type="button" data-preset="large">護眼大字 130%</button>
+      </div>
+      <div class="fs-sliders">
+        <div class="fs-ctrl">
+          <span class="fader-row"><label class="name" for="fsUiRange">介面正文</label><output class="vfd" id="fsUiOut">100% (13px)</output></span>
+          <input type="range" id="fsUiRange" min="0.85" max="1.45" step="0.05" value="1">
+        </div>
+        <div class="fs-ctrl">
+          <span class="fader-row"><label class="name" for="fsPromptRange">提示詞輸入框</label><output class="vfd" id="fsPromptOut">100% (13px)</output></span>
+          <input type="range" id="fsPromptRange" min="0.85" max="1.6" step="0.05" value="1">
+        </div>
+      </div>
+      <div class="fs-preview">
+        <div class="muted sm">即時預覽：一般介面文字、按鈕與說明會跟隨「介面正文」縮放。</div>
+        <div class="scr fs-preview-scr"><p class="fs-preview-code" translate="no">1girl, sunset light, detailed eyes, anime style</p></div>
+      </div>
+      <label class="check"><input type="checkbox" id="fsFrameBoost"> 高分屏外框同步微擴（小幅放大側邊欄與頂列，設上限防止破版）</label>
+      <div class="fs-actions">
+        <button class="akey sm" id="fsReset" type="button" disabled>恢復原版</button>
+        <span class="muted sm fs-status" id="fsStatus" role="status" aria-live="polite"></span>
+      </div>
+    </section>
     <section class="box" data-group="net">
       <label>金鑰</label>
       <div class="muted sm">Civitai、魔塔的金鑰，還有大模型 API（DeepSeek、GLM、GPT…）的連線，都搬到左邊的「API」頁了。</div>
-      <div class="row gap"><button class="akey" type="button" data-go="api">到 API 頁</button></div>
+      <div class="row gap"><button class="akey" type="button" data-page-target="api">到 API 頁</button></div>
     </section>
     <section class="box" id="setNet" data-group="net">
       <label>網路（代理、下載來源）</label>
@@ -1706,7 +1809,7 @@
     </section>
     <section class="box" id="setPe" data-group="ai">
       <label>AI 改寫提示詞</label>
-      <div class="muted sm">用通用模型（Qwen3.5-9B 或 Qwen3.6-35B，跟生圖助手同一顆）照各模型的官方寫法改寫。8GB 顯卡放不下改寫模型和生圖模型，所以改寫前會先叫 ComfyUI 卸載模型、按下生成前會先關掉改寫模型。</div>
+      <div class="muted sm">用通用模型（Qwen4 35B 或 Qwen3.6 35B，跟生圖助手同一顆）照各模型的官方寫法改寫。8GB 顯卡放不下改寫模型和生圖模型，所以改寫前會先叫 ComfyUI 卸載模型、按下生成前會先關掉改寫模型。</div>
       <div class="grid2">
         <div><span class="sub">執行方式</span><select id="setPeMode">
           <option value="gpu">GPU（最快，約 6～8 秒，占 5.5GB 顯存）</option>
@@ -1714,8 +1817,8 @@
           <option value="cpu">CPU（不占顯存，很慢）</option></select></div>
         <div><span class="sub">通用模型（改寫、助手、成人體位）</span><select id="setPeGeneral">
           <option value="auto">自動（有 35B 就用 35B）</option>
-          <option value="35b">Qwen3.6-35B-A3B（較聰明，GPU 約 43 字／秒，占 7.5GB 顯存）</option>
-          <option value="9b">Qwen3.5-9B（較快、較穩）</option></select>
+          <option value="35b">35B（Qwen4 或 Qwen3.6，兩顆都有先用 Qwen4）</option>
+          <option value="9b">9B 舊模型（已停止提供，建議到「安裝與修復」刪掉；沒有就用 35B）</option></select>
           <div class="muted sm">想用自己下載的模型：把 .gguf 放進 ComfyUI 的 models\LLM（或「外部模型資料夾」裡的 LLM），重新整理後在這裡選它；要讓助手看圖，同一個資料夾還要放它的 mmproj 檔。</div></div>
         <div id="setPeLayersRow"><span class="sub">放顯卡的層數（部分模式）</span><input type="number" id="setPeLayers" min="1" max="40" step="1"></div>
         <div><span class="sub">閒置幾秒後自動關閉</span><input type="number" id="setPeIdle" min="10" max="3600" step="10"></div>
@@ -1781,9 +1884,8 @@
       <div class="row gap wrap"><button class="akey sm" id="mdScan" type="button">掃描這台電腦已有的模型</button><button class="akey sm go" id="mdRestart" type="button" hidden>重開 ComfyUI</button><span class="muted sm" id="mdMsg"></span></div>
       <div id="mdScanBox" class="md-scan" hidden></div>
       <div class="md-sub">加裝模型</div>
-      <div class="row gap wrap"><span class="muted sm">放進：</span><select id="mdAddKind" style="max-width:200px"></select></div>
-      <div class="drop small" id="mdDrop"><div class="drop-hint">把模型檔（.safetensors、.gguf、.ckpt、.pt、.pth…）拖到這裡，生圖站看檔案內容自動歸類；或 <button class="akey sm" id="mdPickFile" type="button">選檔案…</button></div>
-        <input type="file" id="mdFile" multiple hidden></div>
+      <div class="muted sm">在生圖站任何畫面把模型檔（.safetensors、.gguf、.ckpt、.pt、.pth…）直接拖進視窗就會加裝：看檔案內容自動歸類，LoRA 照家族分子資料夾，同名的會先問你。</div>
+      <div class="row gap wrap"><span class="muted sm">放進：</span><select id="mdAddKind" style="max-width:200px"></select><button class="akey sm" id="mdPickFile" type="button">選檔案…</button><input type="file" id="mdFile" multiple hidden></div>
       <div class="row gap wrap"><input type="text" id="mdUrl" placeholder="貼 Hugging Face 或 Civitai 的網址" style="max-width:420px"><button class="akey sm" id="mdDl" type="button">下載</button></div>
       <div class="row gap wrap"><input type="text" id="mdFrom" placeholder="或電腦裡某個模型檔的完整路徑（會複製一份進來）" style="max-width:420px"><button class="akey sm" id="mdCopy" type="button">複製進來</button></div>
       <div id="mdJobs" class="md-list"></div>
@@ -1822,6 +1924,22 @@
       <details class="fold" id="mdInvBox"><summary>模型總覽（生圖站看得到的所有模型）</summary><div id="mdInv"></div></details>
     </section>
     <section class="box" id="setUpdates" data-group="system">
+      <h3>環境健檢</h3>
+      <p id="healthState" class="sm" role="status">正在核對本機環境…</p>
+      <p id="healthAdvice" class="muted sm"></p>
+      <div class="row gap wrap">
+        <button class="akey sm" id="healthCheck" type="button">重新檢查</button>
+        <button class="akey sm go" id="healthFix" type="button" hidden>修復共用引擎</button>
+        <button class="akey sm" id="healthTest" type="button" title="用內建圖示試跑已安裝的 WD 標籤與 JoyCaption，會使用本機顯示卡">實測圖片反推</button>
+        <a class="akey sm" href="/setup#models">查看缺件與容量</a>
+      </div>
+      <p class="sm" id="healthResult" role="status" hidden></p>
+      <label class="check"><input type="checkbox" id="healthAuto">共用引擎過舊時自動備份並更新</label>
+      <p class="muted sm">只處理這台電腦已裝好模型的功能，會下載引擎。外部 ComfyUI 需手動確認。</p>
+      <details class="sm"><summary>已找到的功能與缺件</summary>
+        <p class="muted">檔案齊全代表符合檔案清單。模型載入與實際輸出需另外測試。</p>
+        <ul id="healthList"></ul>
+      </details>
       <h3>程式更新</h3>
       <div class="row gap"><span>目前版本：</span><b id="updateVersion">—</b><button class="akey" type="button" id="updateCheck" disabled>檢查更新</button><button class="akey go" type="button" id="updateDetails" hidden>查看更新說明</button></div>
       <label class="check"><input type="checkbox" id="updateAuto" disabled>自動檢查更新</label>
@@ -2087,6 +2205,18 @@
         <button class="akey sm" id="tgPick" type="button">換一張圖…</button>
       </div>
     </div>
+    <div class="row gap wrap">
+      <label for="tgEngine">反推方式</label>
+      <select id="tgEngine"><option value="joy">JoyCaption Beta One · 本機</option><option value="wd">WD 標籤與通用助手</option></select>
+    </div>
+    <div id="tgJoy">
+      <label for="tgStyle">輸出格式</label>
+      <select id="tgStyle"><option value="detail">詳細描述</option><option value="short">簡短描述</option><option value="tags">Danbooru 標籤</option><option value="prompt">繪圖提示詞</option><option value="custom">自訂指令</option></select>
+      <textarea id="tgInstruction" rows="2" hidden aria-label="自訂 JoyCaption 指令" placeholder="輸入想請模型描述的內容"></textarea>
+      <div class="muted sm" id="tgReady" role="status"></div>
+      <a class="akey sm" id="tgInstall" href="/setup#models/joy" hidden>安裝 JoyCaption</a>
+    </div>
+    <div id="tgWd" hidden>
     <span class="fader-row"><span class="name">門檻</span><output id="tgThrOut" class="vfd">0.35</output></span>
     <input type="range" id="tgThr" min="0.2" max="0.8" step="0.05" value="0.35" aria-label="門檻">
     <div class="row gap wrap">
@@ -2095,9 +2225,10 @@
     </div>
     <div class="muted sm" id="tgCleanInfo" role="status" aria-live="polite"></div>
     <div class="tg-result" id="tgResult">分析中…</div>
+    </div>
     <div class="tg-cap">
       <div class="row gap wrap">
-        <button class="akey sm" id="tgCapGo" type="button" title="用 AI 改寫的讀圖模型（通用模型 9B／35B 加看圖檔）寫一段英文說明，會描述畫風。第一次約 25 秒載入，之後每張 5～10 秒，會暫時占用顯存">AI 寫英文說明（含畫風）</button>
+        <button class="akey sm" id="tgCapGo" type="button" title="用 AI 改寫的讀圖模型（通用模型 35B 加看圖檔）寫一段英文說明，會描述畫風。第一次約 25 秒載入，之後每張 5～10 秒，會暫時占用顯存">AI 寫英文說明（含畫風）</button>
         <button class="akey sm warn" id="tgCapCancel" type="button" hidden>取消</button>
         <label class="check inline" title="寫完英文說明後，再請 AI 寫一段中文摘要（會多花幾秒）"><input type="checkbox" id="tgCapZh" checked> 中文對照</label>
         <label class="check inline" id="tgCapUseRow" hidden><input type="checkbox" id="tgCapUse" checked> <span id="tgCapUseLabel">套用時接在 tag 後面</span></label>
@@ -2210,7 +2341,7 @@
       <div class="muted sm">定稿最好是全身正面、素色背景；不是全身也能做，只是轉身圖要靠 Qwen 自己猜。會自動補「全身、正面、站好、灰背景」。</div>
     </section>
     <section class="cs-step">
-      <div class="row gap wrap"><span class="sub">② 展開（照定稿畫，每種 2 張，點一張選定）</span>
+      <div class="row gap wrap"><span class="sub">② 展開（照定稿畫，每種 2 張，可放大比較後改選）</span>
         <span class="sub inline">引擎</span><select id="csEngine" class="sm" aria-label="設定圖生成引擎"><option value="auto">自動（照生成頁／Qwen 2.1）</option><option value="qwen21">Qwen 2.1</option><option value="mmimage">MiniMax H3 Image</option></select></div>
       <div class="row gap wrap"><button class="akey go" id="csTurnGo" type="button">畫全身轉身圖</button><button class="akey go" id="csFaceGo" type="button">畫臉部特寫表</button><span class="muted sm" id="csNoQwen" hidden>要先裝 Qwen 2.1 或 MiniMax H3 Image 模型（下載中心／設定 → 模型）</span></div>
       <div class="grid2">
@@ -2220,7 +2351,7 @@
     </section>
     <section class="cs-step">
       <span class="sub">③ 正面特寫：單人正臉、肩膀以上、素背景（生圖、拍片時跟轉身圖一起當固定參考圖鎖臉）</span>
-      <div class="row gap wrap"><button class="akey go" id="csPortGo" type="button">畫正面特寫</button><span class="muted sm">Qwen 2.1 照定稿畫 2 張，點一張選定</span></div>
+      <div class="row gap wrap"><button class="akey go" id="csPortGo" type="button">畫正面特寫</button><span class="muted sm">照定稿畫 2 張，點圖放大，按「選這張」定稿</span></div>
       <div class="dir-pic" id="csPort"></div>
       <div class="dir-cands" id="csPortCands" hidden></div>
     </section>
@@ -2232,7 +2363,7 @@
     </section>
     <section class="cs-step">
       <span class="sub">⑤ 角色設定表：客觀特徵寫死，鎖定後任何 AI 都改不到，用的時候原封不動放在提示詞最前面</span>
-      <div class="row gap wrap"><button class="akey sm" id="csSpecGo" type="button">AI 看圖填</button><select id="csSpecBrain" aria-label="用哪顆語言模型" title="9B 快；35B 比較細"><option value="9b">9B</option><option value="35b">35B</option></select><span class="grow"></span><span class="muted sm" id="csSpecState"></span><button class="akey sm" id="csSpecLock" type="button">鎖定</button></div>
+      <div class="row gap wrap"><button class="akey sm" id="csSpecGo" type="button">AI 看圖填</button><select id="csSpecBrain" aria-label="用哪顆語言模型" title="35B 看得細；9B 是舊模型，沒有就用 35B"><option value="35b">35B</option><option value="9b">9B 舊</option></select><span class="grow"></span><span class="muted sm" id="csSpecState"></span><button class="akey sm" id="csSpecLock" type="button">鎖定</button></div>
       <div class="cs-spec" id="csSpec"></div>
       <div class="as-unver" id="csSpecUnver" hidden></div>
     </section>
@@ -2249,6 +2380,37 @@
   </div>
 </div>
 
+<div class="modal" id="csCompare" hidden>
+  <div class="dialog wide">
+    <div class="row gap wrap">
+      <b id="csTitle"></b><button type="button" class="akey sm" id="csTogether">並排比較</button>
+      <div id="csWhich" class="row gap"></div><span class="grow"></span>
+      <button type="button" class="akey sm" id="csMinus" aria-label="縮小">－</button>
+      <button type="button" class="akey sm" id="csScale" title="回到符合視窗">符合視窗</button>
+      <button type="button" class="akey sm" id="csPlus" aria-label="放大">＋</button>
+      <button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉比較"></button>
+    </div>
+    <div id="csViews"></div>
+    <div class="muted sm">點圖切換放大，拖曳同步移動。用 ← → 切換單張，按「選這張」才定稿。按 Esc 回工坊。</div>
+  </div>
+</div>
+<div class="modal" id="rcModal" hidden>
+  <div class="dialog wide">
+    <div class="row gap"><b>生成配方</b><span id="rcCount" class="muted sm grow"></span><button id="rcSave" type="button" class="akey sm">＋ 儲存目前配方</button><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div id="rcBody">
+      <div class="rc-side">
+        <input type="search" id="rcFind" placeholder="搜尋名稱、標籤、模型、LoRA…" aria-label="搜尋配方">
+        <div class="row gap wrap" id="rcFilters"><button class="chip" data-filter="all">全部</button><button class="chip" data-filter="fav">★ 置頂</button><button class="chip" data-filter="recent">最近</button><button class="chip" data-filter="same">目前模型</button></div>
+        <div id="rcList"></div>
+      </div>
+      <div id="rcPreview"></div>
+    </div>
+    <div class="row gap wrap"><select id="rcScope" aria-label="套用方式"><option value="full">完整複刻</option><option value="keep">保留目前提示詞與鎖定角色</option></select>
+      <label class="row gap"><input type="checkbox" id="rcRandom">換隨機種子</label>
+      <span class="grow muted sm">只填入生成頁，不會出圖</span><button type="button" class="akey go" id="rcApply" disabled>套用到生成頁</button>
+    </div>
+  </div>
+</div>
 <div class="modal" id="libModal" hidden>
   <div class="dialog wide plib">
     <div class="row between"><b>提示詞庫</b><span class="muted sm grow lib-count" id="libCount"></span><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
@@ -2344,6 +2506,7 @@
       <button class="akey sm" id="aiHintHide" type="button">知道了</button>
     </div>
     <div class="muted sm">支援 MCP 的 AI 程式（Claude Desktop、Claude Code、Codex CLI、Cursor…）可以直接操作整個生圖站：生圖、看圖庫、漫畫台、導演台、H3 影片、生圖助手、提示詞庫、資產庫，也能剪片（你在「剪輯台」分頁看得到它即時改）和修幀。會花錢、刪東西、改設定的操作，AI 一定要先問過你才會做。<br>生圖站要開著 AI 才連得到。ChatGPT 網頁版、手機 App 連不到你電腦裡的程式，用不了。</div>
+    <div class="muted sm">想讓 AI 查 Danbooru？接好 MCP 後，請它用 <code>anima_danbooru</code> 查本機標籤。線上搜圖需先到「線上畫廊 → 帳號與過濾」測試連線，金鑰只在畫廊填寫。</div>
     <label for="stAiMcp">1. 把生圖站接到 AI 程式（MCP 設定）</label>
     <div class="muted sm">Claude Desktop：設定 → 開發者 → 編輯設定，把下面 <code>anima</code> 那一段放進 <code>mcpServers</code>（以前貼過 <code>fablecut</code> 的，換成這一段），存檔後重開 Claude。Claude Code：存成專案資料夾裡的 <code>.mcp.json</code>，或跑 <code>claude mcp add</code>。Codex CLI：按「複製 Codex 版」貼進 <code>~/.codex/config.toml</code>。Cursor：貼進 <code>%USERPROFILE%\.cursor\mcp.json</code>。</div>
     <textarea id="stAiMcp" rows="9" readonly spellcheck="false"></textarea>
@@ -2438,8 +2601,13 @@
     <label class="check inline" title="畫好時跳出 Windows 通知"><input type="checkbox" id="jobsNotify"> 完成時通知我</label>
     <label class="check inline" title="畫好時發出提示音"><input type="checkbox" id="jobsSound"> 提示音</label>
     <span class="grow"></span>
-    <button class="akey sm warn" id="jobsStopAll" type="button" title="清空佇列並停止目前這張">全停</button>
-    <button class="akey sm" id="jobsClear" type="button" title="只清任務紀錄，圖不會被刪">清掉已結束的</button>
+    <button class="akey sm warn" id="jobsStopAll" type="button" title="清空所有節點的佇列並停止全部任務">全停</button>
+    <button class="akey sm" id="jobsClear" type="button" title="清除所有已結束的任務紀錄，包含篩選以外的項目，圖片會保留">清除全部已結束紀錄</button>
+  </div>
+  <div class="row gap wrap job-filters" id="jobFilters" role="group" aria-label="篩選任務" hidden>
+    <button type="button" class="akey sm" data-filter="all" aria-pressed="true">全部</button>
+    <button type="button" class="akey sm" data-filter="active" aria-pressed="false">進行中</button>
+    <button type="button" class="akey sm" data-filter="failed" aria-pressed="false">失敗與遺失</button>
   </div>
   <div class="jobs" id="jobsList"></div>
 </aside>
@@ -2578,7 +2746,7 @@
 
 <div class="modal" id="helpModal" hidden>
   <div class="dialog wide help">
-    <div class="row between"><b>快捷鍵與小技巧</b><span class="grow"></span><a class="akey sm go" href="/static/manual.html" target="_blank" title="每一章都有會自己示範操作的小動畫（用瀏覽器開啟）">操作手冊（動畫教學）</a><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="row between"><b>快捷鍵與小技巧</b><button type="button" class="akey sm" data-guide-open>密涅瓦的新手教學</button><span class="grow"></span><a class="akey sm go" href="/static/manual.html" target="_blank" title="每一章都有會自己示範操作的小動畫（用瀏覽器開啟）">操作手冊（動畫教學）</a><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
     <div class="help-grid">
       <section><h4>到處都能用</h4>
         <dl><dt><kbd>?</kbd></dt><dd>打開這個說明</dd><dt><kbd>Alt</kbd>＋<kbd>1</kbd>～<kbd>9</kbd></dt><dd>切換功能（快捷鍵見左側導覽的按鈕提示）</dd><dt><kbd>Alt</kbd>＋<kbd>0</kbd></dt><dd>設定</dd>
@@ -2617,11 +2785,18 @@
 </div>
 <div id="capLayer"></div>
 <!-- Ctrl+K 找功能（js/finder.js）：放在 #page-gen 外面，版面（dock.js）重排時不會被拿掉 -->
-<div class="finder" id="finder" hidden role="dialog" aria-label="找功能">
+<div class="finder" id="finder" hidden role="dialog" aria-modal="true" aria-label="找功能">
   <div class="finder-box">
-    <input id="finderIn" type="search" autocomplete="off" placeholder="找功能：反推、遮罩、LoRA、種子、去背…" aria-label="找功能" aria-controls="finderList">
+    <input id="finderIn" type="search" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" placeholder="找頁面、生成工具或設定，例如「字級」「遮罩」…" aria-label="找功能" aria-controls="finderList">
+    <div class="find-scopes" role="group" aria-label="搜尋範圍">
+      <button type="button" class="akey sm" data-scope="all">全部</button>
+      <button type="button" class="akey sm" data-scope="pages">頁面</button>
+      <button type="button" class="akey sm" data-scope="gen">生成工具</button>
+      <button type="button" class="akey sm" data-scope="sections">設定與 API</button>
+      <small id="finderCount" role="status"></small>
+    </div>
     <ul id="finderList" role="listbox" aria-label="找到的功能"></ul>
-    <div class="muted sm">↑↓ 選、Enter 前往、Esc 關掉。只找生成頁現在用得到的（切了模式、換了模型，清單會跟著變）。</div>
+    <div class="muted sm">↑↓ 選擇　Enter 前往　<button id="finderClose" type="button" class="akey sm">關閉 Esc</button></div>
   </div>
 </div>
 </body>

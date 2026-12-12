@@ -85,6 +85,7 @@ function render(r) {
       p.steps != null && `步數 ${p.steps}`, p.cfg != null && `CFG ${p.cfg}`,
       p.sampler && `取樣器 ${p.sampler}`, p.scheduler && `排程 ${p.scheduler}`,
       p.seed != null && `種子 ${p.seed}`, p.width && p.height && `${p.width}×${p.height}`,
+      p.shift && `Shift ${p.shift}`, p.vae && `VAE ${p.vae}`,
     ].filter(Boolean);
     if (nums.length) row("取樣", nums.join("・"));
     if (p.model) {

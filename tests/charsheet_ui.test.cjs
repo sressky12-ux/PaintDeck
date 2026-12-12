@@ -10,8 +10,8 @@ const NUDE_F = '把图1中角色身上的衣服全部脱掉（女）';
 function load() {
   const source = fs.readFileSync(path.join(__dirname, '../ui/js/charsheet.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
-  const context = vm.createContext({ console, SHEET_PRESETS: { nude: NUDE_F } });
-  vm.runInContext(source + '\nglobalThis.subject = {editModel, qwenModel, qwenParams, nudeReq, rolesToSave, startRound, takeImage, emptySpec, specOf, specFilled, SPEC_FIELDS};', context, { filename: 'charsheet.js' });
+  const context = vm.createContext({ console, document:{getElementById:()=>({hidden:true})}, galleryThumbUrl:id=>"/thumb/"+id, SHEET_PRESETS: { nude: NUDE_F } });
+  vm.runInContext(source + '\npaint=paintCands=persist=()=>{}; globalThis.subject = {choose, picked, rounds, editModel, qwenModel, qwenParams, nudeReq, rolesToSave, startRound, takeImage, emptySpec, specOf, specFilled, SPEC_FIELDS};', context, { filename: 'charsheet.js' });
   return context.subject;
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
@@ -95,4 +95,16 @@ test('晚到的候選圖：換新一輪之後，上一輪的 job 不收', () => 
   startRound('face', ['f1']);
   assert.equal(takeImage('b1', { id: 4 }), 'turnaround', '不同步驟各自一輪');
   assert.equal(takeImage('zz', { id: 5 }), null);
+});
+
+test('角色候選：先選 A 仍收得到 B，改選不清空，重複事件不多一張',async()=>{
+  const {startRound,takeImage,choose,picked,rounds}=load();
+  startRound("turnaround",["a","b"]);
+  takeImage("a",{id:12});
+  await choose("turnaround",{id:12});
+  assert.equal(takeImage("b",{id:13}),"turnaround");
+  takeImage("b",{id:13});
+  await choose("turnaround",{id:13});
+  assert.equal(picked("turnaround").gallery_id,13);
+  assert.deepEqual(plain(rounds.turnaround.recs),[{id:12},{id:13}]);
 });

@@ -5,6 +5,31 @@ import { play } from "./sfx.js";
 import { downloadForJob } from "./diagnostics.js";
 import { jobNodeLabel } from "./nodes.js";
 
+// 任務卡上顯示的提示詞：MOSS 結構化描述是一整段 JSON，卡片上只放裡面的文字（2026-12-12）
+export function promptLine(text) {
+  const t = String(text || "").trim();
+  if (!t.startsWith("{") && !t.startsWith("[")) return t;
+  try {
+    const out = [];
+    const walk = (v) => { if (out.length > 40) return; if (typeof v === "string") { if (v.trim()) out.push(v.trim()); } else if (v && typeof v === "object") Object.values(v).forEach(walk); };
+    walk(JSON.parse(t));
+    return out.length ? out.join(", ") : t;
+  } catch {
+    // 被截斷的 JSON：從頭掃字串，後面接冒號的是鍵名、不要；最後一段沒收尾的也留
+    const vals = [];
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== '"') continue;
+      let s = "", j = i + 1;
+      for (; j < t.length && t[j] !== '"'; j++) s += t[j] === "\\" ? t[++j] ?? "" : t[j];
+      let k = j + 1;
+      while (k < t.length && /\s/.test(t[k])) k++;
+      if (t[k] !== ":" && s.trim()) vals.push(s.trim());
+      i = j;
+    }
+    return vals.length ? vals.join(", ") : t;
+  }
+}
+
 const F = (id) => $("#" + id);
 let jobs = [], running = null, avgFallback = null, queued = 0;
 let nodesCache = [], nodesAt = 0;  // GET /api/nodes 的節點清單（refresh 時順便更新，任務列要標「送到哪台」）
@@ -20,13 +45,39 @@ export const STATUS = { queued: "排隊中", running: "執行中", done: "完成
 
 export function init() {
   F("queueInfo").onclick = toggle;
-  F("jobsClose").onclick = () => (F("jobsDrawer").hidden = true);
-  F("jobsClear").onclick = async () => { try { await api("/api/jobs/clear", { json: {} }); } catch (e) { toast("清不掉：" + e.message, "err"); } refresh(); };
-  F("jobsStopAll").onclick = async () => {
-    if (!confirm("清空佇列並停止目前這張？")) return;
-    try { await api("/api/clear_queue", { json: {} }); } catch (e) { return toast("全停失敗：" + e.message, "err"); }
-    (await import("./gen.js")).S.pending.clear();
-    refresh();
+  F("jobFilters").onclick = (e) => {
+    const button = e.target.closest("[data-filter]");
+    if (!button || filter === button.dataset.filter) return;
+    filter = button.dataset.filter;
+    F("jobsList").scrollTop = 0;
+    render();
+  };
+  F("jobsClose").onclick = () => closeDrawer();
+  setExpanded(false);
+  F("jobsClear").onclick = async () => {
+    if (!confirm("清除所有已結束的任務紀錄？包含篩選外的紀錄，清除後無法從這些紀錄重試。作品會保留。")) return;
+    const button = F("jobsClear");
+    button.disabled = true;
+    try { await api("/api/jobs/clear", { json: {} }); }
+    catch (e) { toast("清不掉：" + e.message, "err"); }
+    finally { button.disabled = false; refresh(); }
+  };
+  F("clearBtn").onclick = F("jobsStopAll").onclick = async () => {
+    if (!confirm("清空所有節點的佇列，並停止所有執行中的任務？")) return;
+    const buttons = [F("clearBtn"), F("jobsStopAll")];
+    for (const button of buttons) button.disabled = true;
+    try {
+      const { S, renderStrip } = await import("./gen.js");
+      const before = new Set(S.pending.keys());
+      await api("/api/clear_queue", { json: {} });
+      for (const id of before) S.pending.delete(id);
+      if (before.has(S.running)) { S.running = null; F("liveBadge").hidden = true; }
+      renderStrip();
+    } catch (e) { toast("全停失敗：" + e.message, "err"); }
+    finally {
+      for (const button of buttons) button.disabled = false;
+      refresh();
+    }
   };
   const s = store.get("notify", {});
   F("jobsNotify").checked = !!s.on && typeof Notification !== "undefined" && Notification.permission === "granted";
@@ -42,17 +93,46 @@ export function init() {
   F("jobsSound").onchange = saveNotify;
   document.addEventListener("click", (e) => {
     const d = F("jobsDrawer");
-    if (!d.hidden && !d.contains(e.target) && !F("queueInfo").contains(e.target) && !e.target.closest(".modal")) d.hidden = true;
+    if (!d.hidden && !d.contains(e.target) && !F("queueInfo").contains(e.target) && !e.target.closest(".modal")) closeDrawer(false);
   });
-  setInterval(() => { if (!F("jobsDrawer").hidden && running) renderSummary(); tick(); }, 1000);
+  setInterval(() => { if (!F("jobsDrawer").hidden && !F("jobFilters").hidden && jobs.some(j => j.status === "running")) renderSummary(); tick(); }, 1000);
 }
 
 const saveNotify = () => store.set("notify", { on: F("jobsNotify").checked, sound: F("jobsSound").checked });
 
+let drawerOpener = null;
+function setExpanded(open) {
+  for (const id of ["queueInfo", "qtxt", "stageJobs"]) {
+    const button = F(id);
+    button.setAttribute("aria-expanded", String(open));
+    button.setAttribute("aria-controls", "jobsDrawer");
+  }
+}
+
+export function closeDrawer(restore = true) {
+  F("jobsDrawer").hidden = true;
+  setExpanded(false);
+  if (restore) {
+    const target = drawerOpener?.getClientRects().length && drawerOpener !== document.body
+      ? drawerOpener : F("queueInfo");
+    target.focus({ preventScroll: true });
+  }
+  drawerOpener = null;
+}
+
 export function toggle() {
   const d = F("jobsDrawer");
-  d.hidden = !d.hidden;
-  if (!d.hidden) refresh();
+  if (!d.hidden) return closeDrawer();
+  drawerOpener = document.activeElement;
+  d.hidden = false;
+  setExpanded(true);
+  F("jobsClose").focus({ preventScroll: true });
+  filter = "all";
+  F("jobsList").scrollTop = 0;
+  F("jobFilters").hidden = true;
+  F("jobsSummary").textContent = "讀取任務中…";
+  F("jobsList").replaceChildren();
+  refresh();
 }
 
 export const refresh = debounce(async () => {
@@ -69,13 +149,25 @@ export const refresh = debounce(async () => {
     if (F("jobsDrawer").hidden) return;
     if (Date.now() - nodesAt > 10000) {  // 節點名稱不常變：最多 10 秒問一次
       nodesAt = Date.now();
-      api("/api/nodes").then((n) => { nodesCache = n.nodes || []; render(); }).catch(() => { nodesCache = []; });
+      const requestedAt = nodesAt;
+      api("/api/nodes").then((n) => {
+        if (nodesAt !== requestedAt) return;
+        nodesCache = n.nodes || [];
+        if (seq === refreshSeq && !F("jobsDrawer").hidden) render();
+      }).catch(() => { if (nodesAt === requestedAt) nodesAt = 0; });
     }
     render();
   } catch (e) {
     if (seq !== refreshSeq) return;
-    F("jobsList").innerHTML = "";
-    F("jobsList").append(el("div", { class: "empty-state err" }, "讀不到任務：" + e.message));
+    F("jobFilters").hidden = true;
+    F("jobsSummary").textContent = "任務狀態尚未更新";
+    F("jobsList").replaceChildren(el("div", { class: "empty-state err", role: "alert" },
+      el("p", {}, "讀不到任務：" + e.message),
+      el("button", { class: "akey sm", type: "button", onclick: (event) => {
+        event.currentTarget.disabled = true;
+        event.currentTarget.textContent = "重新讀取中…";
+        refresh();
+      } }, "重新讀取")));
   }
 }, 250);
 
@@ -168,27 +260,82 @@ function tick() {
 }
 
 // ---------------------------------------------------------------- 畫面
-function renderSummary() {
-  const q = jobs.filter((j) => j.status === "queued"), r = jobs.find((j) => j.status === "running");
-  let left = 0;
-  if (r) left += etaOf(r)?.left || r.avg_seconds || 0;
-  for (const j of q) left += j.avg_seconds || avgFallback || 0;
+function taskSummary(list) {
+  const active = list.filter(j => j.status === "running");
+  const waiting = list.filter(j => j.status === "queued");
+  const byNode = new Map();
+  for (const j of [...active, ...waiting]) {
+    const node = j.params?._node || "main";
+    const seconds = (j.status === "running" ? etaOf(j)?.left : null) ?? j.avg_seconds ?? avgFallback;
+    byNode.set(node, (byNode.get(node) ?? 0) + (seconds ?? NaN));
+  }
   const parts = [];
-  if (r) parts.push("執行中 1");
-  if (q.length) parts.push(`排隊 ${q.length}`);
-  if (left) parts.push(`全部畫完約 ${fmtSecs(left)}`);
-  F("jobsSummary").textContent = parts.length ? parts.join("・") : "目前沒有在跑的任務。";
-  if (r) { const c = F("jobsList").querySelector(`[data-job="${r.id}"]`); if (c) paintProgress(c, r.id); }
+  if (active.length) parts.push("執行中 " + active.length);
+  if (waiting.length) parts.push("排隊 " + waiting.length);
+  const left = Math.max(0, ...byNode.values());
+  if (left > 0) parts.push("全部畫完約 " + fmtSecs(left));
+  return { active, text: parts.join("・") || "目前沒有在跑的任務。" };
+}
+
+function renderSummary() {
+  const { active, text } = taskSummary(jobs);
+  const summary = F("jobsSummary");
+  if (summary.textContent !== text) summary.textContent = text;
+  for (const j of active) {
+    const c = F("jobsList").querySelector('[data-job="' + CSS.escape(j.id) + '"]');
+    if (c) paintProgress(c, j.id);
+  }
+}
+
+let filter = "all";
+function filterJobs(list, mode) {
+  if (mode === "active") return list.filter(j => ["running", "queued"].includes(j.status));
+  if (mode === "failed") return list.filter(j => ["error", "lost"].includes(j.status));
+  return list;
 }
 
 function render() {
   const box = F("jobsList");
+  const filters = F("jobFilters");
+  filters.hidden = !jobs.length;
+  const labels = { all: "全部", active: "進行中", failed: "失敗與遺失" };
+  for (const button of filters.querySelectorAll("[data-filter]")) {
+    const mode = button.dataset.filter;
+    button.setAttribute("aria-pressed", String(mode === filter));
+    button.textContent = labels[mode] + " " + filterJobs(jobs, mode).length;
+  }
+  const visible = filterJobs(jobs, filter);
+  const focused = box.contains(document.activeElement) ? document.activeElement : null;
+  const jobId = focused?.closest("[data-job]")?.dataset.job;
+  const expanded = new Map([...box.querySelectorAll("details[open]")].map(e =>
+    [e.closest("[data-job]").dataset.job, e.lastElementChild.scrollTop]));
+  const offset = box.scrollTop;
   box.innerHTML = "";
-  if (!jobs.length) box.append(el("div", { class: "empty-state" }, "還沒有任務。按「生成」之後會出現在這裡。"));
+  if (!visible.length) box.append(el("div", { class: "empty-state" }, !jobs.length
+    ? "還沒有任務。按「生成」之後會出現在這裡。"
+    : filter === "active" ? "目前沒有排隊或執行中的任務。" : "最近的任務中沒有失敗或遺失的項目。"));
   let qpos = 0;
   // 排隊中的照送出順序排（先送的先跑）
-  const order = [...jobs].sort((a, b) => rank(a) - rank(b) || (a.status === "queued" ? a.created - b.created : b.created - a.created));
-  for (const j of order) box.append(card(j, j.status === "queued" ? ++qpos : 0));
+  const order = [...visible].sort((a, b) => rank(a) - rank(b) || (a.status === "queued" ? a.created - b.created : b.created - a.created));
+  let restore;
+  for (const j of order) {
+    const row = card(j, j.status === "queued" ? ++qpos : 0);
+    if (expanded.has(j.id)) {
+      const details = row.querySelector("details");
+      if (details) details.open = true;
+    }
+    if (j.id === jobId) {
+      restore = [...row.querySelectorAll("button, summary")].find(b =>
+        b.tagName === focused.tagName && b.textContent === focused.textContent &&
+        b.dataset.imageId === focused.dataset.imageId && !b.disabled);
+    }
+    box.append(row);
+  }
+  for (const details of box.querySelectorAll("details[open]")) {
+    details.lastElementChild.scrollTop = expanded.get(details.closest("[data-job]").dataset.job);
+  }
+  box.scrollTop = offset;
+  if (focused) (restore || (!filters.hidden && filters.querySelector('[aria-pressed="true"]')) || F("jobsClose")).focus({ preventScroll: true });
   renderSummary();
 }
 const rank = (j) => ({ running: 0, queued: 1 }[j.status] ?? 2);
@@ -205,18 +352,31 @@ function card(j, qpos) {
       nodeTag(j) ? el("span", { class: "nodes-tag" }, nodeTag(j)) : null,
       el("span", { class: "grow" }),
       el("span", { class: "muted sm", title: new Date(j.created * 1000).toLocaleString(document.documentElement.lang) }, timeText(j))),
-    el("div", { class: "job-prompt", title: s.prompt }, s.idea ? `💡 ${s.idea}` : s.prompt || "（沒有提示詞）"),
+    el("div", { class: "job-prompt", title: s.prompt }, s.idea ? `💡 ${s.idea}` : promptLine(s.prompt) || "（沒有提示詞）"),
     j.status === "running" ? el("div", { class: "job-prog" }, el("div", { class: "bar" }, el("div")), el("span", { class: "sm muted job-eta" })) : null,
-    j.error ? el("div", { class: "job-err" }, j.error) : null,
-    thumbs.length ? el("div", { class: "job-thumbs" }, thumbs.map((t) => el("img", { src: galleryThumbUrl(t.id), alt: "", loading: "lazy", onclick: () => openImg(t.id) }))) : null,
+    j.error ? errorDetails(String(j.error)) : null,
+    thumbs.length ? el("div", { class: "job-thumbs" }, thumbs.map((t, i) =>
+      el("button", { type: "button", "aria-label": "查看作品 " + (i + 1), "data-image-id": t.id, onclick: () => openImg(t.id) },
+        el("img", { src: galleryThumbUrl(t.id), alt: "", loading: "lazy" })))) : null,
     el("div", { class: "row gap wrap job-acts" },
-      ["queued", "running"].includes(j.status) ? el("button", { class: "btn sm danger", onclick: () => cancel(j) }, "取消") : null,
-      !["queued", "running"].includes(j.status) ? el("button", { class: "btn sm", title: "同樣的參數、同一個種子再跑一次", onclick: () => retry(j, false) }, j.status === "done" ? "再跑一次" : "重試") : null,
-      !["queued", "running"].includes(j.status) ? el("button", { class: "btn sm", title: "同樣的參數，換一個隨機種子", onclick: () => retry(j, true) }, "換種子再跑") : null,
+      ["queued", "running"].includes(j.status)
+        ? actionButton(j, "btn sm danger", "取消", () => cancel(j))
+        : [
+          actionButton(j, "btn sm", j.status === "done" ? "再跑一次" : "重試", () => retry(j, false), "同樣的參數、同一個種子再跑一次"),
+          actionButton(j, "btn sm", "換種子再跑", () => retry(j, true), "同樣的參數，換一個隨機種子"),
+        ],
       el("button", { class: "btn sm", onclick: () => reuse(j) }, "重用參數"),
       el("button", { class: "btn sm", onclick: () => downloadForJob(j.id) }, "診斷包")));
   if (j.status === "running") paintProgress(c, j.id);
   return c;
+}
+
+function errorDetails(message) {
+  if (message.length <= 110 && !message.includes("\n")) return el("div", { class: "job-err" }, message);
+  const first = message.trim().split("\n", 1)[0];
+  return el("details", { class: "job-err" },
+    el("summary", {}, "錯誤詳情 · " + first.slice(0, 70) + (first.length > 70 ? "…" : "")),
+    el("div", {}, message));
 }
 
 function timeText(j) {
@@ -234,27 +394,57 @@ export function paintProgress(c, id) {
   t.textContent = e ? `${Math.round(e.pct * 100)}%` + (e.stage ? `（第 ${e.stage + 1} 段）` : "") + (e.left != null ? `・約剩 ${fmtSecs(e.left)}` : "") : "載入模型中…";
 }
 
-export async function cancel(j) {
-  try { await api("/api/cancel", { json: { job: j.id } }); toast("已取消", "ok"); } catch (e) { toast(e.message, "err"); }
-  refresh();
+const busyJobs = new Set();
+
+export function actionButton(j, cls, label, onclick, title) {
+  return el("button", { type: "button", class: cls, "data-job-action": j.id,
+    disabled: busyJobs.has(j.id), onclick, title }, label);
 }
 
-async function retry(j, newSeed) {
+async function runAction(id, action, prefix) {
+  if (busyJobs.has(id)) return;
+  const mark = (busy) => {
+    for (const button of document.querySelectorAll("[data-job-action]")) {
+      if (button.dataset.jobAction === id) button.disabled = busy;
+    }
+  };
+  busyJobs.add(id);
   try {
+    mark(true);
+    await action();
+  } catch (e) {
+    toast(prefix + e.message, "err");
+  } finally {
+    busyJobs.delete(id);
+    mark(false);
+    refresh();
+  }
+}
+
+export function cancel(j) {
+  return runAction(j.id, async () => {
+    const { status } = await api("/api/cancel", { json: { job: j.id } });
+    if (status === "cancelled") toast("已取消", "ok");
+    else if (status === "cancelling") toast("已送出停止要求，等待節點回報");
+    else toast("任務狀態已更新：" + (STATUS[status] || "請查看任務面板"));
+  }, "取消失敗：");
+}
+
+export function retry(j, newSeed) {
+  return runAction(j.id, async () => {
     const r = await api("/api/jobs/retry", { json: { job: j.id, new_seed: newSeed } });
     const gen = await import("./gen.js");
     for (const x of r.jobs) gen.S.pending.set(x.job, { seed: x.seed });
     gen.renderStrip();
     toast(newSeed ? `已換種子重新送出（${r.jobs[0]?.seed}）` : "已重新送出", "ok");
-  } catch (e) { toast("無法重新送出：" + e.message, "err"); }
-  refresh();
+  }, "無法重新送出：");
 }
 
 async function reuse(j) {
   const gen = await import("./gen.js");
   app.showPage("gen");
   gen.applyParams({ ...j.params, prompt: j.params.prompt });
-  F("jobsDrawer").hidden = true;
+  closeDrawer(false);
 }
 
 async function openImg(id) {

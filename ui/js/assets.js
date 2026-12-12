@@ -2,6 +2,7 @@
 // 整套設定、提示詞片段也列在這裡，點下去沿用提示詞庫原本的編輯窗（library.js）
 import { $, $$, api, el, toast, pickFile, uploadFile, openModal, closeModal } from "./util.js";
 import { pickFromGallery } from "./gallery.js";
+import * as recipes from "./recipes.js";
 import * as library from "./library.js";
 import * as loras from "./loras.js";
 
@@ -85,8 +86,10 @@ function paint() {
   F("asTotal").textContent = shown.length ? String(shown.length) : "";
   const g = F("asGrid");
   g.replaceChildren(...shown.map((it) => el("div", { class: "card pick as-card" + (cur?.id === it.id ? " on" : ""), onclick: () => open(it) },
-    el("div", { class: "ph", style: thumbUrl(it) ? `background-image:url("${thumbUrl(it)}")` : undefined }, thumbUrl(it) ? "" : KIND_NAME[it.kind] || it.kind),
+    el("div", { class: "ph", style: thumbUrl(it) ? `background-image:url("${thumbUrl(it)}")` : undefined }, thumbUrl(it) ? "" : it.kind==="set" ?
+      el("div",{class:"rc-cover"},el("strong",{},it.data?.recipe?"配方 #"+it.id:"整套 #"+it.id),el("span",{},(it.data?.model||it.family||"通用").split(/[\\/]/).pop().replace(/\.safetensors$/i,"")),el("span",{},(it.data?.width||"—")+" × "+(it.data?.height||"—"))) : KIND_NAME[it.kind] || it.kind),
     el("div", { class: "bd" },
+      it.kind==="set"?el("button",{class:"akey sm rc-use",type:"button",onclick:e=>{e.stopPropagation();recipes.fromAI(it.id);}},"到生成頁套用"):null,
       el("div", { class: "t" }, (it.fav ? "★ " : "") + it.name),
       el("div", { class: "row wrap as-tags" }, el("span", { class: "badge-s" }, KIND_NAME[it.kind] || it.kind),
         ...(it.tags || []).slice(0, 3).map((t) => el("span", { class: "muted sm" }, "#" + t)))))));

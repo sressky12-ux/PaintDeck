@@ -16,7 +16,7 @@ export const BUILTIN_ID = { agent: "agent", rewrite: "t2i", translate: "translat
 
 /** 對照表的腦袋選項：照頁面、本機、雲端，再加每一組連線 */
 export function brainOptions(profiles) {
-  const base = [["page", "照頁面上的選擇"], ["9b", "本機 9B"], ["35b", "本機 35B"], ["cloud", "雲端"]];
+  const base = [["page", "照頁面上的選擇"], ["35b", "本機 35B"], ["9b", "本機 9B 舊模型"], ["cloud", "雲端"]];
   return base.concat((profiles || []).map((p) => [`api:${p.id}`, `API：${p.name}${p.ready ? "" : "（沒填好）"}`]));
 }
 

@@ -5,6 +5,7 @@ import { $, el, api, toast, fmtBytes, fileB64 as toB64 } from "./util.js";
 import { app } from "./state.js";
 import { tr } from "./i18n.js";
 import { exportSet } from "./wfpanel.js";
+import { addModels, trackModel } from "./modeldrop.js";
 
 let KINDS = [];          // [{id, label}]
 let DIRS = null;         // /api/models/dirs 的回應
@@ -22,12 +23,9 @@ export function init() {
   $("#mdScan").onclick = startScan;
   $("#mdRestart").onclick = restartComfy;
   // 加裝
-  const drop = $("#mdDrop");
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); uploadAll([...e.dataTransfer.files]); });
+  // 拖檔改成全域（modeldrop.js，視窗任何地方都能拖）；這裡只留「選檔案…」，照「放進：」選的分類
   $("#mdPickFile").onclick = () => $("#mdFile").click();
-  $("#mdFile").onchange = () => { const f = [...$("#mdFile").files]; $("#mdFile").value = ""; uploadAll(f); };
+  $("#mdFile").onchange = () => { const f = [...$("#mdFile").files]; $("#mdFile").value = ""; addModels(f, $("#mdAddKind").value || "auto"); };
   $("#mdDl").onclick = download;
   $("#mdUrl").onkeydown = (e) => { if (e.key === "Enter") download(); };
   $("#mdCopy").onclick = copyIn;
@@ -220,35 +218,12 @@ function showPlaced(job, r) {
   job.row.classList.add("err");
 }
 
-function uploadAll(files) {
-  for (const f of files) upload(f);
-}
-
-function upload(file) {
-  const job = jobRow(file.name);
-  const xhr = new XMLHttpRequest();
-  xhr.open("PUT", `/api/models/upload?name=${encodeURIComponent(file.name)}&kind=${encodeURIComponent($("#mdAddKind").value)}`);
-  xhr.upload.onprogress = (e) => { if (e.lengthComputable) { job.bar.value = e.loaded / e.total; job.msg.textContent = `${fmtBytes(e.loaded)} / ${fmtBytes(e.total)}`; } };
-  xhr.onload = () => {
-    let r = null;
-    try { r = JSON.parse(xhr.responseText); } catch { /* 非 JSON */ }
-    if (xhr.status !== 200) { job.msg.textContent = r?.error || `HTTP ${xhr.status}`; job.row.classList.add("err"); return; }
-    showPlaced(job, r);
-  };
-  xhr.onerror = () => { job.msg.textContent = "上傳失敗（連線中斷）"; job.row.classList.add("err"); };
-  xhr.send(file);
-}
-
 async function copyIn() {
   const path = $("#mdFrom").value.trim().replace(/^"|"$/g, "");
   if (!path) return toast("先填模型檔的完整路徑", "err");
-  const job = jobRow(path);
-  job.msg.textContent = "複製中…（大檔要一點時間）";
-  try {
-    const r = await api("/api/models/import", { json: { path, kind: $("#mdAddKind").value }, timeout: 0 });
-    $("#mdFrom").value = "";
-    showPlaced(job, r);
-  } catch (e) { job.msg.textContent = e.message; job.row.classList.add("err"); }
+  // 結果顯示在右下角的加裝清單（跟拖進來的一樣：撞名會問取代／改名／取消，LoRA 自動補資料）
+  const done = trackModel(path, "複製中…（大檔要一點時間）", api("/api/models/import", { json: { path, kind: $("#mdAddKind").value || "auto" }, timeout: 0 }));
+  if (await done) $("#mdFrom").value = "";
 }
 
 const DL_ROWS = new Map();

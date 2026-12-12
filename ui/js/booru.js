@@ -28,10 +28,17 @@ const media = (src, url) => `${X}media?source=${encodeURIComponent(src)}&url=${e
 const cap = () => S.sources.find((s) => s.source === S.src) || S.sources[0];
 
 async function getJson(path) {
-  const r = await fetch(X + path);
+  const r = await fetch(X + path, { signal: AbortSignal.timeout(25000) });
   let d = null;
   try { d = await r.json(); } catch { /* 非 JSON */ }
-  if (!r.ok) throw new Error(d?.message || d?.error || `HTTP ${r.status}`);
+  if (!r.ok || !d || d.error) {
+    const reason = [r.status, d?.message, d?.error].join(" ");
+    if (/429|rate limit/i.test(reason)) throw new Error("圖源暫時限制請求次數，請稍後再試。");
+    if (/401|403|unauthorized|forbidden/i.test(reason)) throw new Error("圖源拒絕存取，請檢查「帳號與過濾」中的帳號與 API Key，或確認網路是否限制該網站。");
+    if (/public search tag/i.test(reason)) throw new Error("超過圖源外掛的標籤上限，請減少 tag 再試。");
+    if (/timeout|timed out|connect|dns|ssl|certificate/i.test(reason)) throw new Error("外掛無法連上圖源，請檢查 ComfyUI 所在電腦的網路、DNS 與憑證。");
+    throw new Error("無法讀取圖源回應（HTTP " + r.status + "），請確認 ComfyUI 和圖源外掛已載入。");
+  }
   return d;
 }
 
@@ -215,22 +222,57 @@ async function search(reset = false) {
   }
   if (reset && !S.rank) {
     S.trNote = "";
+    if (/(?:api[_-]?key|login|token|password)\s*[:=]|https?:\/\//i.test(ui.q.value)) {
+      S.err = "搜尋框只接受標籤。帳號與金鑰請在「帳號與過濾」填寫。";
+      return paintFoot();
+    }
     if (hasCjk(ui.q.value)) {
-      const tr = await translateQuery(ui.q.value, (s) => tagLookup(s));
+      const original = ui.q.value, before = S.seq;
+      const tr = await translateQuery(original, (s) => tagLookup(s));
+      if (before !== S.seq || original !== ui.q.value) return;
       // 全部都對不到：框裡的字留著讓人改，不搜（空的搜尋會變成「全部最新的圖」）
       if (!tr.query) { S.err = `這些中文找不到對應的 tag：${tr.miss.join("、")}。換個說法，或打幾個字從下拉選單挑 tag。`; return paintFoot(); }
       ui.q.value = tr.query;
       S.trNote = (tr.notes.length ? "中文換成了：" + tr.notes.map(([a, b]) => `${a}→${b}`).join("、") : "") + (tr.miss.length ? `（找不到 tag、沒放進搜尋：${tr.miss.join("、")}）` : "");
     }
-    if (ui.q.value.trim()) { store.set("bq_hist", pushHistory(hist(), ui.q.value.trim())); }
+  }
+  let query = ui.q.value.trim(), ratings = ratingKeys();
+  if (!S.rank && S.src === "danbooru") {
+    const limit = c.maxSearchTags || 2;
+    const words = [], inline = new Set();
+    for (const part of splitQuery(query)) {
+      if (!/^rating:/i.test(part)) { words.push(part); continue; }
+      const key = part.slice(7).toLowerCase();
+      const value = RATING_FULL[key] || key;
+      if (!["general", "sensitive", "questionable", "explicit"].includes(value)) {
+        S.err = "不明的分級。請使用 rating:g、rating:s、rating:q 或 rating:e。";
+        return paintFoot();
+      }
+      inline.add(value);
+    }
+    if (inline.size) {
+      ratings = [...inline];
+      if (reset) S.trNote = [S.trNote, "這次依搜尋框的分級：" + ratings.map(k => RATING[k]).join("、")].filter(Boolean).join(" · ");
+    }
+    query = words.join(" ");
+    if (words.length > limit) {
+      S.err = "目前的 Danbooru 外掛一次最多搜尋 " + limit + " 個 tag，你輸入了 " + words.length + " 個。複合詞請用底線，例如 blue_sky。";
+      return paintFoot();
+    }
+  }
+  if (reset && !S.rank) {
+    if (ui.q.value.trim()) store.set("bq_hist", pushHistory(hist(), ui.q.value.trim()));
     paintChips();
   }
   const seq = ++S.seq;
   S.loading = true; paintFoot();
   const base = new URLSearchParams({ source: S.src, limit: String(Math.min(LIMIT, c?.maxPageSize || LIMIT)) });
-  for (const r of ratingKeys()) base.append("rating", r);
+  for (const r of ratings) base.append("rating", r);
   if (S.rank) base.set("period", S.period);
-  else { base.set("query", ui.q.value.trim()); base.set("sort", S.sort); }
+  else {
+    base.set("query", query);
+    base.set("sort", S.sort);
+  }
   store.set("bq_q", ui.q.value.trim());
   try {
     // 熱門排行的分級是外掛抓回來才濾：一整頁都被濾光不代表沒有了，往下多翻幾頁（最多 PAGE_TRIES 頁）
@@ -238,6 +280,7 @@ async function search(reset = false) {
       const p = new URLSearchParams(base);
       if (S.cursor) p.set("cursor", S.cursor);
       const d = await getJson((S.rank ? "ranking?" : "search?") + p);
+      if (!Array.isArray(d.posts)) throw new Error("圖源沒有傳回作品清單，請檢查外掛版本。");
       if (seq !== S.seq) return;
       const fresh = (d.posts || []).filter((x) => !S.posts.some((y) => y.postId === x.postId));
       S.posts.push(...fresh);
@@ -250,7 +293,7 @@ async function search(reset = false) {
     }
   } catch (e) {
     if (seq !== S.seq) return;
-    S.err = e.message;
+    S.err = e.name === "TimeoutError" ? "圖源逾時，請檢查 ComfyUI 所在電腦的網路。" : e.message;
     S.ended = true;
   } finally {
     if (seq === S.seq) { S.loading = false; paintFoot(); }
@@ -260,8 +303,8 @@ async function search(reset = false) {
 function card(p) {
   const rk = String(p.rating || "").toLowerCase(), r = RATING_SHORT[rk];
   return el("button", { type: "button", class: "bq-card" + (S.sel === p.postId ? " on" : ""), "data-id": p.postId, title: `${p.width}×${p.height}`, onclick: () => openDetail(p) },
-    el("img", { src: media(p.source, p.previewUrl || p.sampleUrl), alt: "", loading: "lazy", style: p.width && p.height ? `aspect-ratio:${p.width}/${p.height}` : null,
-      onerror: (e) => e.target.replaceWith(el("span", { class: "bq-noimg" }, "縮圖抓不到")) }),
+    p.previewUrl || p.sampleUrl ? el("img", { src: media(p.source, p.previewUrl || p.sampleUrl), alt: "", loading: "lazy", style: p.width && p.height ? `aspect-ratio:${p.width}/${p.height}` : null,
+      onerror: (e) => e.target.replaceWith(el("span", { class: "bq-noimg" }, "縮圖抓不到")) }) : el("span", { class: "bq-noimg" }, "這篇沒有公開縮圖"),
     r ? el("span", { class: "bq-r r-" + rk[0], title: RATING[RATING_FULL[rk] || rk] || rk }, r) : null);
 }
 
@@ -275,7 +318,8 @@ function paintFoot() {
   if (S.loading) kids.push(el("span", { class: "muted sm" }, "搜尋中…"));
   else if (!S.err && !n && S.ended) kids.push(el("span", { class: "muted sm" }, S.rank ? "這段期間的熱門裡沒有符合分級的圖：換個期間或拿掉分級試試。" : "沒有找到圖：換個 tag（英文、用底線，例如 long_hair）或拿掉分級試試。"));
   else if (!S.ended && n) kids.push(el("button", { type: "button", class: "akey sm", onclick: () => search() }, "再載入"));
-  if (S.src === "danbooru" && !hasCreds("danbooru") && !S.rank) kids.push(el("div", { class: "muted sm" }, "Danbooru 沒登入時一次最多搜 2 個 tag（分級不算）。"));
+  if (S.src === "danbooru" && !S.rank) kids.push(el("div", { class: "muted sm" },
+    "外掛搜尋上限 " + (cap()?.maxSearchTags || 2) + " 個 tag。要讓 AI 查標籤？請到「帳號與過濾」查看連線說明。"));
   ui.foot.replaceChildren(...kids);
 }
 
@@ -353,6 +397,23 @@ async function fetchUpload(d) {
 }
 
 // ---------------------------------------------------------------- 帳號與過濾（金鑰只寫進外掛的設定檔，讀回來只有「有沒有填」）
+function danbooruTest() {
+  const result = el("div", { class: "sm", role: "status" });
+  const button = el("button", { type: "button", class: "akey sm", onclick: async () => {
+    button.disabled = true;
+    result.textContent = "透過 ComfyUI 測試 Danbooru…";
+    try {
+      const d = await getJson("search?source=danbooru&query=blue_sky&rating=general&sort=latest&limit=1");
+      if (!Array.isArray(d.posts)) throw new Error("外掛未回傳作品清單，請核對版本。");
+      result.textContent = "已收到搜尋回應" + (d.posts.length ? "。" : "，這次沒有符合的作品。") + "這項測試不驗證帳號權限。";
+    } catch (e) {
+      result.textContent = e.name === "TimeoutError" ? "圖源逾時，請檢查 ComfyUI 所在電腦的網路。" : e.message;
+    } finally { button.disabled = false; }
+  } }, "測試 Danbooru 連線");
+  return el("div", { class: "bq-diagnose" }, button,
+    el("div", { class: "muted sm" }, "使用已儲存的設定搜尋 blue_sky，僅查一筆全年齡資料。"), result);
+}
+
 function paintSettings() {
   const f = {};
   const row = (src, key, label, secret) => {
@@ -364,11 +425,12 @@ function paintSettings() {
   const bl = el("textarea", { rows: 2, class: "sm", placeholder: "例：guro, scat（逗號或換行隔開）" }, (S.blacklist || []).join(", "));
   ui.setBox.replaceChildren(
     el("p", { class: "muted sm" }, "帳號金鑰存在 ComfyUI 的使用者資料夾（user\\default\\aaalice-nodes），繪匣和這個網頁都讀不到內容，只看得到有沒有填。"),
+    el("p", { class: "sm" }, "外部 AI 在「AI MCP」接好繪匣後，可呼叫 anima_danbooru。tags 查本機詞庫，search 搜線上作品。請勿把金鑰貼給 AI。"),
     el("div", { class: "bq-set" },
       el("fieldset", {}, el("legend", {}, "Gelbooru（一定要）"), row("gelbooru", "userId", "User ID"), row("gelbooru", "apiKey", "API Key（可以整串貼 &api_key=…&user_id=…）", true),
         el("a", { href: "https://gelbooru.com/index.php?page=account&s=options", target: "_blank", rel: "noopener", class: "sm" }, "到 Gelbooru 帳號設定拿 ↗"), clear("gelbooru", ["userId", "apiKey"])),
-      el("fieldset", {}, el("legend", {}, "Danbooru（選填：填了可以搜更多 tag）"), row("danbooru", "username", "帳號名"), row("danbooru", "apiKey", "API Key", true),
-        el("a", { href: "https://danbooru.donmai.us/profile", target: "_blank", rel: "noopener", class: "sm" }, "到 Danbooru 個人頁拿 ↗"), clear("danbooru", ["username", "apiKey"])),
+      el("fieldset", {}, el("legend", {}, "Danbooru（帳號選填）"), row("danbooru", "username", "帳號名"), row("danbooru", "apiKey", "API Key", true),
+        el("a", { href: "https://danbooru.donmai.us/profile", target: "_blank", rel: "noopener", class: "sm" }, "到 Danbooru 個人頁拿 ↗"), clear("danbooru", ["username", "apiKey"]), danbooruTest()),
       el("fieldset", {}, el("legend", {}, "黑名單"), el("label", { class: "sub" }, "有這些 tag 的圖不顯示，也不會放進提示詞", bl))),
     el("div", { class: "row gap" },
       el("button", { type: "button", class: "akey sm go", onclick: async () => {
@@ -390,7 +452,9 @@ async function loadSettings() {
 function render() {
   if (!ui) return;
   const blocked = S.status && statusView(S.status);
-  if (blocked) { ui.box.replaceChildren(el("div", { class: "bq-install" }, el("b", {}, "畫廊"), ...blocked)); return; }
+  if (blocked) { ui.box.replaceChildren(el("div", { class: "bq-install" }, el("b", {}, "畫廊"), ...blocked,
+    el("button", { type: "button", class: "akey sm", onclick: show }, "重新檢查連線"),
+    el("p", { class: "muted sm" }, "只想讓外部 AI 查標籤？在「AI MCP」接好繪匣後，使用 anima_danbooru 的 tags 模式即可，不需要圖源外掛。"))); return; }
   ui.box.replaceChildren(toolbar(), ui.chips, ui.setBox, el("div", { class: "bq-body" }, el("div", { class: "lib-scroll bq-scroll" }, ui.grid, ui.foot, ui.sentinel), ui.side),
     el("div", { class: "muted sm tl-src" }, "圖源：ComfyUI-Aaalice-Nodes 的 Booru Gallery（MIT，Aaalice233）。圖和 tag 版權屬原作者，拿來當參考就好。"));
   paintChips();
@@ -406,7 +470,7 @@ export async function show() {
       await loadSettings();
       if (!S.sources.some((s) => s.source === S.src)) S.src = S.sources[0]?.source || "danbooru";
       if (!cap()?.sortValues?.includes(S.sort)) S.sort = cap()?.sortValues?.[0] || "latest";
-    } catch (e) { S.status = { error: "讀不到圖源：" + e.message }; }
+    } catch (e) { S.sources = []; S.status = { error: "讀不到圖源：" + e.message }; }
   }
   render();
   if (S.status?.loaded && !S.posts.length && !S.loading && !S.err) search(true);
@@ -426,6 +490,7 @@ export function init(c) {
   q.addEventListener("focus", () => suggest());   // 框是空的：一點進去就列搜過的（像 Google）
   q.addEventListener("blur", () => setTimeout(closeAc, 150));
   q.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (ui.ac.classList.contains("on")) {
       // 上下鍵選（最上面再往上＝回到自己打的字）；Tab＝補完選到的（沒選就第一個 tag）；Esc 關掉
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = acItems.length + 1; acSel = ((acSel + 1 + (e.key === "ArrowDown" ? 1 : n - 1)) % n) - 1; return paintAc(); }

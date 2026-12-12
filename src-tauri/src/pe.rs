@@ -121,11 +121,11 @@ fn is_fable(name: &str) -> bool {
 pub struct RetirePlan {
     /// 要真刪除的官方 PE
     pub pe: Vec<PathBuf>,
-    /// 新 9B 換好才刪的舊 Huihui 9B
+    /// 已經有 Defiant Fable 9B 才刪的舊 Huihui 9B
     pub old: Vec<PathBuf>,
     /// 已經有 Defiant Fable 9B
     pub has_fable: bool,
-    /// 用過 AI 改寫（有 PE 或任何通用模型）：這種人才自動下載新 9B，從沒裝過改寫的不硬塞 6GB
+    /// 用過 AI 改寫（有 PE 或任何通用模型）
     pub had_llm: bool,
 }
 
@@ -1232,12 +1232,18 @@ impl Core {
             Some((k, b)) => (k, Some(b)),
             None => (kind, None),
         };
+        if kind == "joy" {
+            let files = self.model_candidates();
+            let get = |name: &str| files.iter().find(|p| file_name(p).eq_ignore_ascii_case(name))
+                .cloned().ok_or_else(|| PeError(format!("缺少 {name}，請到「安裝與修復」補裝 JoyCaption Beta One")));
+            return Ok((get("Llama-Joycaption-Beta-One-Hf-Llava-Q4_K_M.gguf")?,
+                Some(get("llama-joycaption-beta-one-llava-mmproj-model-f16.gguf")?)));
+        }
         let kind = general_kind(kind);
         if kind == "adult" || kind == "adult_vision" {
             // 通用版去審查模型：Qwen3.6-35B-A3B heretic 或 Qwen3.5-9B abliterated。
             // adult 只寫文字、不載 mmproj；adult_vision（導演台看角色圖）同一個模型加上它的 mmproj
             let (mmprojs, files) = self.general_files();
-            let pick = |want: &dyn Fn(&str) -> bool| files.iter().find(|p| want(&file_name(p).to_lowercase())).cloned();
             let pref = self.general.lock().map(|g| g.clone()).unwrap_or_default();
             // 2026-10-29 使用者：「讓別人自己決定要用什麼模型」：設定頁可以直接指定 LLM 資料夾裡的某個檔。
             // 那個檔不見了（搬走、刪掉）就照自動挑，不讓改寫整個壞掉
@@ -1245,14 +1251,8 @@ impl Core {
                 .then(|| files.iter().find(|p| file_name(p).eq_ignore_ascii_case(&pref)).cloned())
                 .flatten();
             let big = |p: &PathBuf| is_big_brain(&file_name(p));
-            let moe = chosen.clone().filter(big).or_else(|| pick(&|n| n.contains("qwen3.6") && is_moe(n)));
-            // 9B：2026-10-29 擂台贏的 DavidAU Defiant Fable 有就優先，再來 Huihui abliterated，再來任何一顆 Qwen3.5（別人做的去審查版）
-            let q9 = chosen
-                .clone()
-                .filter(|p| !big(p))
-                .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("defiant-fable")))
-                .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("abliterated")))
-                .or_else(|| pick(&|n| n.contains("qwen3.5") && !is_big_brain(n)));
+            let moe = chosen.clone().filter(big).or_else(|| pick_big(&files));
+            let q9 = chosen.clone().filter(|p| !big(p)).or_else(|| pick_small(&files));
             let found = match (brain, &chosen) {
                 // 共用入口（H3／拍攝單／預演等）維持依 9b／35b 類別挑選，避免設定頁純文字自製檔誤殺其他功能；
                 // 生圖助手與認識 LoRA 的自訂 GGUF 優先覆蓋＋blind 降級統一走 Core::resolve_local_agent
@@ -1262,13 +1262,13 @@ impl Core {
             };
             let model = found.ok_or_else(|| {
                 PeError(format!(
-                    "找不到 AI 改寫用的通用模型（Qwen3.5-9B-The-Defiant-Fable*.gguf 或 Qwen3.6-35B-A3B*.gguf，放在 {dir}）。到「安裝與修復」勾「AI 改寫、生圖助手」會下載 9B；以前的官方 PE 改寫模型已經不再支援"
+                    "找不到 AI 改寫用的通用模型（Qwen4-35B-A3B／Qwen3.6-35B-A3B 這類 35B 的 .gguf，放在 {dir} 或設定頁加的外部 LLM 資料夾）。到「安裝與修復」勾「AI 改寫、生圖助手」會下載 Qwen4 35B（約 33GB，要 32GB 記憶體）；記憶體不夠可以在 API 頁接外部模型"
                 ))
             })?;
             if kind == "adult" {
                 return Ok((model, None));
             }
-            return match pair_mmproj(&model, &mmprojs) {
+            return match pair_mmproj(&model, &mmprojs, &self.model_roots()) {
                 Some(m) => Ok((model, Some(m))),
                 None => err(self.mmproj_missing_msg(&model, &mmproj_family(&model))),
             };
@@ -1285,11 +1285,6 @@ impl Core {
         let had_llm = !pe.is_empty() || !self.general_files().1.is_empty();
         let has_fable = self.model_candidates().iter().any(|p| is_fable(&file_name(p)));
         RetirePlan { has_fable, old: names(is_old_huihui), pe, had_llm }
-    }
-
-    /// 站找得到這個檔名的語言模型嗎（不分大小寫；LLM 資料夾＋外部模型資料夾）
-    pub fn has_file(&self, name: &str) -> bool {
-        self.model_candidates().iter().any(|p| file_name(p).eq_ignore_ascii_case(name))
     }
 
     /// 缺讀圖用的 mmproj：講清楚去哪下載、放哪裡、檔名怎麼取。安裝清單裡有這個系列的（9B）就給網址，
@@ -1331,9 +1326,9 @@ impl Core {
             Ok(_) => return Ok(None),
             Err(_) => self.model_files(&kind.replace("adult_vision", "adult"), None)?.0,
         };
-        // 安裝清單只有 Qwen3.5／3.6 的看圖檔；使用者自己指定的別家模型沒有來源，照 mmproj_missing_msg 教他去哪找
+        // 安裝清單只有 Qwen 的看圖檔（3.5、3.6、4）；使用者自己指定的別家模型沒有來源，照 mmproj_missing_msg 教他去哪找
         let fam = mmproj_family(&model);
-        match self.res.as_deref().filter(|_| fam.starts_with("qwen3.")).and_then(|r| crate::setup::mmproj_source(r, &fam)) {
+        match self.res.as_deref().filter(|_| fam.starts_with("qwen")).and_then(|r| crate::setup::mmproj_source(r, &fam)) {
             Some((name, size, url, sha)) => Ok(Some((model.parent().unwrap_or(&self.models).join(name), url, size, sha))),
             None => err(self.mmproj_missing_msg(&model, &fam)),
         }
@@ -1344,24 +1339,72 @@ impl Core {
         let (mmprojs, mut files): (Vec<PathBuf>, Vec<PathBuf>) = self
             .model_candidates()
             .into_iter()
+            .filter(|p| !file_name(p).to_lowercase().contains("joycaption"))
             .partition(|p| file_name(p).to_lowercase().contains("mmproj"));
         files.retain(|p| {
             let n = file_name(p);
-            !is_embedding(&n) && !n.to_lowercase().starts_with("pe_")
+            !is_embedding(&n) && !n.to_lowercase().starts_with("pe_") && !is_aux_gguf(&n)
         });
         files.sort();
         (mmprojs, files)
     }
 
+    /// 安裝精靈和執行端共用候選檔與視覺投影配對。分片要同目錄、同前綴，不能拼兩份殘包。
+    pub(crate) fn installed_qwen(models: &Path, extra: Vec<PathBuf>, wanted: &[(&str, u64)]) -> Vec<String> {
+        let mut core = Self::with_dirs(models, models, &models.join("LLM"));
+        core.model_dirs = extra;
+        let (projections, files) = core.general_files();
+        let roots = core.model_roots();
+        let mut found = Vec::new();
+        let matches_size = |p: &Path, size| {
+            use std::io::Read;
+            let mut header = [0; 4];
+            size >= 4 && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == size)
+                && std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut header)).is_ok()
+                && &header == b"GGUF"
+        };
+        for model in files {
+            let name = file_name(&model);
+            let Some(family) = qwen_family(&name) else { continue };
+            let mut group = Vec::new();
+            let mut complete = true;
+            for &(rel, size) in wanted {
+                let want = rel.trim_start_matches("LLM/");
+                if qwen_family(want).as_ref() != Some(&family) || want.to_lowercase().contains("mmproj") { continue; }
+                let candidate = match split_part(want) {
+                    Some(_) if split_part(&name).is_some() => model.with_file_name(want),
+                    None if split_part(&name).is_none() => model.clone(),
+                    _ => { complete = false; break; }
+                };
+                if !matches_size(&candidate, size) || (split_part(want).is_some_and(|(n,_)| n==1) && !name.eq_ignore_ascii_case(want)) {
+                    complete = false;
+                    break;
+                }
+                group.push(rel.to_owned());
+            }
+            if !complete || group.is_empty() { continue; }
+            found.extend(group);
+            if let Some(mm) = pair_mmproj(&model, &projections, &roots) {
+                for &(rel, size) in wanted {
+                    if rel.to_lowercase().contains("mmproj") && qwen_family(rel).as_ref() == Some(&family) && matches_size(&mm, size) {
+                        found.push(rel.to_owned());
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// 設定頁「通用模型」選單可以指定的檔：名字、大小、配不配得到看圖檔、是不是 Qwen 系列（別家不保證寫得出生圖站要的 JSON）
     pub fn general_choices(&self) -> Vec<Value> {
         let (mmprojs, files) = self.general_files();
+        let roots = self.model_roots();
         files
             .iter()
             .map(|p| {
                 let n = file_name(p);
                 json!({"name": n, "size": std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
-                       "vision": pair_mmproj(p, &mmprojs).is_some(), "qwen": n.to_lowercase().contains("qwen3"), "big": is_big_brain(&n)})
+                       "vision": pair_mmproj(p, &mmprojs, &roots).is_some(), "qwen": qwen_family(&n).is_some(), "big": is_big_brain(&n)})
             })
             .collect()
     }
@@ -1384,12 +1427,11 @@ impl Core {
     ) -> Result<LocalAgentPlan, PeError> {
         let dir = self.models.display();
         let (mmprojs, files) = self.general_files();
-        let pick = |want: &dyn Fn(&str) -> bool| files.iter().find(|p| want(&file_name(p).to_lowercase())).cloned();
         let chosen = (!matches!(pref, "" | "auto" | "9b" | "35b"))
             .then(|| files.iter().find(|p| file_name(p).eq_ignore_ascii_case(pref)).cloned())
             .flatten();
         if let Some(c) = chosen {
-            let mm = if want_vision { pair_mmproj(&c, &mmprojs) } else { None };
+            let mm = if want_vision { pair_mmproj(&c, &mmprojs, &self.model_roots()) } else { None };
             let blind = want_vision && mm.is_none();
             let vision = mm.is_some();
             return Ok(LocalAgentPlan {
@@ -1400,14 +1442,12 @@ impl Core {
                 blind,
             });
         }
-        let moe = pick(&|n| n.contains("qwen3.6") && is_moe(n));
-        let q9 = pick(&|n| n.contains("qwen3.5") && n.contains("defiant-fable"))
-            .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("abliterated")))
-            .or_else(|| pick(&|n| n.contains("qwen3.5") && !is_big_brain(n)));
+        let moe = pick_big(&files);
+        let q9 = pick_small(&files);
         let found = if brain == "9b" { q9.or(moe) } else { moe.or(q9) };
         let model = found.ok_or_else(|| {
             PeError(format!(
-                "找不到 AI 改寫用的通用模型（Qwen3.5-9B-The-Defiant-Fable*.gguf 或 Qwen3.6-35B-A3B*.gguf，放在 {dir}）。到「安裝與修復」勾「AI 改寫、生圖助手」會下載 9B；以前的官方 PE 改寫模型已經不再支援"
+                "找不到 AI 改寫用的通用模型（Qwen4-35B-A3B／Qwen3.6-35B-A3B 這類 35B 的 .gguf，放在 {dir} 或設定頁加的外部 LLM 資料夾）。到「安裝與修復」勾「AI 改寫、生圖助手」會下載 Qwen4 35B（約 33GB，要 32GB 記憶體）；記憶體不夠可以在 API 頁接外部模型"
             ))
         })?;
         if !want_vision {
@@ -1419,7 +1459,7 @@ impl Core {
                 blind: false,
             });
         }
-        match pair_mmproj(&model, &mmprojs) {
+        match pair_mmproj(&model, &mmprojs, &self.model_roots()) {
             Some(mm) => Ok(LocalAgentPlan {
                 kind: agent_kind_for(brain, true),
                 model,
@@ -1729,7 +1769,7 @@ impl Core {
 
     /// 產生 llama-server 重用比對鍵：納入完整模型路徑與 mmproj 路徑，確保換目錄同名 GGUF 或補上新 mmproj 一定重啟生效
     pub fn ensure_key(kind: &str, ngl: i64, model: &Path, mmproj: Option<&Path>) -> Value {
-        let ctx = if kind.starts_with("adult_vision@") || kind.starts_with("adult@") {
+        let ctx = if kind == "joy" { 4096 } else if kind.starts_with("adult_vision@") || kind.starts_with("adult@") {
             AGENT_CTX
         } else {
             CTX
@@ -1776,7 +1816,7 @@ impl Core {
     ) -> Result<(bool, f64), PeError> {
         let model_name = file_name(model);
         crate::diagnostics::snapshot("llm_model_requested", &json!({"kind":kind,"gpu_layers_requested":ngl,"model":model,"mmproj":mmproj,"loaded_confirmed":false}));
-        let ctx = if kind.starts_with("adult_vision@") || kind.starts_with("adult@") { AGENT_CTX } else { CTX };
+        let ctx = if kind == "joy" { 4096 } else if kind.starts_with("adult_vision@") || kind.starts_with("adult@") { AGENT_CTX } else { CTX };
         let want = Self::ensure_key(kind, ngl, model, mmproj);
         let _g = win::FileLock::acquire(&self.lock, Duration::from_secs(180))?;
         let mut s = self.read_state();
@@ -1830,7 +1870,7 @@ impl Core {
             // 部分模式全部 40 層專家都放 CPU（顯存約 3GB）。-ngl 一律 99（層數交給 -ncmoe 決定）
             let i = args.iter().position(|a| a == "-ngl").expect("-ngl") + 1;
             args[i] = "99".into();
-            let cpu_layers = if ngl >= 99 { MOE_CPU_LAYERS } else { 99 };
+            let cpu_layers = moe_cpu_layers(&model_name, ngl);
             args.extend(
                 [
                     "-ncmoe",
@@ -1942,6 +1982,12 @@ impl Core {
                     .code()
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "?".into());
+                if llama_too_old(&self.log_tail(200)) {
+                    return err(format!(
+                        "這顆模型要新版 llama.cpp 才讀得動（Qwen4 要 b12969 以後）：到「安裝與修復」重跑一次「AI 改寫、生圖助手」，會自動更新 llama.cpp。log 最後幾行：\n{}",
+                        self.log_tail(15)
+                    ));
+                }
                 return err(format!(
                     "llama-server 啟動失敗（結束碼 {code}）。log 最後幾行：\n{}",
                     self.log_tail(15)
@@ -1968,9 +2014,92 @@ impl Core {
 /// 跨程序檔案鎖（測試用；平常由 Core::ensure／stop 使用）
 pub use win::FileLock;
 
-/// 檔名看起來是 MoE（Qwen3.6-35B-A3B 這類，只有約 3B 參數在算）
+/// 檔名看起來是 MoE：有「A3B」「A22B」這種「啟用參數量」的字（Qwen4-35B-A3B、Qwen3.6-35B-A3B 只有約 3B 參數在算）
 pub fn is_moe(name: &str) -> bool {
-    name.to_lowercase().contains("a3b")
+    name.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w.len() > 2 && w.starts_with('a') && w.ends_with('b') && w[1..w.len() - 1].bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// 檔名裡的 Qwen 系列：「Qwen4-35B-A3B…」→ qwen4、「Qwen3.6-35B…」→ qwen3.6；沒寫版本號或不是 Qwen＝None。
+/// 2026-12-12 使用者：「不規定要哪個版本的，只要是 qwen4 35b 的那個就能支援，包含其他模型也是同樣標準」——認系列和大小，不認作者、量化、檔名後綴
+fn qwen_family(name: &str) -> Option<String> {
+    let n = name.to_lowercase();
+    let i = n.find("qwen")? + 4;
+    let v: String = n[i..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let v = v.trim_end_matches('.');
+    (!v.is_empty()).then(|| format!("qwen{v}"))
+}
+
+/// Qwen 版本（主版號, 小版號），挑模型時新版優先；不是 Qwen＝(0, 0)
+fn qwen_version(name: &str) -> (u32, u32) {
+    let Some(f) = qwen_family(name) else { return (0, 0) };
+    let mut it = f[4..].split('.').map(|x| x.parse::<u32>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+/// 分檔編號：「…-00002-of-00003.gguf」→ (2, 3)
+fn split_part(name: &str) -> Option<(u32, u32)> {
+    let n = name.to_lowercase();
+    let stem = n.strip_suffix(".gguf").unwrap_or(&n);
+    let (head, total) = stem.rsplit_once("-of-")?;
+    Some((head.rsplit('-').next()?.parse().ok()?, total.parse().ok()?))
+}
+
+/// 不是拿來對話的附屬 .gguf：分檔的第 2 片以後（llama.cpp 指第 1 片會自己接著讀；Qwen4 的第 2 片是 n-gram 查詢表）、
+/// MTP／DFlash 草稿頭、imatrix、LoRA 轉接檔（AtomicChat、unsloth、ggml-org 的 Qwen4 repo 都附這些）
+fn is_aux_gguf(name: &str) -> bool {
+    let n = name.to_lowercase();
+    split_part(&n).is_some_and(|(k, _)| k != 1)
+        || n.starts_with("mtp-")
+        || n.starts_with("dflash-")
+        || n.contains("imatrix")
+        || name_words(&n).contains("lora")
+}
+
+/// 35B 那一類裡挑一顆：Qwen 新版優先（Qwen4 → Qwen3.6 → …），同版 MoE 優先，再來別家的 MoE／30B 以上
+fn pick_big(files: &[PathBuf]) -> Option<PathBuf> {
+    files
+        .iter()
+        .filter(|p| is_big_brain(&file_name(p)))
+        .min_by_key(|p| {
+            let n = file_name(p);
+            (std::cmp::Reverse(qwen_version(&n)), !is_moe(&n), (*p).clone())
+        })
+        .cloned()
+}
+
+/// 9B 那一類：2026-10-29 擂台贏的 DavidAU Defiant Fable 有就優先，再來 Huihui abliterated、任何一顆 Qwen3.5，
+/// 最後任何一顆小的 Qwen（新版優先）
+fn pick_small(files: &[PathBuf]) -> Option<PathBuf> {
+    let pick = |want: &dyn Fn(&str) -> bool| files.iter().find(|p| want(&file_name(p).to_lowercase())).cloned();
+    pick(&|n| n.contains("qwen3.5") && n.contains("defiant-fable"))
+        .or_else(|| pick(&|n| n.contains("qwen3.5") && n.contains("abliterated")))
+        .or_else(|| pick(&|n| n.contains("qwen3.5") && !is_big_brain(n)))
+        .or_else(|| {
+            files
+                .iter()
+                .filter(|p| !is_big_brain(&file_name(p)) && qwen_family(&file_name(p)).is_some())
+                .min_by_key(|p| (std::cmp::Reverse(qwen_version(&file_name(p))), (*p).clone()))
+                .cloned()
+        })
+}
+
+/// GPU 模式時 MoE 專家留在 CPU 的層數（部分模式全部放 CPU）。
+/// 推測（2026-12-12 3070 8GB＋32GB 實測兩顆）：Qwen3.6-35B 留 30 層最快；Qwen4-35B 留 30 層會塞爆顯存、5 分鐘沒回應，
+/// 全部 40 層放 CPU 才順（12-07 獨立測 23～31 token／秒）。換大顯卡或 llama.cpp 改了自動分配，再重測
+fn moe_cpu_layers(model_name: &str, ngl: i64) -> i64 {
+    if ngl < 99 || qwen_version(model_name).0 >= 4 {
+        99
+    } else {
+        MOE_CPU_LAYERS
+    }
+}
+
+/// llama-server 這次啟動是不是因為 llama.cpp 太舊、不認得模型才失敗（Qwen4 要 b12969 以後；舊的 b11505 報 unknown pre-tokenizer type: 'qwen4'）
+pub fn llama_too_old(log: &str) -> bool {
+    let last = log.rfind("] start ").map_or(log, |i| &log[i..]).to_lowercase();
+    ["unknown pre-tokenizer type", "unknown model architecture"].iter().any(|k| last.contains(k))
 }
 
 /// 算「35B 那一類」的大腦（助手選 35B 時用）：MoE，或檔名寫了 30B 以上
@@ -1979,13 +2108,11 @@ fn is_big_brain(name: &str) -> bool {
     is_moe(&n) || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.strip_suffix('b').and_then(|d| d.parse::<u32>().ok()).is_some_and(|b| b >= 30))
 }
 
-/// 看圖檔要跟模型同一個系列：Qwen 是 qwen3.6／qwen3.5，別家用檔名第一個像名字的字（gemma、llama、mistral…）
+/// 看圖檔要跟模型同一個系列：Qwen 照版本（qwen4／qwen3.6／qwen3.5…），別家用檔名第一個像名字的字（gemma、llama、mistral…）
 fn mmproj_family(model: &Path) -> String {
     let n = file_name(model).to_lowercase();
-    for f in ["qwen3.6", "qwen3.5"] {
-        if n.contains(f) {
-            return f.to_string();
-        }
+    if let Some(f) = qwen_family(&n) {
+        return f;
     }
     n.split(|c: char| !c.is_ascii_alphanumeric())
         .find(|w| w.len() >= 3 && w.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
@@ -1994,10 +2121,31 @@ fn mmproj_family(model: &Path) -> String {
 }
 
 /// 模型配哪個看圖檔：同系列裡挑檔名跟模型最像的（同系列有好幾個不同人做的看圖檔時，免得照字母排序配到別人的）
-fn pair_mmproj(model: &Path, mmprojs: &[PathBuf]) -> Option<PathBuf> {
+fn pair_mmproj(model: &Path, mmprojs: &[PathBuf], roots: &[PathBuf]) -> Option<PathBuf> {
     let fam = mmproj_family(model);
     let words = name_words(&file_name(model));
-    let mut mm: Vec<&PathBuf> = mmprojs.iter().filter(|p| file_name(p).to_lowercase().contains(&fam)).collect();
+    let qwen = qwen_family(&file_name(model)).is_some();
+    // Qwen 要版本一模一樣（qwen4 的看圖檔不能配 qwen4.5）；別家照舊看檔名有沒有那個字
+    let same = |p: &PathBuf| {
+        let n = file_name(p).to_lowercase();
+        if qwen { qwen_family(&n).as_deref() == Some(fam.as_str()) } else { n.contains(&fam) }
+    };
+    let mut mm: Vec<&PathBuf> = mmprojs.iter().filter(|p| same(p)).collect();
+    if mm.is_empty() {
+        // 沒寫系列的看圖檔（unsloth、SC117 的 Qwen4 repo 都叫 mmproj-F16.gguf）：放在模型自己的資料夾或上一層（整個 repo 下載下來的樣子），
+        // 而且那個資料夾名字有這個系列，才算這顆的；直接丟在 LLM 根目錄（roots）的不知道是誰的，不配
+        let dir_of = |p: &Path| p.parent().map(Path::to_path_buf);
+        let near: Vec<PathBuf> = [dir_of(model), dir_of(model).and_then(|d| dir_of(&d))].into_iter().flatten().collect();
+        mm = mmprojs
+            .iter()
+            .filter(|p| {
+                let n = file_name(p).to_lowercase();
+                let unnamed = if qwen { qwen_family(&n).is_none() } else { !n.contains(&fam) };
+                let dir = p.parent().map(Path::to_path_buf);
+                unnamed && dir.as_ref().is_some_and(|d| near.contains(d) && !roots.contains(d) && file_name(d).to_lowercase().contains(&fam))
+            })
+            .collect();
+    }
     mm.sort_by_key(|p| (std::cmp::Reverse(name_words(&file_name(p)).intersection(&words).count()), (*p).clone()));
     mm.first().map(|p| (*p).clone())
 }
@@ -4082,6 +4230,31 @@ impl Service {
         Ok((zh, py::round(t0.elapsed().as_secs_f64(), 2)))
     }
 
+    /// 反推固定走本機，獨立於改寫的遠端 API、預設與提示詞。
+    pub async fn joycaption(self: &Arc<Self>, rid: &str, name: String, prompt: &str) -> Result<String, String> {
+        let core = self.core.clone().ok_or_else(|| self.error.clone().unwrap_or_default())?;
+        let session = core.clone();
+        self.hub_chat(&session, rid, "joycaption", true, |em| async move {
+            let dir = self.input_dir.clone();
+            let images = run_blocking(move || Service::load_images(&dir, &[name])).await?;
+            let img = images.first().ok_or_else(|| PeError("請先選一張圖片".into()))?;
+            let messages = json!([
+                {"role":"system","content":"You are a helpful image captioner."},
+                {"role":"user","content":[image_part(img),{"type":"text","text":prompt}]}
+            ]);
+            let _guard = self.acquire(&em).await?;
+            self.ensure(&core, "joy", self.ngl(), &em).await?;
+            let mut body = payload(&messages, 0.6, 1, false, Some(512), true);
+            body["top_p"] = json!(0.9);
+            core.set_busy(1);
+            let result = self.chat(&core, &body, &em, false).await;
+            core.set_busy(0);
+            let (raw, _, _) = result?;
+            Ok(raw.trim().to_owned())
+        }).await
+    }
+
+
     /// 導演台用：交給通用版去審查模型（35B／9B，有 mmproj 可以看圖）一次對話，回傳去掉思考和 ``` 的文字。
     /// images＝ComfyUI input 裡的檔名。進度（載入中、寫了幾個字）用 hub 送 {"type":"director_llm", rid, msg}；
     /// 網頁按取消走 /api/pe/cancel（同一個 rid）。
@@ -4601,6 +4774,92 @@ mod tests {
     }
 
     #[test]
+    fn setup_qwen_checks_siblings_and_projection() {
+        let tmp = std::env::temp_dir().join(format!("anima_setup_scan_{}_{}", std::process::id(), rand::random::<u64>()));
+        let base = tmp.join("Qwen4-35B");
+        let group = base.join("quant");
+        std::fs::create_dir_all(&group).unwrap();
+        let wanted = [("LLM/Qwen4-35B-00001-of-00002.gguf",5),("LLM/Qwen4-35B-00002-of-00002.gguf",4),("LLM/mmproj-Qwen4-35B.gguf",6)];
+        let scan = || Core::installed_qwen(&tmp, vec![tmp.clone()], &wanted);
+        std::fs::write(group.join("Qwen4-35B-00001-of-00002.gguf"), b"GGUF1").unwrap();
+        std::fs::write(base.join("mmproj-F16.gguf"), b"GGUF12").unwrap();
+        assert!(scan().is_empty());
+        std::fs::write(group.join("Qwen4-35B-00002-of-00002.gguf"), b"1234").unwrap();
+        assert!(scan().is_empty());
+        std::fs::write(group.join("Qwen4-35B-00002-of-00002.gguf"), b"GGUF").unwrap();
+        assert_eq!(scan().len(), 3);
+        std::fs::write(base.join("mmproj-F16.gguf"), b"x").unwrap();
+        assert_eq!(scan().len(), 2);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn model_names_are_read_by_family_and_size() {
+        assert!(is_moe("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf") && is_moe("Qwen3-235B-A22B-Q2_K.gguf"));
+        assert!(!is_moe("Qwen3.5-9B-abliterated.Q4_K_M.gguf") && !is_moe("alpaca-70b.gguf"));
+        assert_eq!(qwen_family("Qwen4-35B-A3B.gguf").as_deref(), Some("qwen4"));
+        assert_eq!(qwen_family("Huihui-Qwen3.5-9B-abliterated.gguf").as_deref(), Some("qwen3.5"));
+        assert_eq!(qwen_family("mmproj-F16.gguf"), None);
+        assert!(qwen_version("Qwen4-35B-A3B.gguf") > qwen_version("Qwen3.6-35B-A3B.gguf") && qwen_version("Qwen3.6-35B") == (3, 6));
+        assert_eq!(split_part("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf"), Some((2, 3)));
+        assert!(is_aux_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf") && !is_aux_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"));
+        assert!(is_aux_gguf("Qwen4-35B-A3B-Uncensored-LoRA.gguf") && is_aux_gguf("mtp-Qwen4-35B-A3B-Q8_0.gguf") && is_aux_gguf("dflash-Qwen4-35B-A3B-Q4_K_M.gguf"));
+        assert!(!is_aux_gguf("Qwen3.6-35B-A3B-heretic-APEX-I-Compact.gguf") && !is_aux_gguf("Explorer-Qwen3.5-9B.gguf"));
+        // Qwen4 在 8GB 卡要全部專家放 CPU；Qwen3.6 照舊留 30 層；部分模式一律全放
+        assert_eq!((moe_cpu_layers("Qwen4-35B-A3B.gguf", 99), moe_cpu_layers("Qwen3.6-35B-A3B.gguf", 99), moe_cpu_layers("Qwen3.6-35B-A3B.gguf", 20)), (99, MOE_CPU_LAYERS, 99));
+        // 舊 llama.cpp（b11505）讀 Qwen4 的錯誤；只看最後一次啟動
+        let old = "[1] start llama-server -m Qwen4.gguf\nE llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'\n";
+        assert!(llama_too_old(old));
+        assert!(!llama_too_old(&format!("{old}[2] start llama-server -m Qwen3.5.gguf\ncudaMalloc failed: out of memory\n")));
+    }
+
+    /// 2026-12-12 使用者：「不規定要哪個版本的，只要是 qwen4 35b 的那個就能支援，包含其他模型也是同樣標準」
+    #[test]
+    fn any_qwen4_35b_is_found_and_preferred_as_the_35b() {
+        let base = std::env::temp_dir().join(format!("anima_pe_qwen4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let core = Core::with_dirs(&base, &base, &base);
+        let put = |rel: &str| {
+            let p = base.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"test").unwrap();
+        };
+        for n in ["Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-IQ3_M.gguf", "Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf",
+                  "Qwen3.6-35B-A3B-heretic-APEX-I-Compact.gguf", "Qwen3.6-35B-A3B-heretic-APEX.mmproj-f16.gguf"] {
+            put(n);
+        }
+        // 整個 repo 下載下來的樣子（SC117／unsloth）：分檔在子資料夾、看圖檔沒寫系列、旁邊還有 MTP 草稿頭
+        let repo = "Qwen4-35B-A3B-abliterated-UD-GGUF";
+        put(&format!("{repo}/UD-IQ4_XS/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf"));
+        put(&format!("{repo}/UD-IQ4_XS/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00002-of-00002.gguf"));
+        put(&format!("{repo}/mmproj-F16.gguf"));
+        put(&format!("{repo}/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"));
+        let (m, mm) = core.model_files("adult_vision@35b", None).unwrap();
+        assert_eq!(file_name(&m), "Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf", "Qwen4 比 Qwen3.6 新，35B 先挑它");
+        assert_eq!(mm.map(|p| file_name(&p)).as_deref(), Some("mmproj-F16.gguf"));
+        assert_eq!(file_name(&core.model_files("adult@9b", None).unwrap().0), "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-IQ3_M.gguf");
+        let names: Vec<String> = core.general_choices().iter().map(|v| v["name"].as_str().unwrap_or_default().to_string()).collect();
+        assert!(names.iter().all(|n| !n.contains("00002-of") && !n.starts_with("mtp-")), "分檔第 2 片、MTP 不能出現在設定頁選單：{names:?}");
+        let plan = core.resolve_local_agent("35b", "35b", true).unwrap();
+        assert!(file_name(&plan.model).starts_with("Qwen4-") && plan.mmproj.is_some() && !plan.blind);
+        // 別人做的 Qwen4（AtomicChat：檔名不同、附 LoRA 轉接檔、看圖檔寫了系列）丟在根目錄也一樣認得，看圖檔不會配到 Qwen3.6 的
+        std::fs::remove_dir_all(base.join(repo)).unwrap();
+        for n in ["Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf", "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf",
+                  "Qwen4-35B-A3B-Uncensored-LoRA.gguf", "mmproj-Qwen4-35B-A3B-F16.gguf"] {
+            put(n);
+        }
+        let (m, mm) = core.model_files("adult_vision@35b", None).unwrap();
+        assert_eq!(file_name(&m), "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf");
+        assert_eq!(mm.map(|p| file_name(&p)).as_deref(), Some("mmproj-Qwen4-35B-A3B-F16.gguf"));
+        // 根目錄裡沒寫系列的看圖檔不知道是誰的：不配（Qwen4 的看圖檔拿掉後，35B 看圖要報缺）
+        std::fs::remove_file(base.join("mmproj-Qwen4-35B-A3B-F16.gguf")).unwrap();
+        put("mmproj-F16.gguf");
+        assert!(core.model_files("adult_vision@35b", None).is_err());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
     fn clearing_rewrite_cache_compacts_and_next_request_can_cache_again() {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../待刪除").join(format!("pe-cache-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -4877,7 +5136,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// 9B 缺讀圖用的 mmproj：訊息要有下載網址、整理過的資料夾（沒有 ..）、按鈕名字；有了就不算缺；35B 沒有來源就不給按鈕
+    /// 缺讀圖用的 mmproj：訊息要有下載網址、整理過的資料夾（沒有 ..）、按鈕名字；有了就不算缺。
+    /// 2026-12-12 起 9B 退場、安裝清單沒有它的看圖檔：只教放哪裡、不給按鈕；Qwen4、Qwen3.6 的 35B 有
     #[test]
     fn mmproj_missing_tells_where() {
         let base = std::env::temp_dir().join("anima_mmproj_test");
@@ -4885,21 +5145,28 @@ mod tests {
         let llm = base.join("models").join("LLM");
         std::fs::create_dir_all(&llm).unwrap();
         std::fs::create_dir_all(base.join("node").join("x")).unwrap();
-        std::fs::write(llm.join("Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-Q4_K_M.gguf"), b"").unwrap();
+        let q4 = "Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf";
+        std::fs::write(llm.join(q4), b"").unwrap();
         let models = base.join("node").join("x").join("..").join("..").join("models").join("LLM");
         let mut c = Core::with_dirs(&base.join("node"), &base.join("node"), &models);
         c.res = Some(crate::paths::default_res());
-        let e = c.model_files("adult_vision@9b", None).unwrap_err().0;
-        assert!(e.contains(MMPROJ_BUTTON) && e.contains("huggingface.co/DavidAU/Qwen3.5-9B-The-Defiant-Fable-"), "{e}");
-        assert!(e.contains("Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf") && !e.contains(".."), "{e}");
-        let (dest, url, size, sha) = c.mmproj_download(Some("9b")).unwrap().unwrap();
-        assert_eq!(dest, models.join("Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf"));
+        let e = c.model_files("adult_vision@35b", None).unwrap_err().0;
+        assert!(e.contains(MMPROJ_BUTTON) && e.contains("mmproj-Qwen4-35B-A3B-F16.gguf") && !e.contains(".."), "{e}");
+        let (dest, url, size, sha) = c.mmproj_download(Some("35b")).unwrap().unwrap();
+        assert_eq!(dest, models.join("mmproj-Qwen4-35B-A3B-F16.gguf"));
         assert!(url.ends_with("/mmproj-F16.gguf") && size > 500_000_000 && sha.is_some());
         // 放好以後就不缺了
-        std::fs::write(llm.join("Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf"), b"").unwrap();
-        assert!(c.model_files("adult_vision@9b", None).unwrap().1.is_some());
-        assert!(c.mmproj_download(Some("9b")).unwrap().is_none());
-        // 2026-10-29 起 35B 是安裝精靈的選配包：缺看圖檔時也給下載按鈕，存到 35B 主檔旁邊
+        std::fs::write(llm.join("mmproj-Qwen4-35B-A3B-F16.gguf"), b"").unwrap();
+        assert!(c.model_files("adult_vision@35b", None).unwrap().1.is_some());
+        assert!(c.mmproj_download(Some("35b")).unwrap().is_none());
+        // 舊 9B 缺看圖檔：清單沒有來源了，不給按鈕
+        std::fs::write(llm.join("Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-Q4_K_M.gguf"), b"").unwrap();
+        let e = c.model_files("adult_vision@9b", None).unwrap_err().0;
+        assert!(!e.contains(MMPROJ_BUTTON) && !e.contains(".."), "{e}");
+        // 只有 Qwen3.6 35B（選配包）：缺看圖檔時也給下載按鈕，存到 35B 主檔旁邊
+        for n in [q4, "mmproj-Qwen4-35B-A3B-F16.gguf"] {
+            std::fs::remove_file(llm.join(n)).unwrap();
+        }
         std::fs::write(llm.join("Qwen3.6-35B-A3B-heretic.gguf"), b"").unwrap();
         let e = c.model_files("adult_vision@35b", None).unwrap_err().0;
         assert!(e.contains(MMPROJ_BUTTON) && e.contains("mmproj-Qwen3.6-35B"), "{e}");

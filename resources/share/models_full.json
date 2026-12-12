@@ -28,20 +28,6 @@
     "note": null
   },
   {
-    "path": "LLM/Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-IQ3_M.gguf",
-    "size": 5615267104,
-    "sha256": "88cce3a5c2793a801e1c3f9b7ec4eaaa8d4c68ad2017718b517b6d019281eaea",
-    "url": "https://huggingface.co/DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-GGUF/resolve/d5f3139249b7ee2535c20ab81125c9a6ab0c4915/Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-IQ3_M.gguf",
-    "note": null
-  },
-  {
-    "path": "LLM/Qwen3.5-9B-Defiant-Fable-mmproj-F16.gguf",
-    "size": 918166080,
-    "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
-    "url": "https://huggingface.co/DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-GGUF/resolve/d5f3139249b7ee2535c20ab81125c9a6ab0c4915/mmproj-F16.gguf",
-    "note": null
-  },
-  {
     "path": "LLM/Qwen3-Embedding-0.6B-Q8_0.gguf",
     "size": 639150592,
     "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
@@ -60,6 +46,27 @@
     "size": 899283072,
     "sha256": "c8e702344a81f8c226a914aa980ed6e1f604bce9374f1fed8e65c896908af414",
     "url": "https://huggingface.co/SC117/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-APEX-GGUF/resolve/313e55f61a045dd18ac023d28fe845ee35988a5d/mmproj-Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-APEX-F16.gguf",
+    "note": null
+  },
+  {
+    "path": "LLM/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf",
+    "size": 20516282464,
+    "sha256": "7cfc30e5159a67346061c2084cf4e65f068b2b0ad17c12f255903767acdf317f",
+    "url": "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/4506910f25535c114bb2139213518677e6c1335e/UD-IQ4_XS/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf",
+    "note": null
+  },
+  {
+    "path": "LLM/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00002-of-00002.gguf",
+    "size": 11520258240,
+    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+    "url": "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/4506910f25535c114bb2139213518677e6c1335e/UD-IQ4_XS/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00002-of-00002.gguf",
+    "note": null
+  },
+  {
+    "path": "LLM/mmproj-Qwen4-35B-A3B-F16.gguf",
+    "size": 899283200,
+    "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+    "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-F16.gguf",
     "note": null
   },
   {
@@ -1277,6 +1284,20 @@
     "size": 21025440,
     "sha256": "df5ed7fa15f4c628ad6cb3539d9cd16d68f198df9cd1e07740e9bd7b162c954b",
     "url": "https://www.modelscope.cn/models/gordonz/Excellent-Loras-for-MossImage/resolve/c643d94097abd44b6f2f4b066647ad0d7a6d44ba/4B%E6%96%87%E6%9C%AC%E7%BC%96%E7%A0%81%E9%80%82%E9%85%8D%E5%99%A8/mossImage4BTextEncoder_1600Fit.safetensors",
+    "note": null
+  },
+  {
+    "path": "LLM/Llama-Joycaption-Beta-One-Hf-Llava-Q4_K_M.gguf",
+    "size": 4920735936,
+    "sha256": "e8ae55dd07e61d541ab741d6ed63e7810192cea65d7ef8cda69b2a99fb06dc15",
+    "url": "https://huggingface.co/cinnabrad/llama-joycaption-beta-one-hf-llava-mmproj-gguf/resolve/ac4397064c13d6695566ed8e01ffaefe09b0d29e/Llama-Joycaption-Beta-One-Hf-Llava-Q4_K_M.gguf",
+    "note": null
+  },
+  {
+    "path": "LLM/llama-joycaption-beta-one-llava-mmproj-model-f16.gguf",
+    "size": 877771808,
+    "sha256": "94002cb5c354c7c9e538e64f37d593db9eceeca2e94573bae6cd3b2bd8bb1952",
+    "url": "https://huggingface.co/cinnabrad/llama-joycaption-beta-one-hf-llava-mmproj-gguf/resolve/ac4397064c13d6695566ed8e01ffaefe09b0d29e/llama-joycaption-beta-one-llava-mmproj-model-f16.gguf",
     "note": null
   }
 ]

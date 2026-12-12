@@ -20,7 +20,30 @@ export function canInstall(s) {
     && !["checking", "downloading", "installing"].includes(s.phase);
 }
 
+let announced = "";
+async function welcome(version) {
+  const box = F("releaseWelcome");
+  if (!box || version !== "26.1212.8" || announced === version) return;
+  announced = version;
+  const key = "paintdeck.release." + version;
+  try { if (localStorage.getItem(key)) return; } catch {}
+  F("releaseVersion").textContent = version;
+  F("releaseDismiss").onclick = () => { box.hidden = true; };
+  box.hidden = false;
+  try { localStorage.setItem(key, "1"); } catch {}
+  const label = F("releaseDeps");
+  try {
+    const plugins = await api("/api/plugins/status");
+    const missing = [["steppe","Steppe"],["artist_mixer","Artist Mixer"]]
+      .filter(([k])=>!plugins[k]?.loaded).map(([,name])=>name);
+    label.textContent = !plugins.online ? "ComfyUI 尚未連線，連線後才能檢查選配節點。"
+      : missing.length ? missing.join("、")+" 尚未載入，可在對應功能補裝並重啟 ComfyUI。"
+      : "Steppe 和 Artist Mixer 節點已載入。";
+  } catch { label.textContent = "暫時無法確認選配節點，請檢查 ComfyUI 連線。"; }
+}
+
 function paint(s) {
+  void welcome(s.current_version);
   state = s;
   F("updateVersion").textContent = s.current_version;
   F("updateAuto").checked = s.enabled && s.auto_check;

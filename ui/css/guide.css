@@ -1,0 +1,113 @@
+/* Minerva's moonlit atelier */
+#mg-home,#mg-card {
+  --gold:#f4ce87; --ivory:#fff2d6;
+  color:var(--ivory); font:15px/1.65 system-ui,sans-serif;
+  background:#111623; border:1px solid #ccab6d; border-radius:14px;
+  box-shadow:0 20px 85px #0009, inset 0 0 0 4px #181725,inset 0 0 0 5px #bf95564a;
+  padding:0; isolation:isolate; color-scheme:dark;
+}
+#mg-home {margin:auto;width:min(1000px,95vw);height:min(630px,92dvh);max-width:none;max-height:none;overflow:hidden}
+#mg-home[open] {display:flex;flex-direction:column;justify-content:space-between}
+#mg-home::backdrop {background:#040712bb;backdrop-filter:blur(6px)}
+#mg-home::after {content:"";position:absolute;inset:9px;border:1px solid #ffda9159;border-radius:7px;pointer-events:none}
+.mg-scene,.mg-room,.mg-scene canvas,.mg-shade {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.mg-scene {z-index:-1;overflow:hidden;pointer-events:auto}
+.mg-room {background:#101926 url(../guide/studio.png) center / cover}
+.mg-hero,.mg-face {background:url(../guide/minerva.png) 0 top / 300% auto no-repeat}
+.mg-hero {position:absolute;width:min(46%,46vh);height:100%;top:6%;left:73.5%;transform:translateX(-50%);filter:drop-shadow(0 5px 14px #06062080)}
+.mg-win .mg-hero {background-position:100% 0}
+.mg-shade {background:linear-gradient(90deg,#0c0e1df5,#101424cf 36%,transparent 66%),linear-gradient(0deg,#0c0b18eb,transparent 26%,transparent 83%,#0a0c1c69)}
+.mg-top,.mg-base,.mg-actions,.mg-head,.mg-name {display:flex;align-items:center;gap:10px}
+.mg-top,.mg-base {justify-content:space-between;padding:18px 3.6%;color:var(--gold);font:600 13px Georgia,serif}
+#mg-home button,#mg-card button,#mg-card a {
+  appearance:none;cursor:pointer;font:inherit;font-size:14px;letter-spacing:.04em;font-weight:550;
+  background:#111829ba;border:1px solid #dfc19475;border-radius:6px;padding:9px 17px;
+  text-decoration:none;color:#ffebc4;line-height:1.5;transition:background .2s,box-shadow .2s;
+}
+#mg-home :is(.mg-base,.mg-top) button,#mg-card .mg-head button {padding:5px 8px;background:transparent;border-color:transparent;font:13px system-ui,sans-serif}
+:is(#mg-home,#mg-card) button.mg-gold {background:linear-gradient(120deg,#ffe2a4,#e3b469);color:#311d13;border-color:#ffe6b3;box-shadow:inset 0 0 0 2px #83552944,0 4px 18px #eba7591c}
+:is(#mg-home,#mg-card) button:hover,#mg-card a:hover {box-shadow:0 0 0 1px #ffe4ac,0 0 17px #f0b54c66}
+:is(#mg-home,#mg-card) button:focus-visible {outline:2px solid white;outline-offset:3px}
+.mg-copy {padding:12px 0 12px 7%;width:49%;overflow:auto;scrollbar-width:thin}
+.mg-kicker,.mg-name span {font:12px Georgia,serif;color:var(--gold);letter-spacing:.23em}
+#mg-home h2 {font:600 clamp(32px,5vw,64px)/1.24 "Noto Serif TC","PMingLiU",Georgia,serif;color:#fff0ca;letter-spacing:.09em;margin:13px 0 32px;text-shadow:0 2px 26px #ffba6233}
+.mg-name {font-size:15px;color:var(--gold);letter-spacing:.12em}
+.mg-name::after {content:"";height:1px;flex:1;background:linear-gradient(90deg,#c8a76d99,transparent)}
+#mg-home p {margin:10px 0 26px;font-size:17px;line-height:1.95;text-wrap:pretty;max-width:21em}
+.mg-actions {flex-wrap:wrap}
+.mg-proof {float:right;width:32%;aspect-ratio:1;object-fit:contain;margin:0 0 12px 16px;background:#080917;border:1px solid var(--gold);padding:4px;transform:rotate(3deg)}
+.mg-win .mg-actions {clear:both}
+#mg-card {position:fixed;z-index:48;width:min(380px,calc(100vw - 16px));padding:18px;max-height:calc(100dvh - 16px);overflow:auto;background:radial-gradient(at 0 0,#34304b,transparent 70%),#111521}
+.mg-head button {margin-left:auto}
+.mg-face {width:58px;height:58px;flex:none;background-size:427% auto;background-position:50% 2%;border-radius:50%;border:1px solid #e9c382;background-color:#141725}
+#mg-card h3 {font:600 19px/1.4 system-ui;margin:4px 0;color:var(--ivory)}
+#mg-card .mg-name {font:12px system-ui}
+#mg-card p {margin:12px 0 16px;font-size:15px}
+#mg-card .mg-actions {gap:6px;justify-content:flex-end}
+#mg-card .mg-actions button,#mg-card a {padding:7px 10px;font-size:13px}
+#mg-card .mg-actions button:first-child {margin-right:auto;border-color:transparent;background:none}
+#mg-ring {position:fixed;pointer-events:none;z-index:47;border-radius:7px;border:2px solid #ffdd99;box-shadow:0 0 0 100vmax #05081666,0 0 20px #ffce6e99}
+#mg-ring::before,#mg-ring::after {content:"✦";position:absolute;color:#fff0bd;font:22px/1 serif;top:-13px;right:-10px;text-shadow:0 0 9px #ffac40}
+#mg-ring::after {inset:auto auto -12px -10px}
+@keyframes mg-iris {from {clip-path:circle(0 at 73% 40%)} to {clip-path:circle(110% at 73% 40%)}}
+@keyframes mg-arrive {from {opacity:0;translate:20px 12px;filter:blur(6px)}}
+@keyframes mg-ink {from {opacity:0;translate:0 9px}}
+@keyframes mg-gleam {to {opacity:.48;transform:rotate(90deg)}}
+@keyframes mg-land {from {opacity:0;rotate:-9deg;translate:0 -24px}}
+#mg-home[open]:not(.mg-still) .mg-scene {animation:mg-iris .95s cubic-bezier(.2,.68,.22,1) both}
+#mg-home[open]:not(.mg-still) .mg-hero {animation:mg-arrive .84s .1s both}
+#mg-home[open]:not(.mg-still) .mg-copy>:not(img),#mg-card:not(.mg-still) .mg-head {animation:mg-ink .52s .16s both}
+#mg-home[open]:not(.mg-still) .mg-copy p {animation-delay:.36s}
+#mg-home[open]:not(.mg-still) .mg-actions {animation-delay:.5s}
+#mg-home[open]:not(.mg-still) .mg-proof {animation:mg-land .65s .35s both}
+#mg-ring:not(.mg-still)::before,#mg-ring:not(.mg-still)::after {animation:mg-gleam 1.6s ease-in-out infinite alternate}
+@media(max-width:780px){#guideBtn{display:none}}
+@media(max-width:652px){
+  #mg-home {height:min(790px,96dvh)}
+  .mg-hero {width:min(70%,35dvh);left:50%;top:4%}
+  .mg-shade {background:linear-gradient(0deg,#0a0d1c 32%,#0c1122ef 43%,transparent 64%)}
+  .mg-copy {margin-top:auto;padding:16px 7% 0;width:100%;max-height:59%;background:linear-gradient(transparent,#0b1021dc 22%)}
+  #mg-home h2 {margin:6px 0 12px}
+  #mg-home p {font-size:15px;margin:8px 0 14px;line-height:1.65}
+  .mg-top,.mg-base {padding:16px 5%}
+  #mg-home button {padding:8px 10px;font-size:13px}
+  .mg-proof {width:25%}
+}
+@media(max-height:500px){.mg-top,.mg-base{padding-block:10px}#mg-home h2{margin:4px 0;font-size:28px}#mg-home p{margin:6px 0;font-size:14px}}
+.mg-count {color:var(--gold);font-variant-numeric:tabular-nums}
+#mg-card [hidden] {display:none}
+#mg-home .mg-scene {clip-path:inset(0 round 14px)}
+@media (min-width:653px) and (max-height:650px){.mg-hero{width:min(46%,57vh)}}
+.mg-copy {overflow-x:hidden;padding-right:12px}
+.mg-proof {margin-right:6px}
+
+/* The canvas retains the sprite's coordinate system, including on narrow screens. */
+.mg-hero.mg-live,.mg-face.mg-live {background-image:none;overflow:hidden}
+.mg-hero .mg-actor,.mg-face .mg-actor {display:block;position:static;width:100%;height:auto}
+.mg-face {overflow:hidden}
+.mg-play .mg-hero {pointer-events:auto;cursor:pointer;touch-action:pan-y}
+.mg-play.mg-pose1 .mg-hero {background-position:50% top}
+.mg-play.mg-pose2 .mg-hero {background-position:100% top}
+#mg-home.mg-play .mg-hint {color:#ddcdb8;font-size:14px;margin:22px 0 10px}
+#mg-home.mg-play .mg-quote {min-height:3.9em;margin:0 0 12px}
+#mg-home .mg-base button[data-act=play] {color:var(--gold);border:1px solid #d7ac6c66;background:#100f1ca1}
+@media(max-width:652px){
+  #mg-home .mg-base {gap:2px;padding-inline:12px}
+  #mg-home .mg-base button {padding:6px;font-size:12px}
+  #mg-home.mg-play .mg-copy {padding-top:8px;max-height:56%}
+  #mg-home.mg-play .mg-hint {margin:8px 0}
+}
+
+.mg-lessons {display:grid;gap:9px;grid-template-columns:1fr 1fr}
+#mg-home .mg-lessons button {text-align:left;padding:12px 8px}
+#mg-home .mg-lessons button:hover {background:#403348}
+#mg-home.mg-index .mg-copy {width:54%}
+#mg-home.mg-index .mg-hero {background-position:50% top}
+#mg-card .mg-readout:not(:empty){margin:0 0 14px;padding:9px 12px;border-left:2px solid #d8b575;color:#f9d797;background:#060c1996;font-size:13px;overflow-wrap:anywhere}
+#mg-card .mg-readout button {display:block;margin-top:6px;text-align:left;padding:6px 8px;font:13px/1.5 monospace}
+#mg-home:not(.mg-play) .mg-actions button {padding:9px 12px}
+@media(max-width:652px){
+  #mg-home.mg-index .mg-copy {width:100%}
+  #mg-home .mg-lessons button {font-size:12px;padding:8px}
+  #mg-home:not(.mg-play) .mg-actions button {padding:7px}
+}

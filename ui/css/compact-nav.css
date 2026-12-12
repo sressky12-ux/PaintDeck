@@ -1,0 +1,63 @@
+/* 窄視窗導覽與版面修正（維持寬視窗原樣，不改 app.css） */
+
+/* 頂列窄視窗（top-tight / 備案 media query）：保留 #statusMore（⋯）小型可點入口，並從展開面板開系統狀態 */
+.top .wctl { flex: none; }
+
+#statusSysBtn {
+  display: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--ph-amber);
+  text-align: left;
+  cursor: pointer;
+}
+#statusSysBtn:hover { text-decoration: underline; text-decoration-color: var(--ph-dim); }
+
+.top.top-tight #statusStrip { gap: .3rem; padding: .3rem .4rem; }
+.top.top-tight #statusStrip > #statusMore {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  line-height: 1;
+}
+.top.top-tight #statusSysBtn { display: inline-flex; align-items: center; }
+
+@media (max-width: 1180px) {
+  .top:not(.top-fit) #statusStrip { gap: .3rem; padding: .3rem .4rem; }
+  .top:not(.top-fit) #statusStrip > #statusMore {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    line-height: 1;
+  }
+  .top:not(.top-fit) #statusSysBtn { display: inline-flex; align-items: center; }
+}
+
+@media (max-width: 900px) {
+  #statusDetails .st-ram,
+  #statusDetails .st-disk { display: inline; }
+}
+
+/* 生成頁模式列：收窄時可水平捲動看到第一個與最後一個，不因 justify-content: center 裁掉左側 */
+#stageModes {
+  justify-self: safe center;
+  justify-content: safe center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#modeSeg.piano.row {
+  justify-content: safe center;
+}
+#page-gen:not(.stage-split) #modeSeg.piano.row,
+#page-gen:not(.stage-split) #modeSeg.piano.row button {
+  flex: 0 0 auto;
+}
+
+/* 漫畫台結果格：窄容器下不被 330px 下限撐爆 */
+.cm-runs { grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); }
+.cm-run { min-width: 0; }

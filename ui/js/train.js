@@ -334,7 +334,7 @@ function step3() {
         + (p.kind === "style" ? "煉畫風：畫風、畫師、品質這類詞會拿掉（留著，這些詞就會把畫風分走）。" : p.kind === "character" ? "煉角色：角色名不寫，交給觸發詞。" : "")
         : "用站內的語言模型看圖寫一小段英文。第一次要載入模型，約 1～2 分鐘。" + (f && f.video ? "影片目前要自己寫：講內容、動作、鏡頭怎麼動。" : "")),
       !tags ? el("div", { class: "muted sm", style: "margin-bottom:6px" },
-        "看圖寫描述會走「設定 → API 頁對照表」的 caption 連線（支援本機 9B／35B 或外接看圖 API）。",
+        "看圖寫描述會走「設定 → API 頁對照表」的 caption 連線（支援本機 35B 或外接看圖 API）。",
         el("button", { class: "akey sm", type: "button", style: "margin-left:6px", onclick: () => { if (app.go) app.go("settings"); } }, "前往 API 設定")) : null,
       el("div", { class: "toolbar" },
         el("button", { class: "akey", type: "button", disabled: running || !empty, onclick: () => go(true) }, empty ? `寫還沒寫的 ${empty} 張` : "每張都寫好了"),

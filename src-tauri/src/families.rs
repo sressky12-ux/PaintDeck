@@ -771,6 +771,11 @@ pub fn detect(path: &Path) -> &'static str {
     cached(path).family
 }
 
+/// 這個檔是不是 MiniMax H3 影片模型／LoRA（看檔頭、有快取）
+pub fn is_h3(path: &Path) -> bool {
+    cached(path).h3
+}
+
 /// SDXL 微調的子標籤："Pony"、"Illustrious"、"NoobAI"、"Animagine"。
 /// 只在 [`detect`] 是 sdxl、而且檔頭 metadata 看得出來時才有（看不出來很正常，不要當必要條件）
 pub fn sublabel(path: &Path) -> Option<&'static str> {

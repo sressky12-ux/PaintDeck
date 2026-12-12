@@ -86,12 +86,13 @@ pub async fn stop(State(app): State<Shared>) -> ApiResult {
 /// 升級換模型做完的記號（在 data 資料夾）：有這個檔就不再做
 pub const RETIRE_MARK: &str = "llm_switch_2610.done";
 
-/// 2026-10-30 使用者：「把PE版的改寫模型在下一個版本直接砍掉，砍死，再也不見，半強迫的使用Qwen 通用的9B模型。
-/// 然後讓下一個更新的人，自動把舊模型真刪除，換新的上去。」升級後開站時做一次：
+/// 2026-10-30 使用者：「把PE版的改寫模型在下一個版本直接砍掉，砍死，再也不見……讓下一個更新的人，自動把舊模型真刪除」。
+/// 升級後開站時做一次：
 /// 1. 站找得到的官方 PE（LLM 資料夾＋外部模型資料夾）真刪除
-/// 2. 用過 AI 改寫（有 PE 或任何通用模型）卻沒有 Defiant Fable 9B：照安裝清單下載「AI 改寫、生圖助手」包缺的語言模型檔
-///    （使用者選「一律換成新 9B」：只有 35B 的人也下載）。從沒裝過改寫的人不硬塞 6GB，用到時改寫框會叫他去下載
-/// 3. 新 9B 下載核對完才真刪程式以前發的 Huihui 9B；下載失敗就留著舊的，下次開站再試
+/// 2. 已經有 Defiant Fable 9B 的人，程式以前發的 Huihui 9B 也真刪除
+///
+/// 2026-12-12 起 9B 退場、AI 改寫包換成 Qwen4 35B（約 33GB），這裡不再自動下載語言模型：PE 刪了又沒有別的通用模型，
+/// 就叫使用者去「安裝與修復」或 API 頁。Defiant Fable 9B 由使用者在精靈裡自己按刪（setup.rs NINE_B_LEFTOVERS）。
 ///
 /// 全部做完寫 data\llm_switch_2610.done。進度放在 AI 改寫狀態的 retire（/api/state 的 pe.retire），網頁在改寫框裡顯示
 pub async fn retire_old_models(app: Shared) {
@@ -116,56 +117,13 @@ pub async fn retire_old_models(app: Shared) {
     }
     let (freed, mut fails) = remove_all(&plan.pe);
     let gone = if plan.pe.is_empty() { String::new() } else { format!("以前的官方 PE 改寫模型已經不再支援，刪掉了（空出 {}）。", gb(freed)) };
-    let wanted: Vec<_> = if plan.had_llm && !plan.has_fable {
-        crate::setup::llm_pack_files(&app.paths.res).into_iter().filter(|f| !core.has_file(&f.0)).collect()
-    } else {
-        vec![]
-    };
-    let mut changed = !plan.pe.is_empty();
-    if !wanted.is_empty() {
-        changed = true;
-        let size = gb(wanted.iter().map(|f| f.1).sum());
-        let head = if plan.old.is_empty() {
-            format!("{gone}AI 改寫改用新的通用 9B（Qwen3.5 Defiant Fable），正在自動下載（約 {size}）；下載好會自動換上。")
-        } else {
-            format!("{gone}AI 改寫改用新的通用 9B（Qwen3.5 Defiant Fable），正在自動下載（約 {size}）；下載好會自動換上，舊的 9B 也會刪掉。")
-        };
-        let ids: Vec<u64> = wanted
-            .into_iter()
-            .map(|(name, size, url, sha)| super::api_models::download_to(url, core.models.join(&name), size, sha))
-            .collect();
-        loop {
-            let (done, total, over, errs) = super::api_models::progress_of(&ids);
-            if !errs.is_empty() && over {
-                let errs = errs.join("；");
-                // 只剩官方 PE 的人，PE 已經刪了：別說「舊的先留著」，講清楚現在改寫不能用
-                let msg = if core.model_files("adult", None).is_ok() {
-                    format!("{gone}新的通用 9B 下載失敗：{errs}。舊的模型先留著，下次開啟繪匣會再試；也可以到「安裝與修復」勾「AI 改寫、生圖助手」補下載。")
-                } else {
-                    format!("{gone}新的通用 9B 下載失敗：{errs}。下載好之前 AI 改寫不能用；下次開啟繪匣會自動再試，也可以到「安裝與修復」勾「AI 改寫、生圖助手」補下載。")
-                };
-                app.pe.set_retire(json!({"phase": "error", "msg": msg}));
-                return;
-            }
-            if over {
-                break;
-            }
-            let pct = (done * 100).checked_div(total).unwrap_or(0);
-            app.pe.set_retire(json!({"phase": "downloading", "msg": head, "pct": pct}));
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        }
-    }
-    // 新 9B 到位（或本來就有）：程式以前發的 Huihui 9B 也刪掉
-    let after = core.retire_plan();
-    if after.has_fable && !after.old.is_empty() {
-        changed = true;
-        // 下載那幾分鐘使用者可能自己用了改寫，llama-server 正載著舊 9B 就刪不掉：先關（正在改寫會等它寫完）
+    if plan.has_fable && !plan.old.is_empty() {
         let loaded = core.read_state().get("model").and_then(Value::as_str).map(str::to_string);
-        let is_old = |m: &str| after.old.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(m)));
+        let is_old = |m: &str| plan.old.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(m)));
         if loaded.as_deref().is_some_and(is_old) {
             let _ = app.pe.stop("舊的 9B 要刪掉了").await;
         }
-        fails.extend(remove_all(&after.old).1);
+        fails.extend(remove_all(&plan.old).1);
     }
     if !fails.is_empty() {
         app.pe.set_retire(json!({"phase": "error", "msg": format!(
@@ -177,11 +135,11 @@ pub async fn retire_old_models(app: Shared) {
     if let Err(e) = std::fs::write(&mark, b"") {
         eprintln!("寫入 {} 失敗：{e}", mark.display());
     }
-    if changed {
-        let msg = if after.has_fable {
-            format!("{gone}AI 改寫已經換成新的通用 9B（Qwen3.5 Defiant Fable）。")
-        } else {
+    if !plan.pe.is_empty() {
+        let msg = if core.model_files("adult", None).is_ok() {
             format!("{gone}AI 改寫照樣用你的通用模型。")
+        } else {
+            format!("{gone}AI 改寫要換通用模型：到「安裝與修復」勾「AI 改寫、生圖助手」（Qwen4 35B，約 33GB，要 32GB 記憶體），或在 API 頁接外部模型。")
         };
         app.pe.set_retire(json!({"phase": "done", "msg": msg}));
     }
@@ -344,4 +302,17 @@ mod tests {
         assert_eq!(read(&node.join("pe_core.py")), "# my own edit\n");
         std::fs::remove_dir_all(base).unwrap();
     }
+}
+
+pub async fn joycaption(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let core = app.pe.core().ok_or_else(|| super::bad("本機模型服務未就緒"))?;
+    if b["check"] == true {
+        return ok(json!({"model": core.model_files("joy", None).is_ok(), "server":core.bin.is_file()}));
+    }
+    let name = b["name"].as_str().ok_or_else(|| super::bad("請選一張圖片"))?;
+    let rid = b["rid"].as_str().filter(|v| !v.is_empty()).ok_or_else(|| super::bad("缺少請求編號"))?;
+    let prompt = b["prompt"].as_str().filter(|v| !v.trim().is_empty()).unwrap_or("Write a detailed descriptive caption for this image.");
+    let caption = app.pe.joycaption(rid, name.to_owned(), prompt).await.map_err(super::bad)?;
+    if caption.is_empty() { return Err(super::bad("沒有收到描述，請再試一次")); }
+    ok(json!({"prompt":caption}))
 }

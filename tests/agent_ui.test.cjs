@@ -68,6 +68,7 @@ test('只寫詞沒選繪圖模型也能送；動手做仍會提醒', async () =>
   const sent = [], warnings = [];
   const nodes = { agGo: { disabled: false }, agSay: { value: '幫我寫橘貓' } };
   const context = vm.createContext({
+    prepareLocal: async (feature,brain) => feature === 'agent' && brain === '9b',
     S: { id: 'test', settings: { mode: 'prompt', brain: '9b' } }, att: [],
     F: (id) => nodes[id], api: async (url, options) => { sent.push({ url, body: options.json }); return { queued: true }; },
     toast: (text, type) => { if (type === 'err') warnings.push(text); }, paintAtt() {},

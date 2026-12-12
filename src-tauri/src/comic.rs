@@ -2,8 +2,8 @@
 //! 2026-10-25 起可以叫本機 35B 把「這段劇情」拆成每一格（`script_messages`／`parse_script`；使用者指定用 35B），
 //! 排好的東西一樣是普通欄位，可以再自己改。
 //!
-//! 2026-10-20 起只剩 MOSS-Image 一條路（使用者：「都只讓 MOSS 用就好」）。以前還有「Anima 畫整頁、每格留白框 → Qwen 2.1 多圖參考填字」，
-//! 跟 Qwen 2.1 一次畫完兩條，都拿掉了（design\漫畫頁提示詞設計.md 有當時的五輪實測）。MOSS 2026-10-17 實測：四格、三句繁中台詞＋狀聲詞一次全對。
+//! 畫整頁的模型：沒指定用 MOSS-Image（2026-10-17 實測四格、三句繁中台詞＋狀聲詞一次全對）；2026-12-12 起「用生成頁目前的設定」
+//! 可以換成 Qwen 2.1、Krea 2、MiniMax H3 Image（一樣整頁連字），或 Anima、SDXL（對話框留白 → Qwen 2.1 填字，design\漫畫頁提示詞設計.md 流程 A）。
 //! 這裡放不碰網路的部分：版型、組提示詞、作品存檔。執行在 server\api_comic.rs。
 //! 作品存在 data\comic\projects\<id>.json（不動 anima.db）。舊作品檔裡的 flow／rating／tags／auto_fill 欄位留著，程式不再讀。
 use crate::director::{new_id, tx, valid_id, write_atomic};
@@ -785,6 +785,17 @@ pub fn panel_who(c: &Value, names: &[String]) -> Vec<String> {
 }
 
 /// MOSS-Image 一次畫完整頁＋字。cast＝角色外貌（角色卡一張一句＋自由寫的外貌）
+pub fn single_prompt(p: &Value, panel: &Value) -> Result<String, String> {
+    let what = field(panel, "what");
+    if what.is_empty() { return Err("請先寫這一格的畫面".into()); }
+    let names = panel_who(panel, &char_names(p));
+    let mut parts = vec![field(p, "trigger"), "single illustration, no text, no panels, no speech bubbles".into(),
+        field(panel, "shot"), what];
+    parts.extend(chars(p).iter().filter(|c| names.contains(&field(c, "name"))).map(char_sentence));
+    parts.extend([field(p, "cast"), field(p, "light"), field(p, "mood")]);
+    Ok(parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
+}
+
 pub fn moss_page(p: &Value) -> Result<String, String> {
     let (desc, slots) = layout_of(p)?;
     let list = p["panels"].as_array().cloned().unwrap_or_default();
@@ -837,6 +848,106 @@ pub fn moss_page(p: &Value) -> Result<String, String> {
     Ok(if trig.is_empty() { body } else { format!("{}. {body}", trig.trim_end_matches(['.', ','])) })
 }
 
+// ================================================================ 其他模型畫整頁（2026-12-12 使用者：「漫畫功能做兼容優化，能用其他模型畫」）
+/// 漫畫台畫得了整頁的家族＝繪匣內建預設參數的那幾家（生圖工作流、SD1.5、FLUX 這類不收）
+pub fn page_family_ok(fam: &str) -> bool {
+    crate::families::BUILTIN.contains(&fam)
+}
+
+/// 會把台詞直接畫進圖裡的家族：整頁連字一次畫完。其他（Anima、SDXL）字會畫壞，對話框留白，之後用 Qwen 2.1 填字
+pub fn draws_text(fam: &str) -> bool {
+    use crate::families::{KREA2, MMIMG, MOSS, QWEN21};
+    matches!(fam, MOSS | QWEN21 | KREA2 | MMIMG)
+}
+
+/// 照家族組整頁提示詞：會寫字的家族用 moss_page 的散文；Anima／SDXL 用 tag 開頭＋每格一句、只留空白對話框
+pub fn page_prompt(p: &Value, fam: &str) -> Result<String, String> {
+    if draws_text(fam) {
+        moss_page(p)
+    } else {
+        tag_page(p)
+    }
+}
+
+/// Anima／SDXL 的整頁（design/漫畫頁提示詞設計.md 流程 A 步驟 1，2026-10 實測 Anima 分格 51/52、大白框 4/4）：
+/// 整頁共用的寫 tag，每格不同的寫句子；每格有台詞就留一個大白框（只寫 tag 時框太小，填不下字）。狀聲詞留給填字
+pub fn tag_page(p: &Value) -> Result<String, String> {
+    let (desc, slots) = layout_of(p)?;
+    let list = p["panels"].as_array().cloned().unwrap_or_default();
+    let brk = breaks(p);
+    let talk = slots.iter().enumerate().any(|(i, _)| list.get(i).is_some_and(|c| has_scene(c) && !field(c, "line").is_empty()));
+    let mut tags = vec![];
+    let trig = field(p, "trigger");
+    if !trig.is_empty() {
+        tags.push(trig.trim_end_matches(['.', ',']).to_string());
+    }
+    tags.push("masterpiece, best quality, comic, border, motion lines".to_string());
+    if talk {
+        tags.push("speech bubble, blank speech bubble".to_string());
+    }
+    let mut sent = vec![format!("{},", tags.join(", "))];
+    let cast = cast_text(p);
+    if !cast.is_empty() {
+        sent.push(cast);
+    }
+    sent.push(format!("A {} full-color manga page with {desc}, separated by thin black borders with white gutters, read from right to left.", page_shape(p)));
+    for (i, (slot, _)) in slots.iter().enumerate() {
+        let c = list.get(i).unwrap_or(&Value::Null);
+        if !has_scene(c) {
+            continue;
+        }
+        let shot = field(c, "shot");
+        let shot = if shot.is_empty() { "a medium shot".to_string() } else { shot };
+        let mut s = format!("In the {slot}, {shot} shows {}", field(c, "what").trim_end_matches(['.', ',']));
+        if !field(c, "line").is_empty() {
+            s.push_str(&format!(", with a large blank white speech bubble at the {} of the panel", bubble(&field(c, "bubble")).0));
+        }
+        if brk.get(i) == Some(&true) {
+            s.push_str(", the character bursting out of the panel border over the gutter");
+        }
+        sent.push(sentence(&s));
+    }
+    let light = field(p, "light");
+    if !light.is_empty() {
+        sent.push(sentence(&light));
+    }
+    let mood = field(p, "mood");
+    let mood = if mood.is_empty() { "lively".to_string() } else { mood };
+    sent.push(format!("The page has a {mood} mood with saturated colors and clean anime line art."));
+    Ok(sent.join(" "))
+}
+
+/// 留白對話框的整頁交給 Qwen 2.1 填字（設計稿流程 A 步驟 2，實測 12/12 字正確）。這頁沒有台詞也沒有狀聲詞＝None
+pub fn fill_prompt(p: &Value) -> Result<Option<String>, String> {
+    let (_, slots) = layout_of(p)?;
+    let list = p["panels"].as_array().cloned().unwrap_or_default();
+    let (mut lines, mut sfx) = (vec![], vec![]);
+    for (i, (_, zh)) in slots.iter().enumerate() {
+        let c = list.get(i).unwrap_or(&Value::Null);
+        if !has_scene(c) {
+            continue;
+        }
+        let line = field(c, "line");
+        if !line.is_empty() {
+            lines.push(format!("{zh}{}的對話框寫「{line}」", bubble(&field(c, "bubble")).1));
+        }
+        let s = field(c, "sfx");
+        if !s.is_empty() {
+            sfx.push(format!("在{zh}加上粉紅色手寫風格的大字日文狀聲詞「{s}」。"));
+        }
+    }
+    if lines.is_empty() && sfx.is_empty() {
+        return Ok(None);
+    }
+    let mut out = String::from("在<image1>上加字，畫面其他部分保持不變。");
+    if !lines.is_empty() {
+        out.push_str(&format!("對話框寫黑色直排繁體中文：{}。如果那個位置沒有空白對話框，就加一個白色橢圓對話框再寫。", lines.join("；")));
+    }
+    out.push_str(&sfx.concat());
+    out.push_str("沒有用到的空白對話框拿掉，補成跟周圍一樣的畫面。");
+    Ok(Some(out))
+}
+
 /// 寫好的格數（版型範圍內、有內容的格；切到格數少的版型時，多出來的格會留著但不算）
 pub fn filled_panels(p: &Value) -> usize {
     let Ok((_, slots)) = layout_of(p) else { return 0 };
@@ -846,7 +957,7 @@ pub fn filled_panels(p: &Value) -> usize {
 
 // ================================================================ AI 排分鏡（35B）
 /// 給 35B 的系統提示：把一頁的劇情拆成每一格。回傳一定要是 JSON，欄位跟手寫的一模一樣。
-pub const SYSTEM_SCRIPT: &str = r#"You lay out ONE page of a manga for an AI image model (MOSS-Image) that draws the entire page, panels and lettering included, in a single image. You are given the panel layout, the fixed character descriptions, the lighting, the mood, and the story this page must tell. Split it into panels, in reading order, and write what each panel shows.
+pub const SYSTEM_SCRIPT: &str = r#"You lay out ONE page of a manga for an AI image model that draws the entire page, all panels at once, in a single image. You are given the panel layout, the fixed character descriptions, the lighting, the mood, and the story this page must tell. Split it into panels, in reading order, and write what each panel shows.
 
 Return JSON only. No prose, no explanation, no code fences.
 
@@ -857,7 +968,7 @@ Rules:
 - "shot" must be one of: a wide shot, a full-body view, a cowboy shot, a medium shot, a close-up, an extreme close-up, a low-angle view, a high-angle view, a first-person point-of-view shot, a side view, a dynamic wide shot.
 - "what" is ONE short English phrase describing who is where, what they are doing and how the picture is composed. Visible physical things only. Never repeat hair, clothing or body details already listed in the character descriptions. Never write text, signs, captions, speech or letters in this field. When named characters are given, call them by their exact names in this field.
 - "who" lists the exact names of the named characters visible in the panel, [] when none of them appears.
-- "line" is the spoken dialogue inside the speech bubble, in Traditional Chinese (Taiwan usage), 8 characters or fewer when the panel is small. Use "" when nobody speaks.
+- "line" is the spoken dialogue inside the speech bubble, written in Traditional Chinese characters (Taiwan usage) even though the sound effects are Japanese; never Japanese kana. 8 characters or fewer when the panel is small. Use "" when nobody speaks.
 - "bubble" is where the bubble sits: top left, top right, top, left side, right side, or bottom.
 - "sfx" is a short Japanese onomatopoeia drawn as a large hand-lettered sound effect, or "".
 - Every panel is a different moment or a clearly different angle. Do not repeat the same composition.
@@ -1005,7 +1116,7 @@ impl Store {
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
             .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
-            .map(|p| json!({"id": p["id"], "title": p["title"], "updated": p["updated"], "layout": p["layout"]}))
+            .map(|p| json!({"id": p["id"], "title": p["title"], "updated": p["updated"], "layout": p["layout"], "book": p["book"]}))
             .collect();
         out.sort_by(|a, b| b["updated"].as_f64().unwrap_or(0.0).total_cmp(&a["updated"].as_f64().unwrap_or(0.0)));
         out
@@ -1045,6 +1156,8 @@ pub struct Found {
     pub from: Option<i64>,
     pub seed: Option<i64>,
     pub at: Option<f64>,
+    /// 畫整頁用的模型家族（2026-12-12 起才記；舊紀錄空的＝MOSS 一次畫完含字）
+    pub family: String,
 }
 
 /// 圖庫裡有、作品結果清單漏記的補回去：背景工作中途斷掉（畫到一半關掉繪匣、某張失敗）時，
@@ -1056,13 +1169,18 @@ pub fn adopt_runs(p: &mut Value, found: &[Found]) -> bool {
     let mut runs = before.clone();
     for f in found.iter().filter(|f| f.kind == "page") {
         if !hidden.contains(&f.id) && !runs.iter().any(|r| r["page"].as_i64() == Some(f.id)) {
-            runs.push(json!({"at": f.at, "page": f.id, "seed": f.seed}));
+            let mut r = json!({"at": f.at, "page": f.id, "seed": f.seed});
+            if !f.family.is_empty() {
+                r["family"] = json!(f.family);
+            }
+            runs.push(r);
         }
     }
-    for f in found.iter().filter(|f| f.kind == "fix") {
+    // fix＝修好角色、fill＝Qwen 填好字（Anima／SDXL 留白對話框的整頁），都記在它修的那一頁底下
+    for f in found.iter().filter(|f| f.kind == "fix" || f.kind == "fill") {
         let Some(r) = runs.iter_mut().find(|r| f.from.is_some() && r["page"].as_i64() == f.from) else { continue };
-        if r["fix"].as_i64().is_none_or(|cur| cur < f.id) {
-            r["fix"] = json!(f.id);
+        if r[&f.kind].as_i64().is_none_or(|cur| cur < f.id) {
+            r[&f.kind] = json!(f.id);
         }
     }
     if runs.len() == before.len() && runs == before {
@@ -1093,7 +1211,7 @@ mod tests {
     use super::*;
 
     fn found(id: i64, kind: &str, from: Option<i64>) -> Found {
-        Found { id, kind: kind.into(), from, seed: Some(id * 10), at: Some(id as f64) }
+        Found { id, kind: kind.into(), from, seed: Some(id * 10), at: Some(id as f64), family: String::new() }
     }
 
     /// 2026-11-25 玩家回報：漫畫畫好了卻不顯示，只能去圖庫看。背景工作中途斷掉（關掉繪匣、某張失敗），
@@ -1137,6 +1255,42 @@ mod tests {
                    {"shot": "a full-body view", "what": "the succubus riding the man", "line": "你的精氣，我全都要～", "bubble": "top left"},
                    {"shot": "a close-up", "what": "the man gritting his teeth.", "line": "等、等一下……！", "bubble": "top right"},
                    {"shot": "an extreme close-up", "what": "their joined hips", "line": "", "sfx": "ズチュッ"}]})
+    }
+
+    /// 2026-12-12：其他模型畫整頁。會寫字的照 MOSS 散文；Anima／SDXL 用 tag 開頭、只留空白對話框、字交給 Qwen 填
+    #[test]
+    fn other_families_get_their_own_page_prompt_and_a_fill_step() {
+        use crate::families::{ANIMA, KREA2, MMIMG, MOSS, QWEN21, SDXL};
+        let p = sample();
+        for f in [MOSS, QWEN21, KREA2, MMIMG] {
+            assert!(draws_text(f) && page_family_ok(f));
+            assert_eq!(page_prompt(&p, f).unwrap(), moss_page(&p).unwrap(), "{f}");
+        }
+        assert!(!page_family_ok("custom") && !page_family_ok("flux") && page_family_ok(SDXL));
+        let t = page_prompt(&p, ANIMA).unwrap();
+        assert_eq!(t, page_prompt(&p, SDXL).unwrap());
+        assert!(t.starts_with("jgdxstyle, masterpiece, best quality, comic, border, motion lines, speech bubble, blank speech bubble,"), "{t}");
+        assert!(t.contains("In the tall right panel, a full-body view shows the succubus riding the man, with a large blank white speech bubble at the top left of the panel."), "{t}");
+        assert!(t.contains("In the bottom left panel, an extreme close-up shows their joined hips."), "沒台詞的格不留框：{t}");
+        assert!(!t.contains("你的精氣") && !t.contains("ズチュッ"), "Anima 不寫字：{t}");
+        let fill = fill_prompt(&p).unwrap().unwrap();
+        assert!(fill.starts_with("在<image1>上加字，畫面其他部分保持不變。對話框寫黑色直排繁體中文："), "{fill}");
+        assert!(fill.contains("右邊直長那格左上角的對話框寫「你的精氣，我全都要～」；") && fill.contains("左上那格右上角的對話框寫「等、等一下……！」。"), "{fill}");
+        assert!(fill.contains("在左下那格加上粉紅色手寫風格的大字日文狀聲詞「ズチュッ」。") && fill.ends_with("沒有用到的空白對話框拿掉，補成跟周圍一樣的畫面。"), "{fill}");
+        let quiet = json!({"layout": "L3", "panels": [{"what": "a girl"}, {"what": "a cat"}, {"what": "rain"}]});
+        assert_eq!(fill_prompt(&quiet).unwrap(), None);
+        assert!(!page_prompt(&quiet, ANIMA).unwrap().contains("speech bubble"), "整頁沒台詞就不要叫它畫對話框");
+    }
+
+    #[test]
+    fn filled_pages_are_adopted_under_their_page() {
+        let mut p = json!({"runs": [{"page": 10}]});
+        let found = vec![Found { id: 12, kind: "fill".into(), from: Some(10), seed: None, at: None, family: String::new() },
+                         Found { id: 11, kind: "page".into(), from: None, seed: Some(1), at: Some(1.0), family: "anima".into() }];
+        assert!(adopt_runs(&mut p, &found));
+        let runs = p["runs"].as_array().unwrap();
+        assert_eq!(runs.iter().find(|r| r["page"] == 10).unwrap()["fill"], 12);
+        assert_eq!(runs.iter().find(|r| r["page"] == 11).unwrap()["family"], "anima");
     }
 
     #[test]

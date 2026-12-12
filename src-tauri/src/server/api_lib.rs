@@ -593,3 +593,76 @@ mod tests {
         assert!(item_from(&json!({"name": " ", "data": {}}), None).is_err());
     }
 }
+
+// 配方沿用 prompt_lib 的 set。清單不展開提示詞與素材，只有取用單筆才讀詳細資料。
+fn recipe_summary(r: &Row) -> Value {
+    let f = &r["data"];
+    json!({"id":r["id"],"name":r["name"],"tags":r["tags"],"folder":r["folder"],
+        "family":r["family"],"fav":r["fav"],"model":f["model"],
+        "mode":f["recipe"]["params"]["mode"].as_str().or(f["mode"].as_str()),
+        "version":f["recipe"]["version"].as_u64().unwrap_or(0)})
+}
+
+pub async fn recipes(State(app): State<Shared>) -> ApiResult {
+    let list: Vec<_> = app.db.lib()?.iter().filter(|r| r["kind"] == "set").map(recipe_summary).collect();
+    ok(json!({"recipes":list}))
+}
+
+fn recipe_item(app: &Shared, id: i64) -> Result<Row, ApiError> {
+    app.db.lib_item(id)?.filter(|r| r["kind"] == "set").ok_or_else(|| not_found("找不到這份配方"))
+}
+
+fn missing_inputs(dir: &std::path::Path, data: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut check = |v: &Value| {
+        if let Some(name) = v.as_str().filter(|s| !s.is_empty()) {
+            if name.contains(['/', '\\', ':']) || matches!(name, "." | "..") || !dir.join(name).is_file() {
+                if !out.iter().any(|n| n == name) { out.push(name.to_owned()); }
+            }
+        }
+    };
+    let p = &data["recipe"]["params"];
+    for k in ["init", "ctrl", "mask", "sheetRef"] { check(&data[k]["name"]); }
+    for r in data["refs"].as_array().into_iter().flatten() { check(&r["name"]); }
+    for r in p["refs"].as_array().into_iter().flatten() { check(&r["image"]); }
+    for v in [&p["init_image"], &p["mask"], &p["control"]["image"], &p["moss_control"]["image"], &p["sheet"]["ref"]] { check(v); }
+    out
+}
+
+pub async fn recipe(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
+    let r = recipe_item(&app, id)?;
+    let missing = missing_inputs(&app.paths.input, &r["data"]);
+    ok(json!({"item":r, "missing_inputs":missing}))
+}
+
+/// AI 可把配方送到生成頁預覽。只推送編號，使用者能先比較差異，不覆寫其他分頁，也不送出 GPU 任務。
+pub async fn recipe_preview(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
+    let r = recipe_item(&app, id)?;
+    app.hub.send(json!({"type":"recipe_preview","id":id}));
+    ok(json!({"preview_sent":true,"generated":false,"recipe":recipe_summary(&r)}))
+}
+
+#[cfg(test)]
+mod recipe_tests {
+    use super::*;
+    #[test]
+    fn inputs_checked_without_traversal_or_duplicates() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let data = json!({"init":{"name":"Cargo.toml"},"ctrl":{"name":"../a"},"refs":[{"name":"gone"}],
+            "recipe":{"version":1,"params":{"mask":"gone","refs":[{"image":"Cargo.toml"}]}}});
+        assert_eq!(missing_inputs(dir, &data), vec!["../a","gone"]);
+        assert!(missing_inputs(dir, &json!({"mode":"txt2img"})).is_empty());
+    }
+    #[test]
+    fn old_and_full_sets_share_index_without_prompts() {
+        for version in [0,1] {
+            let mut data=json!({"prompt":"private","mode":"img2img"});
+            if version==1 { data["recipe"]=json!({"version":1,"params":{"mode":"multiref"}}); }
+            let r=json!({"id":10,"name":"a","kind":"set","tags":[],"folder":"","family":"any","fav":true,"data":data});
+            let s=recipe_summary(r.as_object().unwrap());
+            assert_eq!(s["version"],version);
+            assert_eq!(s["mode"],if version==1{"multiref"}else{"img2img"});
+            assert!(!s.to_string().contains("private"));
+        }
+    }
+}

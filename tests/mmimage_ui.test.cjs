@@ -49,6 +49,7 @@ test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求",
   };
   const functions = ["effectiveMode", "collectParams", "generate"].map(name =>
     gen.match(new RegExp("(?:async )?function " + name + "\\([\\s\\S]*?\\n\\}"))[0]);
+  functions.unshift(gen.slice(gen.indexOf("const clipExpected ="),gen.indexOf("function advHint()")));
   await vm.runInNewContext(functions.join("\n") + "\ngenerate()", ctx);
   assert.equal(requests.length, 1);
   const { url, params } = requests[0];

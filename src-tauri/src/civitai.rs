@@ -244,6 +244,22 @@ impl Civitai {
         r.json().await.map_err(|e| net_err(e, url))
     }
 
+    /// 用檔案的 SHA256 問 Civitai 這是哪個模型版本（拖進來的 LoRA 自動補觸發詞、底模、預覽圖）。C 站沒有這個檔＝Ok(None)
+    pub async fn version_by_hash(&self, sha256: &str) -> Result<Option<Value>, String> {
+        if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("SHA256 格式不對".into());
+        }
+        let url = format!("{API}/model-versions/by-hash/{sha256}");
+        let r = self.authed(self.http.get(&url)).timeout(Duration::from_secs(40)).send().await.map_err(|e| net_err(e, &url))?;
+        if r.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            return Err(format!("Civitai 回應 {}", r.status().as_u16()));
+        }
+        r.json().await.map(Some).map_err(|e| net_err(e, &url))
+    }
+
     pub fn subdir(&self, base: &str) -> PathBuf {
         self.lora_dir.join(base_subdir(base))
     }

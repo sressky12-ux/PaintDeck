@@ -695,6 +695,7 @@ async function renderLb() {
     kv("負面提示詞", full.negative, true), kv("種子", full.seed),
     kv("模型", p.model ? p.model.replace(/\.safetensors$/, "") + (p.turbo_lora ? " + " + (p.turbo_lora === true ? "Turbo LoRA" : String(p.turbo_lora).replace(/\.safetensors$/, "")) : "") : null),
     kv("取樣", p.steps ? `${p.steps} 步・CFG ${p.cfg}・${p.sampler || ""} / ${p.scheduler || ""}` : null),
+    kv("進階", [p.shift && `Shift ${p.shift}`, p.vae && `VAE ${String(p.vae).replace(/\.safetensors$/, "")}`].filter(Boolean).join("・") || null),
     kv("LoRA", (p.loras || []).map((l) => `${l.name.replace(/\.safetensors$/, "")}（${l.strength}）`).join("\n")),
     kv("重繪幅度", p.denoise), kv("高解析修復", p.hires?.enabled ? `×${p.hires.scale}・幅度 ${p.hires.denoise}` : null),
     kv("構圖控制", p.control?.enabled ? `${p.control.type}・強度 ${p.control.strength}` : null),
@@ -791,7 +792,15 @@ export async function pickFromGallery(cb, { video = false, title = "" } = {}) {
     const vid = isVideo(rec);
     if (vid ? !video : video === "only") continue;
     n++;
-    g.append(el("div", { class: "g" + (rec.missing ? " missing" : "") + (vid ? " vid" : ""), onclick: () => { if (rec.missing) return toast("這張的檔案不見了", "err"); closeModal("#galPicker"); cb(rec); } },
+    const pick = () => { if (rec.missing) return toast("這張的檔案不見了", "err"); closeModal("#galPicker"); cb(rec); };
+    g.append(el("div", {
+      class: "g" + (rec.missing ? " missing" : "") + (vid ? " vid" : ""),
+      tabindex: 0,
+      role: "button",
+      "aria-label": (rec.idea || rec.prompt || (vid ? "影片" : "圖片")).slice(0, 80),
+      onclick: pick,
+      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } },
+    },
       el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "" }), el("span", { class: "miss-tag" }, "檔案不見了")));
   }
   if (!n) g.textContent = video === "only" ? "圖庫裡還沒有影片" : "圖庫是空的";

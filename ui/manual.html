@@ -420,7 +420,9 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
           </ul>
         </li>
         <li><b>電腦裡已經有 ComfyUI？</b>精靈認得官方免安裝版、秋葉整合包、StabilityMatrix、Pinokio、SwarmUI、官方桌面版和自己 git clone 的（venv）。掃描沒找到的話，選「自己指定 ComfyUI 資料夾」，按「選資料夾…」挑整包的最外層就好。ComfyUI 的 Python 放在別的地方（conda 環境、ComfyUI 外面的 venv）的話，在底下填那個 <code>python.exe</code> 的位置；平常用它自己的啟動器開的（例如繪世啟動器），勾「我自己開這份 ComfyUI」，生圖站只連過去。沿用的 ComfyUI 比 0.38 舊時會標紅：有些內建功能會缺節點，建議改選自動下載或先更新。沿用的是官方免安裝版、又比 0.43.0 舊，按「開始安裝」會順便把它升級到 0.43.0（MOSS 照指令改圖、色彩深度控制要新版）；繪匣從舊版更新上來的，第一次開程式時也會自動升級（約 1～3 分鐘，先裝好新套件才換程式，沒網路就照舊用原本的版本）：模型、圖片、外掛都不動，換掉的舊檔備份在 ComfyUI 旁邊的 <code>待刪除\ComfyUI升級備份_時間</code>。</li>
-        <li>模型分成好幾包，<b>想要哪個功能就勾哪一包</b>（每包的內容和大小見下面的表）。上面的快速鈕可以一次選好：<b>只裝動漫（Anima）</b>＝只有 Anima 那一包，約 11GB；<b>基本版</b>＝Anima 動漫、Qwen 2.1 編輯、MOSS-Image 文生圖繪圖三種模型的全部生圖功能，約 42GB；<b>完整版</b>＝全部勾，約 67GB；<b>全不選</b>＝只裝引擎，模型之後再回來補勾。勾了要靠別包的（例如「Qwen 2.1 姿勢參考」要先有 Qwen 2.1），那一包會自動跟著勾；已經裝好的包會打勾鎖住。顯存 8GB 以下或記憶體 16GB 以下的電腦，精靈會先幫你選「只裝動漫」（Qwen、MOSS 的模型很大，這種電腦跑起來很吃力），想要別的自己再勾。</li>
+        <li><b>升級後檢查</b>：到「設定 → 系統 → 環境健檢」查看缺件。模型已齊時可以只更新共用引擎。勾選自動更新只處理過舊的本機引擎，外部 ComfyUI 仍需手動確認。按「實測圖片反推」會以內建圖示試跑已安裝的 WD 與 JoyCaption，請先讓顯示卡空下來。</li>
+        <li><b>量身精簡</b>：選一種創作用途，安裝精靈會列出還缺的模型。動漫插畫約 5.63 GB；海報與漫畫可選 4B 或 9B 文字編碼器。JoyCaption 和 Qwen4 助手分開選，兩者共用 llama.cpp。ComfyUI 和暫存空間另計。</li>
+        <li><b>自訂</b>可逐項選擇。只裝動漫包含 Anima 的附加工具，基本版另有 Qwen、MOSS、修臉和去背。常用功能包含本機助手，H3 影片和 H3 Image 等選配需另勾。已有的檔案會跳過。之後可到「設定 → 安裝與修復」補裝。</li>
         <li>兩包常用 LoRA 有幾個檔放在 Civitai，要登入才能下載（基本版不用）。沒填 Civitai API key 的那幾個會顯示「要登入」，其他照常下載。之後到「設定」填好 key（申請方法見下一段），再回精靈按一次就會補齊。</li>
         <li><b>在中國大陸：</b>Hugging Face、GitHub、Civitai 平常要開梯子才連得到。梯子開「系統代理」「PAC」或「TUN（虛擬網卡）」模式都可以，生圖站會自動跟著用；精靈第一頁會先測一次連線，告訴你哪幾個網站連不到。Hugging Face 連不到時會自動改從鏡像 <code>hf-mirror.com</code> 下載。GitHub（ComfyUI 本體、llama.cpp、ffmpeg）和 Civitai 的 LoRA 連不上時，會自動改從繪匣放在魔搭（ModelScope）的備份下載，不開梯子也能把安裝精靈裝完；只有少數成人向 LoRA 沒有放備份，要開梯子才抓得到。梯子關了但系統代理忘了關，生圖站會自動改成直連。要手動填代理，到「設定」→「網路」。</li>
         <li>安裝時最上面有<b>總進度</b>、速度和大約還要多久；安裝期間電腦不會自己睡著（螢幕會照常關）。</li>
@@ -456,7 +458,8 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
           <tr><td>MOSS-Image 文生圖繪圖</td><td>用文字畫圖：海報、招牌、版面框、漫畫台的對白</td><td>12GB</td><td>✓</td></tr>
           <tr><td>修臉／修手</td><td>生成後自動修臉、「玩法…」的修臉修手</td><td>1.6GB</td><td>✓</td></tr>
           <tr><td>一鍵去背</td><td>「玩法…」的一鍵去背</td><td>0.4GB</td><td>✓</td></tr>
-          <tr><td>AI 改寫、生圖助手</td><td>AI 改寫、反推的 AI 寫說明、生圖助手、導演台分段（語言模型＋llama.cpp）</td><td>18GB</td><td>—</td></tr>
+          <tr><td>AI 改寫、生圖助手</td><td>AI 改寫、反推的 AI 寫說明、生圖助手、漫畫台、導演台分段（Qwen4 35B 語言模型＋llama.cpp）。要 32GB 記憶體以上，8GB 顯卡能跑；記憶體不夠就不勾，改在 API 頁接外部模型</td><td>34GB</td><td>—</td></tr>
+          <tr><td>Qwen3.6 35B 大腦（選配）</td><td>上一代的 35B 語言模型 Qwen3.6-35B，檔案比 Qwen4 小一半；兩個都有時先用 Qwen4。自己下載的任何 Qwen4／Qwen3.6 35B GGUF 放進 LLM 資料夾（或設定頁加的外部 LLM 資料夾）也認得</td><td>18GB</td><td>—</td></tr>
           <tr><td>影音工作台、剪輯台工具</td><td>剪輯台、拆幀台（Node.js、ffmpeg；剪輯台按「下載剪輯工具」也能補）</td><td>0.6GB</td><td>—</td></tr>
           <tr><td>Anima 常用 LoRA</td><td>畫風、細節、光影、身材滑桿…（部分在 Civitai）</td><td>4.6GB</td><td>—</td></tr>
           <tr><td>Qwen 2.1 常用 LoRA</td><td>寫實風、加速、滑桿…（部分在 Civitai）</td><td>3.7GB</td><td>—</td></tr>
@@ -480,7 +483,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
       <div class="ch-no">02</div>
       <h2>先認識這台機器</h2>
       <p>頂列顯示釘選的頁面。「全部功能」裡有 15 顆功能鍵，對按鍵按右鍵可釘到頂列。<kbd>Alt</kbd>＋<kbd>1</kbd> 到 <kbd>9</kbd> 按編號切頁，<kbd>Alt</kbd>＋<kbd>0</kbd> 開設定。生成頁中央是觀景窗，下面的提示詞卡可以寫詞、調參數、生成。<b>左欄是「這個模式要的東西」</b>：最上面換模型，下面跟著模式換，圖生圖是輸入圖、反推提示詞、重繪幅度，局部重繪是遮罩設定，擴圖是往哪邊擴，多圖參考是參考圖卡。<b>右欄上面是「這張圖」</b>：對觀景窗這張圖能做的事全部攤開（重用參數、圖生圖、放大、反推、收藏、下載、存成資產、動起來、回收區…），一直看得到，不用把滑鼠停在圖上；下面是任務，顯示進度和最近的成品，頂列的「佇列」或 <kbd>Q</kbd> 可開完整任務面板。視窗太窄時左右欄會收成細條，點一下暫時打開；這時「這張圖」的按鈕會排在觀景窗下面。頂列放不下時會自己收：先藏型號和 AI 狀態字，再不夠就只留目前這頁的鍵（其他頁從「全部功能」進），桌面版右上角的視窗鍵也算在內，整頁不會被撐寬、右邊不會被切掉。</p>
-      <p><b>找不到某個功能：</b>按 <kbd>Ctrl</kbd>＋<kbd>K</kbd>（或模式列右邊的「⌕ 找功能」），打幾個字，例如「反推」「遮罩」「種子」「去背」，按 Enter 就會打開它所在的膠囊或欄，捲過去閃一下。只會列出生成頁現在用得到的功能，切了模式、換了模型，清單會跟著變。</p>
+      <p><b>找不到某個功能時</b>，按 <kbd>Ctrl</kbd>＋<kbd>K</kbd> 或頂列「找功能」。可依頁面、生成工具、設定與 API 篩選，試試輸入「漫畫」「遮罩」或「設定 字級」。用方向鍵選擇，按 Enter 前往，Esc 留在原頁。生成工具依目前模式和模型顯示。窄視窗可以用滑鼠滾輪橫向瀏覽參數鍵。</p>
       <p>其他頁也是同一套擺法：導演分鏡、拆幀台、漫畫、助手、訓練的「專案／作品／對話」收成頁首的一顆膠囊（例如「專案 第一部片 ▾」），點開才是清單和新增、改名、移到待刪除；「全部生成」「畫這一頁」「開始上色」這類主按鈕固定在右欄底部。助手頁的腦袋、生圖設定、雲端顯卡、LoRA 認識度收在輸入框下面的膠囊，右邊是每一輪的圖。整行的說明文字改成工具列尾端的 <b>ⓘ</b>，點開才看到。設定頁和 API 頁左邊多了段落目錄（設定頁分一般、連線、模型、AI、系統五組），點一下就跳過去。</p>
       <p>提示詞卡下面的膠囊（LoRA、取樣、附加、AI 改寫，用 MOSS 時多一顆版面框）點了會彈出設定，點外面就收回去；模型和尺寸在左欄，到隨機頁時才變成 ENGINE、尺寸兩顆膠囊。每頁的面板位置是固定的，拖不動；每一區、每一塊都能收起、展開（按區邊上的 « »、面板的標題列，或模式列右邊的「任務」鍵收起整個右欄）。設定頁「版面 → 全部展開」可以一次打開。LoRA 卡匣每一顆是兩行：上面是完整名稱和檔名，下面是強度；按「＋插入」挑 LoRA 時可以一次勾好幾個，再按「加入 N 個」。</p>
       <ol class="steps" data-for="s-tour"></ol>
@@ -569,6 +572,9 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
         <li><b>AI 組成完整提示詞</b>：把提示詞框裡的 tag 交給 AI 改寫，照現在的模型寫成完整提示詞（Anima 是 tag 加英文句子，Qwen／MOSS 是英文段落）。結果在 AI 改寫區，按「套用到提示詞」才會換掉。</li>
         <li>AI 改寫的 <b>用哪顆腦袋</b> 可以選本機、雲端，或 API 頁設好的任何一組連線（DeepSeek、GPT、Claude…）。API 頁「誰用哪顆腦袋」對照表裡的「AI 改寫」有指定的話，以對照表為準。</li>
       </ul>
+      <h3>取樣與進階模型設定</h3>
+      <p>在生成頁開啟「取樣 → 進階模型設定」，可為 Anima、Qwen 2.1、Krea 2 和 MOSS 9B 指定文字編碼器。SDXL 可沿用內建 CLIP，或成對選 CLIP-L 與 CLIP-G，另可調 CLIP Skip（1～12）及每個 LoRA 的 CLIP 權重。留白會跟隨原設定。MOSS 4B 和 H3 Image 保留專用選單。</p>
+      <p>CLIP 和 VAE 會依模型及節點記住選擇。手動選檔前請核對模型架構，檔名提示無法保證相容。構圖控制可指定開始與結束點，高解析修復可分別設定二次步數與 CFG。使用固定排程時無法改二次步數。</p>
       <h3>畫廊：直接搜 Danbooru／Gelbooru／Safebooru 的參考圖</h3>
       <ul class="tips">
         <li>「全部功能」裡的 <b>13 畫廊</b>：選圖源（Danbooru、Gelbooru、Safebooru、AI TAG），搜尋框打 tag（英文、空白隔開，例如 <code>hatsune_miku 1girl</code>），按 Enter 搜。可以勾分級（都不勾＝全部）、選排序，Danbooru 還有 <b>熱門</b>（今天／這週／這個月）。捲到底會自動載下一批。</li>
@@ -578,7 +584,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
         <li>點一張圖，右邊出現大圖和分好類的 tag（角色、作品、畫師、一般）。點 tag 會直接用它搜。<b>送到圖生圖</b>＝原圖放進生成頁的輸入圖；<b>加進多圖參考</b>＝加進參考匣（模型不是 Qwen 2.1／MiniMax H3 Image 時會自動換）。原圖超過 20 MB 改抓站方的縮小版；動圖、影片不能送。</li>
         <li><b>複用提示詞</b>：把原圖的 tag 照 Anima 的順序排好（評級 → 人數 → 角色 → 作品 → 畫師 → 其他），浮水印、簽名、網址這類雜 tag 會拿掉。評級、角色、作品、畫師、一般可以各自勾掉；畫師預設不放，勾了會自動加 @。按 <b>取代提示詞</b>、<b>加到後面</b>（重複的不加）或 <b>複製</b>。</li>
         <li>圖源用的是 ComfyUI 外掛 ComfyUI-Aaalice-Nodes（MIT，作者 Aaalice233）的 Booru Gallery：第一次用按 <b>安裝圖源外掛</b>，裝好重開 ComfyUI（自己用 ComfyUI Manager 裝過的就不用再裝）。縮圖和原圖都在 ComfyUI 那邊快取。同一包還有它自己的 ComfyUI 介面小工具，會一起出現在 ComfyUI 網頁裡。</li>
-        <li><b>Gelbooru 一定要帳號</b>（站方從 2025 年起擋匿名的 API）：按右上 <b>帳號與過濾</b> 填 User ID 和 API Key。Danbooru 不登入也能搜，但一次最多 2 個 tag。金鑰存在 ComfyUI 的使用者資料夾，繪匣只看得到有沒有填。同一個面板可以設黑名單：有那些 tag 的圖不顯示。</li>
+        <li><b>Gelbooru 一定要帳號</b>（站方從 2025 年起擋匿名的 API）：按右上 <b>帳號與過濾</b> 填 User ID 和 API Key。Danbooru 可匿名搜尋，繪匣目前每次支援一到兩個標籤，分級另計。連不上時請按「測試 Danbooru 連線」。外部 AI 請重連 MCP，再使用 anima_danbooru 搜尋或查本機標籤。金鑰存在 ComfyUI 的使用者資料夾，繪匣只看得到有沒有填。同一個面板可以設黑名單：有那些 tag 的圖不顯示。</li>
       </ul>
 
       <h3>不用切輸入法：全形標點自動換半形</h3>
@@ -605,7 +611,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
         <li>成人（體位）三種模型都能用：Qwen 2.1、MOSS-Image 寫成英文句子，Anima 寫成 tag 加句子。姿勢從 110 種的「姿勢大彙整」挑，選單裡標 ◆ 的有 3D 人偶參考圖。</li>
         <li>勾「姿勢參考圖」會照 3D 人偶擺姿勢，身體貼合更準：Qwen 2.1 用 ControlNet，MOSS-Image 從人偶的深度圖重畫。Anima 不能用。</li>
         <li>要改工作說明的內容，按旁邊的「自訂改寫規則」，會跳到設定頁對應的那一份。</li>
-        <li>「用哪顆模型」可以直接切 35B（較聰明、吃記憶體）、9B（較快、省記憶體）或自動（有 35B 就用 35B）。跟設定頁的「通用模型」是同一個設定，生圖助手、導演台分段也會跟著換。</li>
+        <li>「用哪顆模型」可以切自動（有 35B 就用 35B）、35B，或 9B 舊模型（2026-12-12 起停止提供，硬碟上沒有就用 35B；建議到「安裝與修復」按「刪掉舊的 9B」）。跟設定頁的「通用模型」是同一個設定，生圖助手、導演台分段也會跟著換。</li>
       </ul>
       <h3>三個勾選</h3>
       <ul class="tips">
@@ -826,8 +832,10 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
   <section class="ch" id="lib">
     <div class="txt">
       <div class="ch-no">09</div>
-      <h2>提示詞庫和反推：好用的設定存起來</h2>
-      <p>畫出喜歡的圖，就按「存成整套」：提示詞、模型、LoRA、尺寸、步數全部存進提示詞庫，下次從「套用整套設定…」選單一鍵套回來。常用的一小段字（例如光影、構圖）可以存成「片段」，從提示詞框上面的「＋插入片段」加進去。</p>
+      <h2>生成配方、提示詞庫和反推</h2>
+      <p>在生成頁「模型」旁按「存配方」。常用的可以勾置頂，點模型旁的快捷按鈕就能套用。按「配方」可搜尋名稱、標籤、模型與 LoRA，比較差異後選擇完整複刻、保留目前提示詞與角色，或換隨機種子。「套用後」會隨選項更新。按「復原」可回到套用前。</p>
+      <p>配方和資產庫的「整套設定」共用資料。按「複製給 AI」可讓助手查詢或送到生成頁預覽。輸入圖、遮罩、控制圖和自訂工作流都引用本機檔案，請保留原檔。種子留空會重新隨機，想沿用某張圖的實際種子可從圖庫存配方。</p>
+      <p>畫出喜歡的圖，就按「存配方」：提示詞、模型、LoRA、尺寸、步數全部存進提示詞庫，下次從「套用整套設定…」選單一鍵套回來。常用的一小段字（例如光影、構圖）可以存成「片段」，從提示詞框上面的「＋插入片段」加進去。</p>
       <ol class="steps" data-for="s-lib"></ol>
       <ul class="tips">
         <li>每一筆可以放資料夾、標籤、適用模型和縮圖。「置頂收藏」的會排第一。</li>
@@ -836,7 +844,8 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
       </ul>
       <h3>反推：從一張圖找出提示詞</h3>
       <ul class="tips">
-        <li>在輸入圖或大圖上按「反推」，會列出這張圖的 tag，旁邊附中文。門檻調高，tag 會變少、變準。</li><li>要推自己電腦裡的圖：反推視窗上方的 <b>換一張圖…</b> 選檔，或直接把圖拖進反推視窗、按 <kbd>Ctrl</kbd>＋<kbd>V</kbd> 貼上，就會改推那一張（不會動到生成頁的輸入圖）。</li>
+        <li>在輸入圖或大圖上按「反推」，預設使用本機 JoyCaption Beta One。選詳細、簡短、Danbooru 標籤、繪圖提示詞或自訂指令，按「開始反推」。文字可以再修改、複製、取代或附加。第一次需安裝約 5.8 GB 模型與 llama.cpp。</li>
+        <li>切回「WD 標籤與通用助手」會列出這張圖的 tag，旁邊附中文。門檻調高，tag 會變少、變準。</li><li>要推自己電腦裡的圖：反推視窗上方的 <b>換一張圖…</b> 選檔，或直接把圖拖進反推視窗、按 <kbd>Ctrl</kbd>＋<kbd>V</kbd> 貼上，就會改推那一張（不會動到生成頁的輸入圖）。</li>
         <li>「自動清理」會拿掉簽名、浮水印、重複和互相衝突的 tag。</li>
         <li>按「AI 寫英文說明」會多寫一段英文句子，連畫風一起描述，適合拿去給 Qwen、MOSS 用。</li>
       </ul>
@@ -869,7 +878,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
       <p>「助手」頁像在跟一位畫師聊天。用中文說你想要什麼，它會自己寫提示詞、畫一輪、看圖挑毛病、再改下一輪。預設最多 3 輪、每輪 2 張，全部畫好的圖都進圖庫，搜尋「助手」就找得到。</p>
       <ol class="steps" data-for="s-agent"></ol>
       <ul class="tips">
-        <li><b>腦袋</b>：9B 快、35B 精細（要數東西、分左右手時比較準）、雲端是接一張雲端的大顯卡來跑（怎麼接看第 12 章）。</li>
+        <li><b>腦袋</b>：35B 精細（Qwen4 或 Qwen3.6，要數東西、分左右手時比較準）、9B 是停止提供的舊模型（沒有就用 35B）、雲端是接一張雲端的大顯卡來跑（怎麼接看第 12 章）。</li>
         <li>可以附圖：按「加圖片」、從圖庫選、直接貼上或拖進來，一次最多 4 張。例如「照第 1 張的人，換成第 2 張的衣服」。</li>
         <li>模型、步數、固定掛的 LoRA 照生成頁；先在生成頁設好，再按「用生成頁目前的設定」。</li>
         <li><b>加速</b>：輸入框下面那排膠囊有一顆 <b>⚡ 加速</b>，按一下開、再按一下關（亮框＝開著，旁邊寫幾步）。Anima 是掛加速 LoRA，MOSS 是掛 DMD 加速 LoRA 0.35、10 步（跟生成頁「MOSS 快速」一樣，沒下載的話到生成頁勾一次會帶你下載）；Qwen 2.1 和本身就是 turbo 的模型不用加速，這顆會藏起來。要挑哪一顆 Anima 加速 LoRA，到生圖設定裡的「加速」選單，跟生成頁的「加速」選單一樣：選加速 LoRA 是 10～12 步、CFG 1，快很多；「不使用」是 30 步、CFG 4，品質優先。在助手頁換別顆 Anima 模型時加速會保留；也可以直接跟助手說「加速」「快一點」，它會自己打開（說要品質優先它就關掉）。加速 LoRA 不在「＋ LoRA」的清單裡。</li>
@@ -978,8 +987,13 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
   <section class="ch" id="comic">
     <div class="txt">
       <div class="ch-no">13</div>
-      <h2>漫畫台：一張圖畫出整頁分格漫畫</h2>
-      <p>選一個版型，每一格寫景別、內容、台詞和狀聲詞，按「畫這一頁」，MOSS-Image 就把格子、人物和台詞一次畫成整頁漫畫，字直接畫在對話框裡。不用自己組提示詞，下面的「組好的提示詞」可以複製到生成頁自己改。漫畫台只用 MOSS-Image，要先把 MOSS 模型裝好。</p>
+      <h2>漫畫台｜從劇本到整頁 PNG</h2>
+      <p><b>劇本</b>　輸入中文故事交給 AI 拆分鏡，或每行寫「畫面｜台詞」按「每行一格」。每頁最多 8 格。按「＋ 下一頁」沿用角色、模型與版型。</p>
+      <p><b>分鏡</b>　拖曳格號排序，在卡片填動作、台詞、景別。拆格會從游標處切開畫面描述。增減格數會自動排版，可用「復原編排」回上一步。</p>
+      <p><b>繪製</b>　可放入本機圖片或逐格生成，單次每格 1～4 張，按候選編號切換。先鎖圖再重畫其他格，或按「畫缺圖的格」。保留圖庫原圖與上傳的素材，拼版會用到。</p>
+      <p><b>拼版與文字</b>　點格子改台詞、旁白、狀聲詞及取景，拖曳移動對話框。補齊圖片後按「匯出本頁 PNG」。文字和裁切會跟著作品儲存。</p>
+      <p><b>整頁直出與舊圖</b>　原本的整頁工作流在這裡。按「直接畫整頁」可一次生成完整漫畫，這裡的成品與逐格候選分開保留。</p>
+      <p>想用別的模型畫：先在生成頁選好模型（和 LoRA、步數），再到漫畫台「模型」按「用生成頁目前的設定」。Qwen 2.1、Krea 2、MiniMax H3 Image 跟 MOSS 一樣整頁連字一次畫完；Anima、SDXL 寫不了中文，會畫成對話框留白的整頁，畫好後在結果按「Qwen 填字」，Qwen 2.1 會照每一格的台詞和狀聲詞把字寫進去（要裝 Qwen 2.1）。按「改回自動」就回到 MOSS。</p>
       <ol class="steps" data-for="s-comic"></ol>
       <ul class="tips">
         <li>格子照閱讀順序排，右上先。內容用英文寫最準；台詞寫中文，小格子的台詞放 8 個字以內最不會錯。</li>
@@ -1117,7 +1131,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
         <li><b>模型與工作流</b>：
           <ul>
             <li><b>外部模型資料夾</b>：電腦裡別的地方已經有模型（別的 ComfyUI、A1111／Forge），把資料夾路徑貼進來就能原地使用，不搬也不複製。選「自動判斷分類」時，整個 ComfyUI 或 A1111 資料夾會自動拆成 LoRA、VAE、Checkpoint…各一筆。不知道放在哪？按「掃描這台電腦已有的模型」，勾選要用的。改完要重開 ComfyUI 才讀得到（會出現「重開 ComfyUI」按鈕）。移除只是不再讀，資料夾和檔案都不會被刪。</li>
-            <li><b>加裝模型</b>：把模型檔拖進框裡（或按「選檔案」），生圖站看權重自動判斷是 LoRA、VAE、主模型還是其他，放進 ComfyUI 對的資料夾；看不出來的會請你選分類。也可以貼 Hugging Face、Civitai 的網址直接下載（Civitai 要登入的會用設定頁的 API key），或填電腦裡某個檔的路徑複製一份進來。</li>
+            <li><b>加裝模型</b>：在生圖站<b>任何畫面</b>把模型檔直接拖進視窗（或在這裡按「選檔案」），生圖站看權重自動判斷是 LoRA、VAE、主模型還是其他，放進 ComfyUI 對的資料夾，右下角會出現進度清單；LoRA 照它是哪個模型用的自動分子資料夾，還會去 Civitai 查名稱和觸發詞（只送出檔案的雜湊）。看不出來的會請你選分類；已經有同名的檔會問你要取代舊的（舊的搬到待刪除）、改名放進去還是取消。也可以貼 Hugging Face、Civitai 的網址直接下載（Civitai 要登入的會用設定頁的 API key），或填電腦裡某個檔的路徑複製一份進來。</li>
             <li><b>生圖工作流</b>：自己的 ComfyUI 工作流（SDXL、Pony、Illustrious、Flux、SD1.5 都行）匯進來，就能在生成頁用。詳細見本章最後「用自己的 ComfyUI 工作流」。</li>
             <li><b>取代內建功能</b>：例如想讓 Anima 的局部重繪改用你自己調的流程：先在生成頁按「拿去 ComfyUI 改…」把內建的存下來，在 ComfyUI 改好，用「匯入工作流…」匯進來（模式選「自動判斷」就會認出是局部重繪），匯入完按「取代」；也可以到這裡把 Anima 那一列「局部重繪」的選單從「內建」換成那一組。之後照常選 Anima、按局部重繪，跑的就是你的版本；選回「內建」就恢復。</li>
             <li><b>模型總覽</b>：展開就列出生圖站看得到的所有模型（哪些在外部資料夾），還有安裝精靈清單裡還缺哪些。</li>
@@ -1161,7 +1175,7 @@ td.num { font: 600 13.5px/1.4 var(--f-data); font-variant-numeric: tabular-nums;
           <dt><kbd>Esc</kbd></dt><dd>關掉最上面的視窗</dd></dl></div>
         <div class="kgrp"><h4>生成</h4><dl>
           <dt><kbd>Ctrl</kbd><kbd>Enter</kbd></dt><dd>生成（在 AI 改寫想法框裡＝改寫）</dd>
-          <dt><kbd>Ctrl</kbd><kbd>K</kbd></dt><dd>找功能：打字找生成頁的按鈕、設定，Enter 直接跳過去</dd>
+          <dt><kbd>Ctrl</kbd><kbd>K</kbd></dt><dd>搜尋頁面、生成工具、設定與 API。Enter 前往，Esc 取消</dd>
           <dt><kbd>Ctrl</kbd><kbd>V</kbd></dt><dd>貼上圖片，自動切成圖生圖（多圖參考時＝加一張參考圖）</dd>
           <dt><kbd>Ctrl</kbd><kbd>↑</kbd><kbd>↓</kbd></dt><dd>游標所在 tag 權重 ±0.05</dd>
           <dt><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd></dt><dd>選 tag 建議</dd>
@@ -1651,7 +1665,7 @@ S.lib = new Scene("s-lib", LIB_HTML, [
 
 const AG_HTML = TOP + `<div class="full" style="flex-direction:row;gap:8px">
   <div style="flex:1.1;display:flex;flex-direction:column;gap:6px;min-width:0">
-    <div class="m-osd"><span>AGENT · <span class="a">9B</span></span><span>ROUND <span class="a" data-k="rd">0/3</span></span><span data-k="ag" style="margin-left:auto">IDLE</span></div>
+    <div class="m-osd"><span>AGENT · <span class="a">35B</span></span><span>ROUND <span class="a" data-k="rd">0/3</span></span><span data-k="ag" style="margin-left:auto">IDLE</span></div>
     <div class="m-scr" data-k="chat" style="flex:1;min-height:0;font-size:9px;display:flex;flex-direction:column;gap:4px;overflow:hidden"></div>
     <div class="row"><div class="ta" data-k="say" style="flex:1;min-height:0;padding:4px 6px"></div><span class="mbtn go" data-k="go">交給助手</span></div>
   </div>

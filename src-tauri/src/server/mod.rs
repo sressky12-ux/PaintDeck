@@ -5,6 +5,7 @@
 //!   其餘 API 見 router()
 mod api_agent;
 mod api_agent_tools;
+pub(crate) use api_agent_tools::family_defaults as image_defaults;
 mod api_assets;
 mod api_charsheet;
 mod api_bundle;
@@ -510,6 +511,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/upload", put(api_models::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/models/import", post(api_models::import_path))
         .route("/api/models/place", post(api_models::place))
+        .route("/api/models/discard", post(api_models::discard))
+        .route("/api/models/learned", get(api_models::learned))
         .route("/api/models/download", post(api_models::download))
         .route("/api/models/downloads", get(api_models::downloads))
         .route("/api/models/restart_comfy", post(api_models::restart_comfy))
@@ -599,6 +602,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/skills/remove", post(api_skills::remove))
         .route("/api/skills/open", post(api_skills::open))
         .route("/api/skills/{id}", get(api_skills::get_one))
+        .route("/api/recipes", get(api_lib::recipes))
+        .route("/api/recipes/{id}", get(api_lib::recipe))
+        .route("/api/recipes/{id}/preview", post(api_lib::recipe_preview))
         .route("/api/lib", get(api_lib::list).post(api_lib::save))
         .route("/api/lib/used", post(api_lib::used))
         .route("/api/lib/order", post(api_lib::order))
@@ -669,6 +675,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/downloads/retry", post(api_misc::download_retry))
         .route("/api/downloads/clear", post(api_misc::downloads_clear))
         // AI 改寫提示詞
+        .route("/api/pe/joycaption", post(api_pe::joycaption))
         .route("/api/pe/rewrite", post(api_pe::rewrite))
         .route("/api/pe/cancel", post(api_pe::cancel))
         .route("/api/pe/translate", post(api_pe::translate))
@@ -706,9 +713,11 @@ pub fn router(app: Shared) -> Router {
         .route("/api/comic/project/new", post(api_comic::project_new))
         .route("/api/comic/project/delete", post(api_comic::project_delete))
         .route("/api/comic/project/{id}", get(api_comic::project_get))
+        .route("/api/comic/panels", post(api_comic::panels))
         .route("/api/comic/run", post(api_comic::run))
         .route("/api/comic/stop", post(api_comic::stop))
         .route("/api/comic/fix", post(api_comic::fix))
+        .route("/api/comic/letter", post(api_comic::letter))
         .route("/api/comic/prompts", post(api_comic::prompts))
         .route("/api/comic/layout", post(api_comic::layout_preview))
         .route("/api/comic/layout/ai", post(api_comic::layout_ai))
@@ -1055,7 +1064,7 @@ pub async fn start(paths: Paths, comfy_url: &str) -> Result<Shared, String> {
             eprintln!("舊角色卡搬進資產庫失敗：{}", e.1);
         }
     });
-    // 升級換模型：刪掉官方 PE、換上新的通用 9B（只做一次；下載失敗下次開站再試，見 api_pe.rs）
+    // 升級換模型：刪掉官方 PE、舊的 Huihui 9B（只做一次；刪不掉下次開站再試，見 api_pe.rs）
     tokio::spawn(api_pe::retire_old_models(app.clone()));
     // ComfyUI 開著時，問它看得到哪些模型資料夾（補 yaml 讀不到的，例如別的啟動器用參數帶進去的資料夾）；每分鐘更新一次
     let live_url = comfy_url.to_string();

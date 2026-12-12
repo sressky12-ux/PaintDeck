@@ -35,3 +35,12 @@ test('rank：空字串照原順序；有字的照分數，同分照原順序；�
   assert.deepEqual(rank(items, '反推').map((x) => x.label), ['反推', '反推提示詞', '從這張圖反推']);
   assert.deepEqual(rank(items, 'LORA').map((x) => x.label), ['LoRA 卡匣']);
 });
+
+test('跨欄位多詞、全形輸入、同義詞與無關字', () => {
+  const { rank } = load();
+  const items = [{label:'外觀與字級', where:'設定'}, {label:'資產庫', keywords:'配方'}, {label:'LoRA 卡匣'}];
+  assert.deepEqual(rank(items, '字級  設定'), [items[0]]);
+  assert.deepEqual(rank(items, '配方'), [items[1]]);
+  assert.deepEqual(rank(items, 'ＬＯＲＡ'), [items[2]]);
+  assert.deepEqual(rank(items, '字級 漫畫'), []);
+});

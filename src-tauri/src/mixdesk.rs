@@ -1,4 +1,4 @@
-//! 混音台：呼叫小克的調音台工具 mixdesk（`D:\AI\tools\mixdesk`，Python 指令列）。
+//! 混音台：呼叫小克的調音台工具 mixdesk（`F:\AI\tools\mixdesk`，Python 指令列）。
 //! 設計 docs/superpowers/specs/2026-11-04-mixdesk-panel-design.md。面板不自己解析譜檔，一律透過 mixdesk 的 JSON 指令
 //! （inspect／apply／render --json／instruments --json／audition）。這裡負責：找到 mixdesk、跑指令、
 //! 渲染排隊（一次一件、可取消）、限制網頁能讀的檔案只在 mixdesk 資料夾底下。
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub const DEFAULT_DIR: &str = r"D:\AI\tools\mixdesk";
+pub const DEFAULT_DIR: &str = r"F:\AI\tools\mixdesk";
 /// 網頁可以讀的檔案種類（音檔、頻譜圖、報告、影片）
 const SERVE_EXT: [&str; 6] = ["wav", "png", "json", "mp4", "webm", "mov"];
 /// 渲染最久等多久（長曲＋台詞 TTS）
@@ -29,9 +29,8 @@ pub fn locate_from(setting: Option<&str>, env: Option<String>, fallback: PathBuf
     fallback
 }
 
-/// 沒設定時的預設：`D:\AI\tools\mixdesk`，不在就找「資料資料夾旁邊」的 `tools\mixdesk`
-/// （settings.json 在 `<資料資料夾>\data\` 底下；資料放 `F:\AI\anima_data` 的人就是 `F:\AI\tools\mixdesk`）。
-/// 2026-11-17：使用者的東西從 D 槽搬到 F 槽，混音台一直說找不到 mixdesk。兩個都不在就回 D 槽那個（錯誤訊息照舊講它）
+/// 沒設定時的預設：`F:\AI\tools\mixdesk`，不在就找「資料資料夾旁邊」的 `tools\mixdesk`
+/// （settings.json 在 `<資料資料夾>\data\` 底下；資料放別處的人靠這條找到）。兩個都不在就回預設那個（錯誤訊息講它）
 pub fn default_dir(settings_file: &Path) -> PathBuf {
     let def = PathBuf::from(DEFAULT_DIR);
     if def.exists() {
@@ -430,14 +429,14 @@ mod tests {
 
     #[test]
     fn default_dir_finds_tools_next_to_data_folder() {
-        // <base>\anima_data\data\settings.json → <base>\tools\mixdesk（D 槽預設不在的時候）
+        // <base>\anima_data\data\settings.json → <base>\tools\mixdesk（預設資料夾不在的時候）
         let base = tmp("default_dir");
         let settings = base.join("anima_data").join("data").join("settings.json");
         if PathBuf::from(DEFAULT_DIR).exists() {
             assert_eq!(default_dir(&settings), PathBuf::from(DEFAULT_DIR));
             return;
         }
-        assert_eq!(default_dir(&settings), PathBuf::from(DEFAULT_DIR), "旁邊沒有 tools\\mixdesk 就回 D 槽預設");
+        assert_eq!(default_dir(&settings), PathBuf::from(DEFAULT_DIR), "旁邊沒有 tools\\mixdesk 就回預設");
         std::fs::create_dir_all(base.join("tools").join("mixdesk")).unwrap();
         assert_eq!(default_dir(&settings), base.join("tools").join("mixdesk"));
     }

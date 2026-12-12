@@ -38,16 +38,25 @@ export function refreshChips() {
   dock?.refreshCaps();
 }
 
-// 模式列可換行、讀數列和底框高度也隨字級變動。扣掉觀景窗外框後再平分可用空間。
+// 模式列換行或字級變動時，重新判定生成列是否適合固定在底部。
 function watchViewer() {
   const page = $("#page-gen"), monitor = $(".monitor", page), viewer = $(".viewer", monitor);
   const bottom = $('[data-zone="bottom"]', page);
   const measure = () => {
-    const m = monitor.getBoundingClientRect().height, v = viewer.getBoundingClientRect().height;
-    if (!m || !v) return;
-    const limit = Math.floor((m + bottom.getBoundingClientRect().height) / 2 - (m - v));
-    page.style.setProperty("--compose-limit", Math.max(0, limit) + "px");
+    // 卡會被 dock 重建，每次重抓。矮卡改用單列橫向捲動，保留生成鍵。
+    const compose = $("[data-id=compose] > .dock-body", page);
+    compose?.classList.toggle("short", compose.clientHeight > 0 && compose.clientHeight < 340);
   };
+  // 普通滑鼠也能捲動窄卡的兩列工具。到達端點後交回外層垂直捲動。
+  for (const row of [$("#capRow"), $("#promptBox .tools")]) {
+    row?.addEventListener("wheel", e => {
+      if (e.ctrlKey || e.shiftKey || e.deltaX || !e.deltaY || e.defaultPrevented) return;
+      if (row.scrollWidth <= row.clientWidth || getComputedStyle(row).overflowX !== "auto") return;
+      const before = row.scrollLeft;
+      row.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+      if (row.scrollLeft !== before) e.preventDefault();
+    }, { passive: false });
+  }
   const observer = new ResizeObserver(measure);
   for (const node of [monitor, viewer, bottom]) observer.observe(node);
   measure();
@@ -193,8 +202,12 @@ export function renderTasks(jobs) {
         el("span", { class: `badge st-${job.status}` }, queue.STATUS[job.status] || job.status),
         el("span", { class: "muted sm" }, modeName[s.mode] || s.mode || ""),
         el("span", { class: "grow" }),
-        running ? el("button", { type: "button", class: "akey sm", onclick: () => queue.cancel(job) }, "停止") : null),
-      el("div", { class: "job-prompt" }, s.idea || s.prompt || ""),
+        running || job.status === "queued"
+          ? queue.actionButton(job, "akey sm", running ? "停止" : "取消", () => queue.cancel(job))
+          : ["error", "lost"].includes(job.status)
+            ? queue.actionButton(job, "akey sm", "重試", () => queue.retry(job, false), job.error || "沿用原參數再跑一次")
+            : null),
+      el("div", { class: "job-prompt", title: s.prompt || "" }, s.idea || queue.promptLine(s.prompt)),
       thumb ? el("img", { class: "task-thumb", src: galleryThumbUrl(thumb.id), alt: "成品縮圖", loading: "lazy" }) : null,
       running ? el("div", { class: "job-prog" }, el("div", { class: "bar" }, el("div")), el("span", { class: "job-eta sm" })) : null);
     if (running) queue.paintProgress(card, job.id);

@@ -8,9 +8,13 @@
 //!   GET  /api/models/inventory             每一類有哪些模型檔＋安裝精靈清單還缺哪些
 //!   POST /api/models/delete {root, name}  永久刪除模型總覽中的檔案
 //!   POST /api/models/classify {path}       猜一個檔是哪一類
-//!   PUT  /api/models/upload?name=&kind=    檔案本體當請求內容（拖進設定頁的檔），先寫進 models\_incoming 再歸位
+//!   PUT  /api/models/upload?name=&kind=    檔案本體當請求內容（拖進視窗任何地方的檔，ui\js\modeldrop.js），先寫進 models\_incoming 再歸位；
+//!                                          LoRA 照家族分子資料夾（lora_sub），撞名回 conflict＋id，放好的 LoRA 背景補資料（learn_lora）
 //!   POST /api/models/import {path, kind}   從電腦裡的路徑複製進來
-//!   POST /api/models/place {name, kind, id?}  _incoming 裡猜不出分類的檔，使用者選好分類後歸位（id＝收件回應給的，同名檔另放時要帶）
+//!   POST /api/models/place {name, kind, id?, same?}  _incoming 裡猜不出分類的檔，使用者選好分類後歸位（id＝收件回應給的，同名檔另放時要帶）；
+//!                                          same＝撞名時的做法 replace（舊的進待刪除）／rename（新的改名）
+//!   POST /api/models/discard {id}          撞名時取消：丟掉暫存的那份
+//!   GET  /api/models/learned?name=         放好的 LoRA 補資料進度（status looking／civitai／header／none／error）
 //!   POST /api/models/download {url, kind}、GET /api/models/downloads   貼網址下載（Hugging Face、Civitai、一般直接連結）
 //!   POST /api/models/fetch_listed {rel}   下載安裝清單裡的某個檔（生成頁缺 MOSS LoRA 時的一鍵下載）
 //!   POST /api/models/restart_comfy         重開 ComfyUI（外部資料夾改了要重開才生效；只有生圖站自己開的 ComfyUI 能重開）
@@ -62,8 +66,11 @@ fn staging_id_ok(id: &str) -> bool {
 /// 暫存資料夾裡收好的檔歸位。猜不出分類時：_incoming/<檔名> 還空著就搬過去（照舊用檔名指定分類），
 /// 被同名的佔了就留在自己的暫存資料夾、回 id，網頁指定分類時帶回來
 fn finish_staged(models: &Path, incoming: &Path, id: &str, stage: &Path, name: &str, kind: &str) -> Value {
-    let mut v = place_file(models, &stage.join(name), Some(kind), None);
-    if v["need_kind"] == true {
+    let mut v = place_file(models, &stage.join(name), Some(kind), None, OnSame::Ask);
+    if v["conflict"] == true {
+        // 撞名：留在自己的暫存資料夾，等網頁選「取代／改名／取消」（POST /api/models/place 帶 id＋same，或 /api/models/discard）
+        v["id"] = json!(id);
+    } else if v["need_kind"] == true {
         let _g = placing();
         let flat = incoming.join(name);
         if flat.exists() || std::fs::rename(stage.join(name), &flat).is_err() {
@@ -313,9 +320,52 @@ fn model_name(raw: &str) -> Result<String, super::ApiError> {
     Ok(n)
 }
 
-/// _incoming 裡的檔（已經是正式檔名）放進 models\<分類>（sub＝分類底下的子資料夾，例如下載中心的 LoRA 照家族分）。
-/// kind 空的＝自己猜；猜不出來就留在 _incoming 等使用者選
-fn place_file(models: &Path, src: &Path, kind: Option<&str>, sub: Option<&str>) -> Value {
+/// 要放的位置已經有同名的檔時怎麼辦（2026-12-10 全域拖放：使用者要「每次都問我」）
+#[derive(Clone, Copy)]
+enum OnSame<'a> {
+    /// 不動任何檔，回 conflict 讓網頁問（src 留在原地等下一步）
+    Ask,
+    /// 舊的搬到這個待刪除資料夾，新的放進去
+    Replace(&'a Path),
+    /// 新的改名成「檔名_2」「檔名_3」…放進去
+    Rename,
+}
+
+/// LoRA 放 loras 底下哪個子資料夾：跟 Civitai 下載的 base_subdir 同一套，H3 影片 LoRA 放 h3；Anima 和認不出來的放根目錄
+fn lora_sub(src: &Path, fam: &str) -> &'static str {
+    if families::is_h3(src) {
+        return "h3";
+    }
+    match fam {
+        families::QWEN21 => "qwen21",
+        families::MOSS => "moss",
+        families::KREA2 => "krea2",
+        families::SDXL => "sdxl",
+        families::SD15 => "sd15",
+        _ => "",
+    }
+}
+
+/// 「檔名_2.副檔名」起找第一個沒人用的名字
+fn free_name(dir: &Path, name: &str) -> String {
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..).map(|i| format!("{stem}_{i}{ext}")).find(|n| !dir.join(n).exists()).unwrap_or_default()
+}
+
+/// ComfyUI 列這個檔時的名稱（子資料夾用反斜線），LoRA 備註也用它當鍵（同 civitai.rs 的 meta_name）
+fn rel_name(sub: &str, name: &str) -> String {
+    if sub.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}\\{name}", sub.replace('/', "\\"))
+    }
+}
+
+/// _incoming 裡的檔（已經是正式檔名）放進 models\<分類>（sub＝分類底下的子資料夾，例如下載中心的 LoRA 照家族分；
+/// 沒給而且是 LoRA＝照 lora_sub 分）。kind 空的＝自己猜；猜不出來就留在 _incoming 等使用者選
+fn place_file(models: &Path, src: &Path, kind: Option<&str>, sub: Option<&str>, same: OnSame) -> Value {
     let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let (guess, fam, why) = model_dirs::classify_file(src);
     let kind = kind.filter(|k| !k.is_empty() && *k != "auto").and_then(model_dirs::canonical).or(guess);
@@ -327,20 +377,48 @@ fn place_file(models: &Path, src: &Path, kind: Option<&str>, sub: Option<&str>) 
     let Some(k) = kind else {
         return json!({"name": name, "placed": false, "need_kind": true, "why": why, "family": fam});
     };
-    let dst = models.join(k).join(sub.unwrap_or("")).join(&name);
+    let sub = match sub {
+        Some(s) => s.to_string(),
+        None if k == "loras" => lora_sub(src, fam).to_string(),
+        None => String::new(),
+    };
+    let dir = models.join(k).join(&sub);
     let _g = placing();
-    if dst.exists() {
-        // src 一定是 _incoming 裡生圖站自己收下的那份（上傳、複製、下載來的），原檔還在使用者那邊：丟掉，免得越堆越多
-        let _ = std::fs::remove_file(src);
-        return json!({"name": name, "placed": false, "kind": k, "error": format!("{} 已經有同名的檔，這次的沒有放進去：要換新的就先把舊的改名或移走，再加一次", dst.display()),
-                      "family": fam, "why": why});
+    let mut file = name.clone();
+    if dir.join(&file).exists() {
+        match same {
+            OnSame::Ask => {
+                let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                let (old, new) = (size(&dir.join(&file)), size(src));
+                return json!({"name": name, "placed": false, "conflict": true, "kind": k, "label": model_dirs::kind_label(k),
+                              "rel": rel_name(&sub, &name), "path": dir.join(&file).to_string_lossy(), "family": fam, "why": why,
+                              "old_size": old, "new_size": new, "same_size": old == new});
+            }
+            OnSame::Replace(trash) => {
+                let old = dir.join(&file);
+                if let Err(e) = std::fs::create_dir_all(trash).and_then(|_| crate::maint::move_path(&old, &trash.join(&file))) {
+                    return json!({"name": name, "placed": false, "kind": k, "error": format!("舊的 {} 搬到待刪除失敗：{e}", old.display())});
+                }
+            }
+            OnSame::Rename => file = free_name(&dir, &name),
+        }
     }
-    let r = std::fs::create_dir_all(dst.parent().unwrap_or(models)).and_then(|_| std::fs::rename(src, &dst));
+    let dst = dir.join(&file);
+    let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::rename(src, &dst));
     match r {
-        Ok(()) => json!({"name": name, "placed": true, "kind": k, "label": model_dirs::kind_label(k), "path": dst.to_string_lossy(),
-                         "family": fam, "why": why}),
+        Ok(()) => json!({"name": file, "placed": true, "kind": k, "label": model_dirs::kind_label(k), "path": dst.to_string_lossy(),
+                         "rel": rel_name(&sub, &file), "family": fam, "why": why}),
         Err(e) => json!({"name": name, "placed": false, "kind": k, "error": format!("搬到 {} 失敗：{e}", dst.display())}),
     }
+}
+
+/// 下載來的檔撞名：下載清單沒有「取代／改名」可按，照舊丟掉這份（原檔在網路上）、回錯誤
+fn drop_conflict(mut v: Value, src: &Path) -> Value {
+    if v["conflict"] == true {
+        let _ = std::fs::remove_file(src);
+        v["error"] = json!(format!("{} 已經有同名的檔，這次下載的沒有放進去：要換新的就先把舊的改名或移走，再下載一次", v["path"].as_str().unwrap_or("")));
+    }
+    v
 }
 
 /// 拖進來的檔：請求內容就是檔案本體（不整個讀進記憶體，邊收邊寫）
@@ -391,7 +469,7 @@ pub async fn upload(State(app): State<Shared>, Query(q): Query<HashMap<String, S
         return Err(internal(e));
     }
     let models = models_root(&app);
-    ok(blocking(move || finish_staged(&models, &dir, &id, &stage, &name, &kind)).await)
+    ok(learn_after(&app, blocking(move || finish_staged(&models, &dir, &id, &stage, &name, &kind)).await))
 }
 
 /// 從電腦裡的路徑複製進來（原本的檔不動）
@@ -413,7 +491,7 @@ pub async fn import_path(State(app): State<Shared>, Body(body): Body) -> ApiResu
     })
     .await
     .map_err(bad)?;
-    ok(r)
+    ok(learn_after(&app, r))
 }
 
 /// _incoming 裡的檔選好分類後歸位
@@ -434,14 +512,156 @@ pub async fn place(State(app): State<Shared>, Body(body): Body) -> ApiResult {
         return Err(bad(format!("找不到 {}（可能已經歸位了）", src.display())));
     }
     let models = models_root(&app);
-    ok(blocking(move || {
-        let v = place_file(&models, &src, Some(&kind), None);
+    // same：撞名時使用者選的做法（replace＝舊的搬到 <資料>\待刪除\模型\<時間>\、rename＝新的改名）；沒給＝再回一次 conflict
+    let trash = app.paths.root.join("待刪除").join("模型").join(chrono::Local::now().format("%Y%m%d_%H%M%S").to_string());
+    let same = body["same"].as_str().unwrap_or("").to_string();
+    let v = blocking(move || {
+        let same = match same.as_str() {
+            "replace" => OnSame::Replace(&trash),
+            "rename" => OnSame::Rename,
+            _ => OnSame::Ask,
+        };
+        let v = place_file(&models, &src, Some(&kind), None, same);
         if let Some(d) = stage {
             let _ = std::fs::remove_dir(d);
         }
         v
     })
-    .await)
+    .await;
+    ok(learn_after(&app, v))
+}
+
+/// 撞名時按「取消」：丟掉生圖站自己收下的那份暫存（使用者原本的檔沒動過）
+pub async fn discard(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let id = body["id"].as_str().unwrap_or("");
+    if !staging_id_ok(id) {
+        return Err(bad("id 不對"));
+    }
+    let stage = incoming(&app).join(format!(".up_{id}"));
+    if !stage.is_dir() {
+        return ok(json!({"ok": true}));
+    }
+    blocking(move || std::fs::remove_dir_all(&stage)).await.map_err(internal)?;
+    ok(json!({"ok": true}))
+}
+
+// ---------------------------------------------------------------- 加裝的 LoRA 自動補資料（2026-12-10 全域拖放）
+/// LoRA 名稱（rel）→ 補資料的進度：looking／civitai／header／none／error（網頁 GET /api/models/learned?name= 輪詢）
+static LEARNED: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+fn learned_set(rel: &str, v: Value) {
+    let mut g = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|(n, _)| n != rel);
+    if g.len() >= 200 {
+        g.remove(0);
+    }
+    g.push((rel.to_string(), v));
+}
+
+pub async fn learned(Query(q): Query<HashMap<String, String>>) -> ApiResult {
+    let name = q.get("name").map(String::as_str).unwrap_or("");
+    let g = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+    ok(g.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or(json!({"status": "unknown"})))
+}
+
+/// 放好的是 LoRA 就在背景補資料，回應加 learning:true 讓網頁知道要輪詢
+fn learn_after(app: &Shared, mut v: Value) -> Value {
+    if v["placed"] != true || v["kind"] != "loras" {
+        return v;
+    }
+    let (Some(path), Some(rel)) = (v["path"].as_str().map(PathBuf::from), v["rel"].as_str().map(str::to_string)) else {
+        return v;
+    };
+    v["learning"] = json!(true);
+    learned_set(&rel, json!({"status": "looking"}));
+    let app = app.clone();
+    tokio::spawn(async move {
+        let r = learn_lora(&app, &path, &rel).await;
+        learned_set(&rel, r.unwrap_or_else(|e| json!({"status": "error", "error": e})));
+    });
+    v
+}
+
+/// 先拿 SHA256 問 Civitai（觸發詞、底模、版本編號；預覽圖由 LoRA 庫照版本編號自己抓），查不到再看檔頭猜觸發詞。
+/// 已經有的備註（使用者寫的強度、說明）不蓋；觸發詞只在原本空的時候才填
+async fn learn_lora(app: &Shared, path: &Path, rel: &str) -> Result<Value, String> {
+    let p = path.to_path_buf();
+    let (sha, header) = blocking(move || (crate::setup::sha256_file(&p).map_err(|e| e.to_string()), crate::agent::header_meta(&p))).await;
+    let sha = sha?;
+    let mut meta = app.db.lora_meta().map_err(|e| e.to_string())?.get(rel).and_then(Value::as_object).cloned().unwrap_or_default();
+    let empty_triggers = |m: &Map<String, Value>| m.get("triggers").and_then(Value::as_array).is_none_or(Vec::is_empty);
+    let found = app.civitai.version_by_hash(&sha).await;
+    let status = match &found {
+        Ok(Some(v)) => {
+            let m = &v["model"];
+            for (k, val) in [
+                ("title", m["name"].clone()),
+                ("modelId", v["modelId"].clone()),
+                ("versionId", v["id"].clone()),
+                ("version", v["name"].clone()),
+                ("base_model", v["baseModel"].clone()),
+                ("nsfw", m["nsfw"].clone()),
+                ("url", json!(format!("https://civitai.com/models/{}", v["modelId"]))),
+            ] {
+                if !val.is_null() {
+                    meta.insert(k.into(), val);
+                }
+            }
+            if empty_triggers(&meta) {
+                meta.insert("triggers".into(), v["trainedWords"].as_array().cloned().map(Value::Array).unwrap_or(json!([])));
+            }
+            "civitai"
+        }
+        _ => {
+            let t = header_triggers(&header);
+            if t.is_empty() || !empty_triggers(&meta) {
+                "none"
+            } else {
+                meta.insert("triggers".into(), json!(t));
+                "header"
+            }
+        }
+    };
+    if status != "none" {
+        meta.entry("strength").or_insert(json!(0.8));
+        app.db.set_lora_meta(rel, &Value::Object(meta.clone())).map_err(|e| e.to_string())?;
+    }
+    let mut out = json!({"status": status, "triggers": meta.get("triggers").cloned().unwrap_or(json!([])),
+                         "title": meta.get("title").cloned().unwrap_or(Value::Null), "url": meta.get("url").cloned().unwrap_or(Value::Null)});
+    if let Err(e) = found {
+        // 連不上 C 站不算失敗（檔案已經放好了），只是講一聲
+        out["civitai_error"] = json!(e);
+    }
+    Ok(out)
+}
+
+/// 檔頭猜觸發詞：modelspec.trigger_phrase／trigger_word(s)；都沒有就看 kohya 的訓練資料夾名「次數_觸發詞」，
+/// 而且那個詞真的出現在該資料夾的標註裡才算（資料夾名常常只是隨便取的）
+fn header_triggers(meta: &Map<String, Value>) -> Vec<String> {
+    let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && *s != "None" && *s != "null");
+    for k in ["modelspec.trigger_phrase", "trigger_word", "trigger_words"] {
+        if let Some(t) = text(k) {
+            return t.split(',').map(str::trim).filter(|s| !s.is_empty()).take(5).map(str::to_string).collect();
+        }
+    }
+    let Some(freq) = text("ss_tag_frequency").and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+        return vec![];
+    };
+    let mut out: Vec<String> = vec![];
+    for (dir, tags) in freq.as_object().into_iter().flatten() {
+        let Some((n, word)) = dir.split_once('_') else { continue };
+        if !n.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        // 「10_xiaokechr 1girl」這種「觸發詞 類別」的寫法：整串找不到就試第一個詞
+        let word = word.trim();
+        let first = word.split_whitespace().next().unwrap_or("");
+        let hit = [word, first].into_iter().find(|w| !w.is_empty() && tags.get(*w).is_some());
+        if let Some(w) = hit.filter(|w| !out.iter().any(|x| x == w)) {
+            out.push(w.to_string());
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- 貼網址下載
@@ -650,7 +870,9 @@ pub(crate) fn download_to(url: String, dest: PathBuf, size: u64, sha256: Option<
     id
 }
 
-/// download_to 那幾筆的進度：（已下載, 總大小, 全部結束了沒, 失敗的原因）。升級換新 9B 時用（api_pe.rs retire_old_models）
+/// 測試用：download_to 那幾筆的進度（已下載, 總大小, 全部結束了沒, 失敗的原因）。
+/// 2026-12-12 以前升級自動補下載 9B 也用它，9B 退場後只剩測試在用
+#[cfg(test)]
 pub(crate) fn progress_of(ids: &[u64]) -> (u64, u64, bool, Vec<String>) {
     let g = DLS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut done, mut total, mut over, mut fails) = (0, 0, true, vec![]);
@@ -733,7 +955,7 @@ fn start_url_download(app: &Shared, url: String, kind: String) -> u64 {
         let r = fetch(id, &url, &key, &dir).await;
         match r {
             Ok(path) => {
-                let res = blocking(move || place_file(&models, &path, Some(&kind), None)).await;
+                let res = blocking(move || drop_conflict(place_file(&models, &path, Some(&kind), None, OnSame::Ask), &path)).await;
                 dl_set(id, |d| {
                     d.insert("status".into(), json!(if res["placed"] == true { "done" } else if res["need_kind"] == true { "need_kind" } else { "error" }));
                     if let Some(e) = res.get("error") {
@@ -847,7 +1069,7 @@ pub(super) fn start_known_download(app: &Shared, k: Known, done: Option<OnPlaced
         match r {
             Ok(path) => {
                 let (kind, sub) = (k.kind.clone(), k.sub.clone());
-                let res = blocking(move || place_file(&models, &path, kind.as_deref(), sub.as_deref())).await;
+                let res = blocking(move || drop_conflict(place_file(&models, &path, kind.as_deref(), sub.as_deref(), OnSame::Ask), &path)).await;
                 if res["placed"] == true {
                     if let Some(f) = done {
                         f(&res);
@@ -953,10 +1175,17 @@ pub async fn restart_comfy(State(app): State<Shared>) -> ApiResult {
 /// 生成頁缺 MOSS 加速／編輯 LoRA 時一鍵下載：{rel: "loras/moss/xxx.safetensors"}，只認安裝清單裡的檔（setup::listed_file）。
 /// 已經有＝{ok, have: true}；不然開始下載，回 {ok, id, name, size}（進度看 /api/models/downloads）
 pub async fn fetch_listed(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    if let Some(id) = body["check_pack"].as_str() {
+        let (res, models, data, id) = (app.paths.res.clone(), models_root(&app), app.paths.data.clone(), id.to_owned());
+        return ok(blocking(move || crate::setup::feature_missing(&res,&models,&data,&id)).await.ok_or_else(|| bad("找不到這一包"))?);
+    }
     let rel = body["rel"].as_str().unwrap_or_default();
     let (size, url, sha) = crate::setup::listed_file(&app.paths.res, rel).ok_or_else(|| bad(format!("安裝清單裡沒有 {rel}")))?;
     let dest = models_root(&app).join(rel);
     if dest.is_file() {
+        if std::fs::metadata(&dest).map_or(true, |m| m.len() != size) {
+            return Err(bad(format!("{rel} 已存在但大小不同，請到安裝與修復檢查，原檔未變更")));
+        }
         return ok(json!({"ok": true, "have": true}));
     }
     // LoRA 在別的資料夾已經有同一顆（大小＋SHA256）：不下載，回它在 ComfyUI 的名稱（lora）讓生成頁直接用
@@ -1004,36 +1233,62 @@ mod tests {
             assert_eq!(std::fs::read(inc.join("same.safetensors")).unwrap(), b"first");
             assert_eq!(b["id"], json!(id2));
             assert_eq!(std::fs::read(s2.join("same.safetensors")).unwrap(), b"second");
-            // 指定分類歸位：第一份放進去；第二份同名，不覆寫、回錯誤
-            let p1 = place_file(&models, &inc.join("same.safetensors"), Some("loras"), None);
+            // 指定分類歸位：第一份放進去；第二份同名，不覆寫、回 conflict，第二份留在原地等使用者選
+            let p1 = place_file(&models, &inc.join("same.safetensors"), Some("loras"), None, OnSame::Ask);
             assert_eq!(p1["placed"], true);
-            let p2 = place_file(&models, &s2.join("same.safetensors"), Some("loras"), None);
+            let p2 = place_file(&models, &s2.join("same.safetensors"), Some("loras"), None, OnSame::Ask);
             assert_eq!(p2["placed"], false);
+            assert_eq!(p2["conflict"], true);
+            assert_eq!(p2["same_size"], false);
+            assert!(s2.join("same.safetensors").is_file());
             assert_eq!(std::fs::read(models.join("loras").join("same.safetensors")).unwrap(), b"first");
         }
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// 升級換新 9B 時看下載進度：已下載、總大小、全部結束了沒、失敗原因
+    /// 撞名三種選擇：改名放進去、舊的搬待刪除再放、下載來的照舊丟掉
     #[test]
-    fn progress_of_sums_and_reports_failures() {
-        let pid = std::process::id();
-        let (a, _) = dl_begin(&format!("https://example.invalid/progress-a-{pid}.gguf"));
-        dl_set(a, |d| {
-            d.insert("total".into(), json!(100));
-            d.insert("done".into(), json!(40));
-        });
-        let (b, _) = dl_begin(&format!("https://example.invalid/progress-b-{pid}.gguf"));
-        dl_set(b, |d| {
-            d.insert("total".into(), json!(50));
-            d.insert("status".into(), json!("done"));
-        });
-        assert_eq!(progress_of(&[a, b]), (90, 150, false, vec![]));
-        dl_set(a, |d| {
-            d.insert("status".into(), json!("error"));
-            d.insert("error".into(), json!("連不上"));
-        });
-        assert_eq!(progress_of(&[a, b]), (90, 150, true, vec!["連不上".to_string()]));
+    fn same_name_rename_replace_and_download_drop() {
+        let base = std::env::temp_dir().join(format!("anima_models_same_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (models, inc, trash) = (base.join("models"), base.join("in"), base.join("trash"));
+        let lora = models.join("loras");
+        std::fs::create_dir_all(&lora).unwrap();
+        std::fs::create_dir_all(&inc).unwrap();
+        std::fs::write(lora.join("x.safetensors"), b"old").unwrap();
+        std::fs::write(lora.join("x_2.safetensors"), b"old2").unwrap();
+        // 改名：_2 被佔了 → _3
+        std::fs::write(inc.join("x.safetensors"), b"new").unwrap();
+        let r = place_file(&models, &inc.join("x.safetensors"), Some("loras"), Some(""), OnSame::Rename);
+        assert_eq!(r["placed"], true, "{r}");
+        assert_eq!(r["name"], "x_3.safetensors");
+        assert_eq!(r["rel"], "x_3.safetensors");
+        assert_eq!(std::fs::read(lora.join("x.safetensors")).unwrap(), b"old");
+        // 取代：舊的進待刪除，不是真的刪
+        std::fs::write(inc.join("x.safetensors"), b"newer").unwrap();
+        let r = place_file(&models, &inc.join("x.safetensors"), Some("loras"), Some(""), OnSame::Replace(&trash));
+        assert_eq!(r["placed"], true, "{r}");
+        assert_eq!(std::fs::read(lora.join("x.safetensors")).unwrap(), b"newer");
+        assert_eq!(std::fs::read(trash.join("x.safetensors")).unwrap(), b"old");
+        // 下載來的撞名：丟掉這份、回錯誤
+        std::fs::write(inc.join("x.safetensors"), b"dl").unwrap();
+        let r = drop_conflict(place_file(&models, &inc.join("x.safetensors"), Some("loras"), Some(""), OnSame::Ask), &inc.join("x.safetensors"));
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("同名")), "{r}");
+        assert!(!inc.join("x.safetensors").exists());
+        // 子資料夾的名稱用反斜線（ComfyUI 在 Windows 列出來的樣子）
+        assert_eq!(rel_name("qwen21", "a.safetensors"), "qwen21\\a.safetensors");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 檔頭猜觸發詞：寫明的優先；kohya 資料夾名要真的出現在標註裡才算
+    #[test]
+    fn header_trigger_guess() {
+        let m = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>();
+        assert_eq!(header_triggers(&m(&[("modelspec.trigger_phrase", "abc style, xyz")])), vec!["abc style", "xyz"]);
+        let freq = r#"{"10_xiaokechr 1girl": {"xiaokechr": 30, "1girl": 30}, "5_misc": {"1girl": 3}}"#;
+        assert_eq!(header_triggers(&m(&[("ss_tag_frequency", freq)])), vec!["xiaokechr"]);
+        assert!(header_triggers(&m(&[("ss_tag_frequency", r#"{"img": {"1girl": 9}}"#)])).is_empty());
+        assert!(header_triggers(&m(&[("modelspec.trigger_phrase", "None")])).is_empty());
     }
 
     #[test]

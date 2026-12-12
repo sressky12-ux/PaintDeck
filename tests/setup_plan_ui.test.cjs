@@ -27,6 +27,13 @@ function planHarness() {
 }
 
 const pack = (id, label, bytes = 0) => ({id, label, requires:null, missing:{missing:bytes ? 1 : 0, bytes}, tool:true});
+const packParts = (id, label, parts = [], toolBytes = 0, toolOk = true) => {
+  const bytes = parts.reduce((a, [, n]) => a + n, 0) + (toolOk ? 0 : toolBytes);
+  return {
+    id, label, requires: null, tool: toolOk,
+    missing: { missing: parts.length, bytes, parts, tool_bytes: toolOk ? 0 : toolBytes },
+  };
+};
 function fixture() {
   return {
     variant:'nvidia', rocm10:{need:false, bytes:0},
@@ -79,4 +86,131 @@ test('ComfyUI 不存在且不能沿用時列進 extras 與 blockers', () => {
   const plan = c.buildPlan(chk, new Set());
   assert.equal(plan.blockers.includes('這個資料夾沒有 ComfyUI'), false);
   assert.equal(plan.extras.some(s => /^下載 ComfyUI（約 /.test(s)), true);
+});
+
+test('共用實體模型檔與 studio／llama 工具分開去重，不重複計入容量', () => {
+  const c = planHarness();
+  const chk = fixture();
+  chk.llama = false;
+  chk.studio_tools = false;
+  const vae = 0.5 * gib;
+  const animaMain = 4 * gib;
+  const kreaMain = 18 * gib;
+  const studioTool = 0.6 * gib;
+  const llamaTool = 1.3 * gib;
+  chk.packs = [
+    packParts('anima', 'Anima', [['vae/qwen_image_vae.safetensors', vae], ['diffusion_models/anima.safetensors', animaMain]]),
+    packParts('krea2', 'Krea 2', [['vae/qwen_image_vae.safetensors', vae], ['diffusion_models/krea2.safetensors', kreaMain]]),
+    packParts('studio', '影音工具', [], studioTool, false),
+    packParts('joy', 'JoyCaption', [['LLM/joy.gguf', 5 * gib]], llamaTool, false),
+  ];
+  const plan = c.buildPlan(chk, new Set(['anima', 'krea2', 'studio', 'joy']));
+  const byId = Object.fromEntries(plan.install.map(p => [p.id, p.bytes]));
+  assert.equal(byId.anima, vae + animaMain);
+  assert.equal(byId.krea2, kreaMain);
+  assert.equal(byId.studio, studioTool);
+  assert.equal(byId.joy, 5 * gib + llamaTool);
+  assert.equal(plan.disk.comfyNeed, vae + animaMain + kreaMain + 5 * gib + llamaTool);
+  assert.equal(plan.disk.dataNeed, studioTool + 0.8 * gib);
+});
+
+test('精簡模式不下載 WD 反推模型且不計入 1.3GB 空間，一般模式照常下載', () => {
+  const c = planHarness();
+  const chk = fixture();
+  chk.tagger = false;
+  chk.packs = [
+    packParts('anima', 'Anima', [['diffusion_models/anima.safetensors', 4 * gib]]),
+    packParts('lite_anima', '動漫插畫', [['diffusion_models/anima-turbo-v1.1.safetensors', 4 * gib]]),
+    packParts('lite_moss4', '海報與漫畫', [['diffusion_models/moss.safetensors', 6 * gib]]),
+  ];
+  const litePlan = c.buildPlan(chk, new Set(['lite_anima']));
+  assert.equal(litePlan.extras.some(s => s.includes('反推模型')), false);
+  assert.equal(litePlan.disk.dataNeed, 0);
+  assert.equal(litePlan.disk.comfyNeed, 4 * gib);
+
+  const normalPlan = c.buildPlan(chk, new Set(['anima']));
+  assert.equal(normalPlan.extras.includes('反推模型（約 1.2GB）'), true);
+  assert.equal(normalPlan.disk.dataNeed, 1.3 * gib);
+
+  // 精簡 MOSS 一樣要檢查 moss_problem
+  chk.comfy.moss_problem = 'MOSS 需要新版 ComfyUI';
+  assert.equal(c.buildPlan(chk, new Set(['lite_moss4'])).blockers.includes('MOSS 需要新版 ComfyUI'), true);
+  assert.equal(c.buildPlan(chk, new Set(['lite_anima'])).blockers.includes('MOSS 需要新版 ComfyUI'), false);
+});
+
+test('Joy、pe 與 pe_35b 共用 llama.cpp，單選都會補裝、合選只計一次容量', () => {
+  const c = planHarness();
+  const chk = fixture();
+  chk.llama = false;
+  const llamaTool = 1_300_000_000;
+  const joyBytes = 5_800_000_000;
+  const peBytes = 32_000_000_000;
+  const pe35bBytes = 17_000_000_000;
+  chk.packs = [
+    packParts('joy', 'JoyCaption', [['LLM/joy.gguf', 5_000_000_000], ['LLM/joy-mmproj.gguf', 800_000_000]], llamaTool, false),
+    packParts('pe', 'AI 改寫', [['LLM/qwen4-1.gguf', 20_000_000_000], ['LLM/qwen4-2.gguf', 12_000_000_000]], llamaTool, false),
+    packParts('pe_35b', 'Qwen3.6 35B', [['LLM/qwen36.gguf', pe35bBytes]], llamaTool, false),
+  ];
+
+  // 單選 joy 或 pe_35b 都會拉 llama.cpp
+  for (const id of ['joy', 'pe_35b']) {
+    const single = c.buildPlan(chk, new Set([id]));
+    assert.equal(single.extras.filter(s => s === 'llama.cpp').length, 1);
+    assert.equal(single.disk.dataNeed, 0.8 * gib);
+  }
+
+  // 合選 joy + pe + pe_35b：llama.cpp 工具本體與壓縮檔都只算一次
+  const combined = c.buildPlan(chk, new Set(['joy', 'pe', 'pe_35b']));
+  assert.equal(combined.extras.filter(s => s === 'llama.cpp').length, 1);
+  const byId = Object.fromEntries(combined.install.map(p => [p.id, p.bytes]));
+  assert.equal(byId.joy, joyBytes + llamaTool);
+  assert.equal(byId.pe, peBytes);
+  assert.equal(byId.pe_35b, pe35bBytes);
+  assert.equal(combined.disk.dataNeed, 0.8 * gib);
+  assert.equal(combined.disk.comfyNeed, joyBytes + peBytes + pe35bBytes + llamaTool);
+
+  // 非 NVIDIA 改估 Vulkan 壓縮檔（0.04 GB）
+  chk.variant = 'amd';
+  const vulkan = c.buildPlan(chk, new Set(['joy', 'pe']));
+  assert.equal(vulkan.disk.dataNeed, 0.04 * gib);
+});
+
+test('精簡與一般模式互相隔離，不相關配方不混入 install／skip／notInstalled', () => {
+  const c = planHarness();
+  const chk = fixture();
+  chk.packs = [
+    packParts('anima', 'Anima', [['diffusion_models/anima.safetensors', 4 * gib]]),
+    packParts('moss', 'MOSS', []),
+    packParts('studio', '影音工具', [['tool', 1 * gib]]),
+    packParts('joy', 'JoyCaption', []),
+    packParts('lite_anima', '動漫插畫', [['diffusion_models/anima-turbo-v1.1.safetensors', 4 * gib]]),
+    packParts('lite_krea', '寫實攝影', []),
+    packParts('lite_moss4', '海報與漫畫', [['diffusion_models/moss.safetensors', 6 * gib]]),
+  ];
+
+  // 精簡模式：只顯示已勾選的精簡方案與選配，未勾選的標準包與其他 lite_* 不混入
+  const litePlan = c.buildPlan(chk, new Set(['lite_anima', 'joy']));
+  assert.deepEqual(litePlan.install.map(p => p.id), ['lite_anima']);
+  assert.deepEqual(litePlan.skip.map(p => p.id), ['joy']);
+  assert.deepEqual(litePlan.notInstalled, []);
+
+  // 一般模式：所有 lite_* 配方不管已裝未裝都不混入任何清單
+  const normalPlan = c.buildPlan(chk, new Set(['anima']));
+  assert.deepEqual(normalPlan.install.map(p => p.id), ['anima']);
+  assert.deepEqual(normalPlan.skip.map(p => p.id), ['moss', 'joy']);
+  assert.deepEqual(normalPlan.notInstalled.map(p => p.id), ['studio']);
+  for (const list of [normalPlan.install, normalPlan.skip, normalPlan.notInstalled]) {
+    assert.equal(list.some(p => p.id.startsWith('lite_')), false);
+  }
+});
+
+test('智慧補裝只選已具備模型的共用引擎，分列模型和工具容量', () => {
+  const h = planHarness();
+  const ready = {...packParts('joy','Joy',[],gib,false),files:2};
+  const partial = {...packParts('pe','Qwen',[['part',3*gib]],gib,false),files:4};
+  const studio = {...ready,id:'studio'};
+  assert.deepEqual(Array.from(h.engineRepairs([ready,partial,studio]), p=>p.id), ['joy']);
+  assert.match(h.packMissing(ready), /模型檔已齊.*只需.*1.0 GB/);
+  assert.match(h.packMissing(partial), /3.0 GB.*另需.*1.0 GB/);
+  assert.equal(h.engineRepairs([{...ready,tool:true}]).length,0);
 });

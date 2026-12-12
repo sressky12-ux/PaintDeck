@@ -808,16 +808,38 @@ impl Pool {
         id.and_then(|i| self.get(&i)).unwrap_or_else(|| self.main.clone())
     }
 
-    /// 取消這幾件：正在跑的對它那台 /interrupt，還在排的從它那台佇列拿掉並標取消
+    pub async fn cancel_one(&self, pid: &str) -> Result<String, String> {
+        let lookup = || self.db.job(pid).map_err(|e| e.to_string())?
+            .ok_or_else(|| "找不到任務".to_string());
+        let row = lookup()?;
+        let status = row["status"].as_str().unwrap_or_default();
+        if !matches!(status, "queued" | "running") {
+            return Ok(status.to_owned());
+        }
+        let owner = lk(&self.by_job).get(pid).cloned()
+            .unwrap_or_else(|| crate::comfy::owner_of(&row["params"]).to_owned());
+        let c = self.get(&owner).ok_or_else(|| "找不到任務所屬節點".to_string())?;
+        if status == "queued" && c.live().running.as_deref() != Some(pid) {
+            c.post("/queue", &json!({"delete": [pid]})).await.map_err(|e| e.to_string())?;
+            // 排隊到開跑的交界，刪除成功回應也可能代表已經出隊。
+            let queue = c.get("/queue").await.map_err(|e| e.to_string())?;
+            let running = queue["queue_running"].as_array().ok_or("無法確認節點執行狀態")?;
+            if !running.iter().any(|it| it[1].as_str() == Some(pid)) {
+                if self.db.cancel_open_job(pid, false).map_err(|e| e.to_string())? {
+                    self.hub.send(json!({"type": "finish", "job": pid, "status": "cancelled"}));
+                    return Ok("cancelled".into());
+                }
+                return Ok(lookup()?["status"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        c.post("/interrupt", &json!({"prompt_id": pid})).await.map_err(|e| e.to_string())?;
+        Ok("cancelling".into())
+    }
+
     pub async fn cancel(&self, pids: &[String]) {
         for pid in pids {
-            let c = self.for_job(pid);
-            if c.live().running.as_deref() == Some(pid.as_str()) {
-                let _ = c.post("/interrupt", &json!({})).await;
-            } else {
-                let _ = c.post("/queue", &json!({"delete": [pid]})).await;
-                let _ = self.db.set_job(pid, "cancelled", None);
-                self.hub.send(json!({"type": "finish", "job": pid, "status": "cancelled"}));
+            if let Err(e) = self.cancel_one(pid).await {
+                eprintln!("取消任務 {pid} 失敗：{e}");
             }
         }
     }
@@ -1128,7 +1150,7 @@ mod pool_tests {
         };
         let app = Router::new()
             .route("/prompt", post(rec("/prompt")))
-            .route("/queue", post(rec("/queue")))
+            .route("/queue", post(rec("/queue")).get(|| async { Json(json!({"queue_running": [[1, "transition"]]})) }))
             .route("/interrupt", post(rec("/interrupt")))
             .route("/object_info", get(|| async { Json(json!({})) }))
             .route("/object_info/{n}", get(|| async { Json(json!({})) }))
@@ -1197,6 +1219,23 @@ mod pool_tests {
     }
 
     #[tokio::test]
+    async fn cancel_respects_completion_and_queue_transition() {
+        let (pool, log, _, d) = setup("cancel_race", true).await;
+        assert!(pool.cancel_one("missing").await.is_err());
+        pool.db.add_job("transition", &json!({}), &json!({})).unwrap();
+        assert_eq!(pool.cancel_one("transition").await.unwrap(), "cancelling");
+        assert_eq!(paths(&log, "/interrupt"), vec![json!({"prompt_id":"transition"})]);
+        pool.db.set_job("transition", "running", None).unwrap();
+        assert!(!pool.db.cancel_open_job("transition", false).unwrap());
+        pool.db.set_job("transition", "done", None).unwrap();
+        assert!(!pool.db.cancel_open_job("transition", true).unwrap());
+        assert_eq!(pool.cancel_one("transition").await.unwrap(), "done");
+        assert_eq!(paths(&log, "/interrupt").len(), 1);
+        assert_eq!(paths(&log, "/queue").len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
     async fn post_job_routes_to_owner() {
         let (pool, l1, l2, d) = setup("route", true).await;
         let a = pool.submit(&graph(), &json!({}), "anima", None, false).await.unwrap();
@@ -1204,7 +1243,10 @@ mod pool_tests {
         assert_eq!((a.1.as_str(), b.1.as_str()), ("main", "gpu1"));
         // b 正在 gpu1 跑：中斷要打 gpu1，不能打主節點
         pool.get("gpu1").unwrap().set_live_for_test(true, 1);
+        pool.db.add_job(&b.0, &json!({"_node": "gpu1"}), &json!({})).unwrap();
         pool.cancel(std::slice::from_ref(&b.0)).await;
+        assert_eq!(pool.cancel_one(&b.0).await.unwrap(), "cancelled");
+        assert_eq!(paths(&l2, "/queue").len(), 1);
         assert!(paths(&l1, "/interrupt").is_empty() && paths(&l1, "/queue").is_empty(), "主節點不該收到");
         assert_eq!(paths(&l2, "/queue")[0]["delete"], json!([b.0]), "還在排：從 gpu1 佇列拿掉");
         // 全部停止：每台都送

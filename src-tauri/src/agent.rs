@@ -1528,7 +1528,7 @@ pub fn think_max_tokens(level: &str) -> i64 {
 }
 
 pub fn clean_settings(v: &Value) -> Value {
-    let brain = v["brain"].as_str().filter(|b| matches!(*b, "9b" | "35b" | "cloud" | "api")).unwrap_or("9b");
+    let brain = v["brain"].as_str().filter(|b| matches!(*b, "9b" | "35b" | "cloud" | "api")).unwrap_or("35b");
     let int = |k: &str, d: i64, lo: i64, hi: i64| v.get(k).and_then(crate::py::int).unwrap_or(d).clamp(lo, hi);
     let flag = |k: &str, d: bool| v.get(k).map(|x| truthy(Some(x))).unwrap_or(d);
     let think = match v.get("think") {
@@ -1869,7 +1869,7 @@ mod tests {
         assert_eq!(s["count"], json!(1));
         assert_eq!(s["think"], json!("high"));
         assert_eq!(s["show"], json!(true));
-        assert_eq!(clean_settings(&json!({"brain": "x"}))["brain"], json!("9b"));
+        assert_eq!(clean_settings(&json!({"brain": "x"}))["brain"], json!("35b"));
         let b = blank_session(&json!({}));
         assert!(valid_id(&tx(&b["id"])));
     }

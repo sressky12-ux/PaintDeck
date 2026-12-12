@@ -53,7 +53,7 @@ pub async fn spec(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     if images.is_empty() {
         return Err(bad("先放定稿（或選好正面特寫、轉身圖），AI 才有圖可以看"));
     }
-    let brain = if tx(&b["brain"]) == "35b" { "35b" } else { "9b" };
+    let brain = if tx(&b["brain"]) == "9b" { "9b" } else { "35b" };
     let sex = match tx(&b["sex"]).as_str() {
         "m" => "male",
         "f" => "female",

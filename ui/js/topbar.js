@@ -80,6 +80,21 @@ export function markPage(page) {
 
 export function init() {
   markPage(app.page || "gen");
+  const details = $("#statusDetails"), sysBtn = $("#sysBtn");
+  if (details && sysBtn && !$("#statusSysBtn")) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "statusSysBtn";
+    btn.className = "a";
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.textContent = "系統狀態";
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeMenu();
+      sysBtn.click();
+    });
+    details.prepend(btn);
+  }
   watchTop();
   for (const button of $$("#statusMore, #themeBtn")) {
     const panel = document.getElementById(button.getAttribute("aria-controls"));

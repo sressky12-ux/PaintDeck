@@ -30,6 +30,13 @@
     box-shadow: 0 2px 0 var(--case-lo); font-weight: 400; }
   .opt:has(input:checked) { outline: 2px solid var(--acc); outline-offset: -2px; }
   .opt input[type=radio], .opt input[type=checkbox] { margin: 3px 0 0; accent-color: var(--acc); width: 16px; height: 16px; }
+  /* 卡片本身就是選取範圍：勾選框用一般方框，不用全站的撥桿（撥桿被壓成 16px 會變形、看不出開關） */
+  .opt input[type=checkbox] { appearance: auto; background: none; box-shadow: none; border-radius: 3px; }
+  .opt input[type=checkbox]::before, .opt input[type=checkbox]::after { content: none; }
+  #packQuick .akey.on { background: var(--key-dark); color: var(--ph-amber); }
+  div:has(> #packQuick) { margin-top: 14px; }
+  #liteOpts, #modelOpts { margin-top: 16px; }
+  input[type=radio] { accent-color: var(--acc); }
   .opt:has(input:disabled) { cursor: default; opacity: .8; }
   .opt b { font-weight: 800; }
   .path { overflow-wrap: anywhere; }
@@ -62,6 +69,21 @@
   .install-plan ul { margin: 2px 0 4px; padding-left: 18px; }
   .install-plan .lbl { margin-top: 2px; }
   @media (max-width: 760px) { .wiz { grid-template-columns: 1fr; } .steps { flex-direction: row; overflow-x: auto; padding: 18px 10px 8px; } .it { grid-template-columns: 1fr; } }
+#liteOpts .lite-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:8px;margin:10px 0}
+#liteOpts .opt {margin:0;cursor:pointer;align-items:flex-start;min-width:0}
+#liteOpts .opt:has(:checked){outline:2px solid var(--accent,currentColor);outline-offset:-2px}
+#liteOpts .opt:focus-within {outline:2px solid currentColor}
+#liteOpts .opt b,#liteOpts .opt small {display:block}
+#liteOpts .opt small {margin-top:4px;line-height:1.5;font-size:12px;text-wrap:pretty}
+#liteOpts .opt b {font-size:14px}
+#liteOpts .lbl, #liteOpts details {margin-top:12px}
+#liteOpts .opt:has(:checked) .lite-size {font-weight:700}
+#liteOpts .opt {padding:12px}
+#liteOpts .lite-grid .opt input {flex:none}
+#liteOpts .lite-grid .opt span {min-width:0}
+#liteOpts summary {cursor:pointer;overflow-wrap:anywhere}
+#liteOpts li {overflow-wrap:anywhere}
+#liteOpts .lite-size {font-variant-numeric:tabular-nums;margin-top:6px}
 </style>
 </head>
 <body>
@@ -150,11 +172,12 @@
             <div id="mdScanOut" class="md-scan" hidden></div>
           </div>
           <div>
-            <div class="lbl" style="margin-bottom:6px">要裝哪些功能？打勾自選，或用下面的快速鈕選</div>
-            <div class="row gap wrap" id="packQuick"><button class="akey sm" type="button" data-set="anima">只裝動漫（Anima）</button><button class="akey sm" type="button" data-set="basic">基本版</button><button class="akey sm" type="button" data-set="full">完整版（全部）</button><button class="akey sm" type="button" data-set="none">全不選（先不下載）</button></div>
+            <div class="lbl" style="margin-bottom:6px">選擇安裝方式</div>
+            <div class="row gap wrap" id="packQuick"><button class="akey sm" type="button" data-set="lite">量身精簡</button><button class="akey sm" type="button" data-set="custom">自訂</button><button class="akey sm" type="button" data-set="anima">只裝動漫（Anima）</button><button class="akey sm" type="button" data-set="basic">基本版</button><button class="akey sm" type="button" data-set="full">常用功能</button><button class="akey sm" type="button" data-set="none">全不選（先不下載）</button></div>
           </div>
+          <div id="liteOpts" hidden></div>
           <div class="opts" id="modelOpts"></div>
-          <div class="note sm">全不選的話，只裝 ComfyUI、節點、反推模型，之後隨時可以回來這頁補勾。常用 LoRA 裡有些需要 Civitai 金鑰；可以在上方先填，也可以之後到「設定」填好，再回來補下載。</div>
+          <div class="note sm" id="packNote"><span id="packNoteNone">全不選的話，只裝 ComfyUI、節點、反推模型，之後隨時可以回來這頁補勾。</span>常用 LoRA 裡有些需要 Civitai 金鑰；可以在上方先填，也可以之後到「設定」填好，再回來補下載。</div>
           <div id="diskWarn"></div>
           <div id="installPlan" class="install-plan"></div>
         </div>

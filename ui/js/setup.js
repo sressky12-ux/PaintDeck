@@ -15,7 +15,8 @@ let scan = null, chk = null, page = 0, poll = null, finished = false, usable = f
 // failedRun：這次安裝有失敗或被停止（按鈕變「重試」）；scanHint：第一頁「下一步」按不了的原因
 let failedRun = false, scanHint = "正在檢查這台電腦…";
 // /setup#models：主畫面的「下載模型…」「去下載模型」。位置照目前的設定自動填好，檢查過就直接跳到「要下載哪些模型」
-let jumpModels = location.hash === "#models";
+const requestedPack = location.hash.startsWith("#models/") ? location.hash.slice(8) : "";
+let jumpModels = location.hash === "#models" || !!requestedPack;
 // packs：勾選的功能包（Set，第三頁第一次打開時預設基本版）；gpu、amd_gfx：第二頁的 ComfyUI 版本、A 卡架構（gpu.rs，存在 comfy.json）
 const pick = { data: null, dataNew: "", dataManual: "", comfy: null, comfyNew: "", comfyManual: "", packs: null, gpu: "auto", amd_gfx: "", python: "", external: false };
 const inMain = location.pathname === "/setup"; // 正式畫面裡打開的「安裝與修復」
@@ -91,7 +92,7 @@ F("nextBtn").onclick = () => {
 F("skipBtn").onclick = () => { if (finished && usable) finish(); };
 
 // ---------------------------------------------------------------- 1. 檢查電腦
-const gb = (n) => (n == null ? "—" : `${(n / 2 ** 30).toFixed(n >= 100 * 2 ** 30 ? 0 : 1)} GB`);
+const gb = (n) => n == null ? "—" : n > 0 && n < 1e8 ? fmtBytes(n) : `${(n / 1e9).toFixed(n >= 1e11 ? 1 : 2)} GB`;
 // RX 6000 這一族（gfx1030～1036）裝的是 gfx103X 專用 PyTorch，不是多架構 ROCm 10（gpu.rs gfx103_family）
 const rx6000 = (gfx) => !!gfx && String(gfx).split(",").every((g) => g.trim().startsWith("gfx103"));
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -444,7 +445,7 @@ function renderCheck() {
       : c.comfy.exists ? `<span class="st-err">✗ 這個資料夾不能用</span><div class="muted sm">${esc(c.comfy.problem || "")}</div>${inner()}`
       : comfyDownload(c)],
     ["AI 改寫節點", yes(c.node)],
-    ["llama.cpp（AI 改寫用）", yes(c.llama, "已經有了", vulkan ? "勾「AI 改寫」會下載 Vulkan 版，約 30MB" : "勾「AI 改寫」會下載約 0.6GB")],
+    ["llama.cpp（AI 改寫用）", yes(c.llama, "已經有了", vulkan ? "勾「AI 改寫」會下載 Vulkan 版，約 40MB" : "勾「AI 改寫」會下載約 0.8GB")],
     ["反推模型", yes(c.tagger, "已經有了", "會下載約 1.2GB")],
     isLinux() ? null : ["Visual C++ 執行階段", yes(c.vcredist, "已經有了", "會下載約 18MB 並安裝（會跳出系統確認視窗）")],
     ["影音工作台工具（Node.js、ffmpeg）", yes(c.studio_tools, "已經有了", "勾「影音工作台」會下載約 150MB")],
@@ -472,9 +473,17 @@ function packLine(p) {
   return packMissing(p) + moss;
 }
 
+const usesLlama = p => ["pe","pe_35b","joy"].includes(p.id);
+function engineRepairs(packs) {
+  return packs.filter(p => usesLlama(p) && !p.tool && p.files > 0 && p.missing.missing === 0 && p.missing.tool_bytes > 0);
+}
+
 function packMissing(p) {
   const m = p.missing;
-  let s = m.missing ? `還缺 ${m.missing} 個檔，約 ${gb(m.bytes)}` : `還缺約 ${gb(m.bytes)}`;
+  const shared = usesLlama(p) && m.tool_bytes > 0;
+  const bytes = Math.max(0, m.bytes - (shared ? m.tool_bytes : 0));
+  let s = m.missing ? `缺 ${m.missing} 個模型檔，約 ${gb(bytes)}` : shared ? "✓ 模型檔已齊" : `工具尚需約 ${gb(bytes)}`;
+  if (shared) s += `<br>${m.missing ? "另需" : "只需"}補裝或更新共用 llama.cpp（安裝約 ${gb(m.tool_bytes)}，多包合計一次）`;
   // Civitai 那段另外包一層：英文介面一段一段查字典比較準
   if (m.civitai) s += `<span>${(chk.data.has_key || F("wizCivitaiKey").value.trim()) ? `（其中 ${m.civitai} 個來自 Civitai）` : `（其中 ${m.civitai} 個來自 Civitai，要先填 API key）`}</span>`;
   return s;
@@ -486,7 +495,7 @@ function renderModels() {
     <p class="muted sm">資料留在原位置，下面只補勾選項目缺少的檔案；確認位置後再開始。</p>`;
   F("wizCivitaiSaved").textContent = chk.data.has_key ? "這個資料位置已儲存金鑰；留空即可沿用。" : "尚未儲存 Civitai 金鑰；沒有金鑰也可以繼續安裝其他項目。";
   F("wizCivitaiKey").oninput = renderModels;
-  const packs = chk.packs, basic = chk.basic_packs;
+  const packs = chk.packs.filter(p => !p.id.startsWith("lite_")), basic = chk.basic_packs;
   // 沒有能用的顯示卡：預設全不選，免得白下載好幾十 GB（沿用老手的 ZLUDA／DirectML 版就照常：舊 A 卡靠它們也能畫）
   // 選「用我自己的 ComfyUI」也照常（生圖站不會替它加 --cpu）
   const cpu = chk.variant === "cpu" && !chk.gpu.own && !(chk.comfy.ok && ["zluda", "directml", "rocm", "xpu"].includes(chk.comfy.backend));
@@ -495,16 +504,40 @@ function renderModels() {
   // 第一次打開、或回第二頁改了版本（CPU ↔ 有顯示卡）：重設預設勾選
   const reuse = !!chk.data.valid;
   const key = `${cpu}|${lite}|${reuse}|${chk.data.path}`;
-  if (!pick.packs || pick.packsKey !== key) { pick.packs = new Set(cpu || reuse ? [] : lite ? ["anima"] : basic); pick.packsKey = key; }
+  if (!pick.packs || pick.packsKey !== key) {
+    const target = packs.find(p => p.id === requestedPack);
+    pick.lite = !cpu && !reuse && !target && chk.packs.some(p => p.id === "lite_anima");
+    pick.packs = new Set(target ? [target.id, target.requires].filter(Boolean) : pick.lite ? ["lite_anima"] : []);
+    pick.packsKey = key;
+  }
+  const repairs = engineRepairs(packs);
+  if (repairs.length && !pick.lite) {
+    const selected = packs.some(p => usesLlama(p) && pick.packs.has(p.id));
+    F("locationSummary").insertAdjacentHTML("beforeend", `<p><b>模型已齊，只差共用引擎</b> · ${repairs.map(p => esc(p.label)).join("、")}<br>
+      llama.cpp 約 ${gb(repairs[0].missing.tool_bytes)}，只安裝一次。其他勾選項目會保留。
+      ${selected ? "✓ 已列入安裝清單" : '<button type="button" class="akey sm" id="repairLlama">加入引擎更新</button>'}</p>`);
+    if (!selected) F("repairLlama").onclick = () => {
+      for (const p of repairs) pick.packs.add(p.id);
+      renderModels();
+    };
+  }
+  renderStarter(lite, cpu);
+  F("modelOpts").hidden = !!pick.lite;
   const label = Object.fromEntries(packs.map((p) => [p.id, p.label]));
+  const detail = (p) => {
+    const files = p.missing.parts || [];
+    if (!files.length) return "";
+    return `<details class="sm" style="margin:0 0 10px 2rem;overflow-wrap:anywhere"><summary>查看待下載的 ${files.length} 個檔案</summary>${files.map(([rel,bytes])=>`<div translate="no">${esc(rel)} · ${gb(bytes)}</div>`).join("")}</details>`;
+  };
   const row = (p) => `<label class="opt"><input type="checkbox" data-pack="${esc(p.id)}"${wanted(p) ? " checked" : ""}${packDone(p) ? " disabled" : ""}>
     <div><b>${esc(p.label)}</b>${p.requires ? ` <span class="muted sm">要先有：</span><span class="muted sm">${esc(label[p.requires])}</span>` : ""}
-    <div class="muted sm">${esc(p.desc)}</div><div class="sm">${packLine(p)}</div></div></label>`;
+    <div class="muted sm">${esc(p.desc)}</div><div class="sm">${packLine(p)}</div></div></label>${detail(p)}`;
   F("modelOpts").innerHTML = (cpu ? `<div class="warnbox">這台電腦沒有能用的顯示卡（ComfyUI 會用 CPU 跑）：生圖模型預設全不選，免得白下載好幾十 GB。想試試 CPU 畫圖可以自己勾，畫一張要好幾分鐘。</div>` : "") +
-    liteNote(packs, basic, cpu) + ltxNote() +
+    ltxNote() + nineNote() +
     `<div class="lbl">基本版：三種畫風的生圖功能</div>` + packs.filter((p) => basic.includes(p.id)).map(row).join("") +
-    `<div class="lbl" style="margin-top:6px">額外功能（完整版）</div>` + packs.filter((p) => !basic.includes(p.id)).map(row).join("");
+    `<div class="lbl" style="margin-top:6px">其他功能與選配</div>` + packs.filter((p) => !basic.includes(p.id)).map(row).join("");
   if (F("ltxDel")) F("ltxDel").onclick = removeLtx;
+  if (F("nineDel")) F("nineDel").onclick = removeNine;
   $$("#modelOpts input[data-pack]").forEach((c) => (c.onchange = () => {
     const id = c.dataset.pack;
     if (c.checked) {
@@ -520,25 +553,62 @@ function renderModels() {
   // 快速鈕：目前勾的剛好是哪一組就按下去（基本版都裝齊時「基本版」跟「全不選」一樣，只亮前面那顆）
   const ids = packs.filter((p) => !packDone(p)).map((p) => p.id);
   const now = ids.filter((id) => pick.packs.has(id)).sort().join();
-  const sets = { basic: ids.filter((id) => basic.includes(id)), full: ids, none: [], anima: ids.filter((id) => id === "anima") };
-  const lit = ids.length ? ["basic", "full", "none", "anima"].find((k) => sets[k].sort().join() === now) : null;
-  $$("#packQuick [data-set]").forEach((b) => b.classList.toggle("on", b.dataset.set === lit));
+  const sets = { basic: ids.filter((id) => basic.includes(id)), full: ids.filter(id => !packs.find(p => p.id === id).optional), none: [], anima: ids.filter((id) => id === "anima") };
+  const lit = pick.lite ? "lite" : ids.length ? ["basic", "full", "none", "anima"].find((k) => sets[k].sort().join() === now) : null;
+  $$("#packQuick [data-set]").forEach((b) => { const on = b.dataset.set === (lit || "custom"); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  // 「全不選的話…」只在什麼都沒勾時顯示；Civitai 那句只跟自訂清單的 LoRA 有關，量身精簡不顯示
+  F("packNote").hidden = !!pick.lite;
+  F("packNoteNone").hidden = pick.packs.size > 0;
   diskWarn();
   renderPlan();
 }
 
-// 低配提醒：顯存 8GB 以下或記憶體 16GB 以下（後端 setup.rs lite_view）。不擋，只是預設只裝動漫，並提醒會很慢
-function liteNote(packs, basic, cpu) {
-  const l = scan?.lite;
-  if (!l || cpu) return "";
-  const left = (ids) => packs.filter((p) => ids.includes(p.id) && !packDone(p)).reduce((a, p) => a + p.missing.bytes, 0);
-  let h = "";
-  if (l.low_vram || l.low_ram) {
-    const spec = [l.low_vram && `顯示卡的顯存只有約 ${(l.vram_mb / 1024).toFixed(0)} GB`, l.low_ram && `記憶體 ${gb(l.ram)}`].filter(Boolean).join("、");
-    h += `<div class="warnbox"><b>這台電腦的配備比較小</b>（${spec}）。基本版裡的 Qwen 編輯、MOSS 繪圖模型都很大，基本版全部要下載約 ${gb(left(basic))}，在這種電腦上會跑得很吃力、甚至失敗。所以先幫你選好「只裝動漫（Anima）」（約 ${gb(left(["anima"]))}）；之後想要其他功能，隨時回這一頁補勾。</div>`;
-  }
-  if (l.tiny_ram) h += `<div class="warnbox">記憶體只有 ${gb(l.ram)}，不到 16GB：畫圖可能會很慢，甚至當掉。建議畫圖時關掉瀏覽器和其他大程式。生圖站不會擋你，想裝別的功能還是可以自己勾。</div>`;
-  return h;
+function renderStarter(low, cpu) {
+  const root = F("liteOpts");
+  root.hidden = !pick.lite;
+  if (!pick.lite) return;
+  const small = pick.small ?? (low || !scan?.lite?.vram_mb);
+  const profiles = chk.packs.filter(p => p.id.startsWith("lite_") && p.id !== (small ? "lite_moss9" : "lite_moss4"));
+  const current = profiles.find(p => pick.packs.has(p.id)) || profiles[0];
+  const note = p => ({joy:"在本機從圖片反推提示詞、英文描述或標籤。",pe:"Qwen4 35B，支援改寫與分鏡。建議記憶體 32 GB 以上。"}[p.id] || p.desc);
+  const opt = (p, extra = false) => `<label class="opt"><input type="${extra ? "checkbox" : "radio"}" name="${extra ? p.id : "purpose"}" value="${p.id}" ${pick.packs.has(p.id) ? "checked" : ""}>
+    <span><b>${esc(p.label)}</b><small class="muted">${esc(note(p))}</small><small class="lite-size">${packDone(p) ? "已安裝" : "尚需 " + gb(p.missing.bytes)}</small></span></label>`;
+  const ram = scan?.lite?.ram;
+  const heavy = current.id.startsWith("lite_h3") || pick.packs.has("pe");
+  const warning = cpu ? "目前使用 CPU，建議先試動漫插畫，其他模型可能很慢。" :
+    heavy && (!ram || ram < 30 * 2 ** 30) ? "H3 與本機 AI 助手建議至少 32 GB 系統記憶體。" :
+    (scan?.lite?.tiny_ram || (scan?.lite?.vram_mb && scan.lite.vram_mb < 7800)) && current.id !== "lite_anima" ? "這台電腦的記憶體或顯存較少，建議先試動漫插畫。大型模型可能需要分段載入。" : "";
+  root.innerHTML = `<b>主要想畫什麼？</b>
+    <div class="muted sm">先裝一組能開始創作的模型。已存在的檔案會跳過，之後可在「安裝與修復」補裝。</div>
+    <div class="lite-grid">${profiles.map(p => opt(p)).join("")}</div>
+    ${current.id.startsWith("lite_moss") ? '<label class="check"><input id="smallMoss" type="checkbox" '+(small ? 'checked' : '')+'> 省記憶體模式（4B，畫面細節會不同）</label><p class="sm">漫畫自動分鏡另需助手或外部 API。</p>' : ""}
+    <details><summary>查看尚缺的模型檔</summary><ul class="sm">${current.missing.parts.map(([name,size]) => '<li>'+esc(name)+' · '+gb(size)+'</li>').join("") || "<li>已備齊</li>"}</ul></details>
+    <div class="lbl">加裝本機 AI（選配）</div><div class="lite-grid">${chk.packs.filter(p => ["pe","joy"].includes(p.id)).map(p => opt(p,true)).join("")}</div>
+    ${warning ? '<div class="warnbox">'+warning+'</div>' : ""}`;
+  root.onchange = e => {
+    const t = e.target;
+    if (t.id === "smallMoss" || t.name === "purpose") {
+      for (const id of pick.packs) if (id.startsWith("lite_")) pick.packs.delete(id);
+      if (t.id === "smallMoss") pick.small = t.checked;
+      pick.packs.add(t.id === "smallMoss" ? (t.checked ? "lite_moss4" : "lite_moss9") : t.value);
+    } else if (t.type === "checkbox") {
+      if (t.checked) pick.packs.add(t.value); else pick.packs.delete(t.value);
+    }
+    renderModels();
+    root.querySelector(t.id ? "#smallMoss" : 'input[value="'+t.value+'"]')?.focus({preventScroll:true});
+  };
+}
+
+// 每個實體檔與工具只計一次，與後端 missing_in 一致。
+function selectedPacks(chk, picked) {
+  const seen = new Set();
+  return chk.packs.filter(p => picked.has(p.id) && !packDone(p)).map(p => {
+    if (!p.missing.parts) return p;
+    const parts = [...p.missing.parts, [p.id === "studio" ? ":studio" : ":llama", p.missing.tool_bytes]];
+    let bytes = 0;
+    for (const [key, n] of parts) if (n && !seen.has(key)) { seen.add(key); bytes += n; }
+    return {...p, missing:{...p.missing,bytes}};
+  });
 }
 
 // 2026-10-30 LTX-2.3 退場：以前「影片」包下載的檔還在硬碟上就提醒，按了才刪（伺服器自己重新找，只認那三個檔名）
@@ -561,11 +631,32 @@ async function removeLtx() {
   } catch (e) { b.disabled = false; alert(e.message); }
 }
 
+// 2026-12-12 Qwen3.5 9B 退場（使用者：長期有不少負反饋，建議直接刪）：以前下載的 9B 還在就提醒，按了才刪（伺服器只認 setup.rs NINE_B_LEFTOVERS 那幾個檔名）
+function nineNote() {
+  const l = chk?.nine_b_leftovers;
+  if (!l?.files?.length) return "";
+  return `<div class="warnbox"><b>舊的 Qwen3.5 9B 語言模型已經停止提供</b>：AI 改寫、生圖助手、漫畫台改用 Qwen4 35B（「AI 改寫、生圖助手」包）。建議把以前下載的 ${l.files.length} 個 9B 檔刪掉，約 ${gb(l.bytes)}；刪掉後沒有 35B 的話，要先勾那一包下載，或在 API 頁接外部模型。
+    <div class="sm muted" translate="no">${l.files.map(esc).join("<br>")}</div>
+    <button type="button" class="akey sm" id="nineDel">刪掉舊的 9B（空出 ${gb(l.bytes)}）</button></div>`;
+}
+async function removeNine() {
+  const b = F("nineDel");
+  if (!confirm("確定刪掉舊的 Qwen3.5 9B？刪掉的檔不會進資源回收筒。")) return;
+  b.disabled = true;
+  try {
+    const r = await api("/api/setup/ltx_remove", { json: { ...chosen(), which: "9b" } });
+    if (r.fails?.length) alert(`有幾個檔刪不掉（可能 AI 改寫正載著它：先到生成頁關掉 AI 改寫，或關掉繪匣再刪）：\n${r.fails.join("\n")}`);
+    chk = await api("/api/setup/check", { json: chosen() });
+    renderModels();
+  } catch (e) { b.disabled = false; alert(e.message); }
+}
+
 $$("#packQuick [data-set]").forEach((b) => (b.onclick = () => {
   // 選配包（35B、影片）「完整版」也不勾，要自己勾
-  const ids = chk.packs.filter((p) => !p.optional).map((p) => p.id);
+  const ids = chk.packs.filter((p) => !p.optional && !p.id.startsWith("lite_")).map((p) => p.id);
   const s = b.dataset.set;
-  pick.packs = new Set(s === "full" ? ids : s === "basic" ? chk.basic_packs : s === "anima" ? ["anima"] : []);
+  pick.lite = s === "lite";
+  pick.packs = new Set(s === "custom" ? [...pick.packs].filter(id => !id.startsWith("lite_")) : pick.lite ? ["lite_anima"] : s === "full" ? ids : s === "basic" ? chk.basic_packs : s === "anima" ? ["anima"] : []);
   renderModels();
 }));
 
@@ -666,7 +757,7 @@ async function pollScan() {
 }
 
 // 硬碟需求（純計算）：onPacks 是這次要補的包（已扣掉齊全的）
-function diskPlan(chk, onPacks) {
+function diskPlan(chk, onPacks, lite = false) {
   const gib = 2 ** 30;
   // 勾選的包還缺多少：後端已經把 llama.cpp 解開後的大小算進「AI 改寫」、Node.js＋ffmpeg 算進「影音工作台」
   const on = onPacks;
@@ -674,7 +765,7 @@ function diskPlan(chk, onPacks) {
   // N 卡以外：llama.cpp 是 Vulkan 版（壓縮檔約 33MB）；ComfyUI 的 AMD 版解開約 5.8GB、Intel 版約 5.3GB；
   // A 卡換 ROCm 10 PyTorch：下載的檔（約 1.1GB 以上）裝完搬到資料的「待刪除」，ComfyUI 那邊多約 0.6GB
   const v = chk.variant, rocm = chk.rocm10.need ? chk.rocm10.bytes : 0;
-  const dataNeed = (chk.tagger ? 0 : 1.3 * gib) + (chk.llama || !has("pe") ? 0 : (v === "nvidia" ? 0.7 : 0.04) * gib) // llama.cpp 的壓縮檔
+  const dataNeed = (chk.tagger || lite ? 0 : 1.3 * gib) + (chk.llama || !["pe","pe_35b","joy"].some(has) ? 0 : (v === "nvidia" ? 0.8 : 0.04) * gib) // llama.cpp 的壓縮檔
     + on.filter((p) => p.id === "studio").reduce((a, p) => a + p.missing.bytes, 0) // 影音工具放在資料資料夾
     + (chk.comfy.ok ? 0 : chk.comfy.download_size) + rocm; // 壓縮檔安裝後搬到資料的「待刪除」
   const comfyNeed = on.filter((p) => p.id !== "studio").reduce((a, p) => a + p.missing.bytes, 0)
@@ -688,8 +779,8 @@ function diskPlan(chk, onPacks) {
 }
 
 function diskWarn() {
-  const on = chk.packs.filter((p) => !packDone(p) && pick.packs.has(p.id));
-  const plan = diskPlan(chk, on);
+  const on = selectedPacks(chk, pick.packs);
+  const plan = diskPlan(chk, on, pick.lite);
   const warnings = plan.checks.filter(([, need, free]) => free != null && need > free * 0.95)
     .map(([name, need, free]) => `<div class="warnbox">${name} 所在的硬碟可能不夠：大約需要 ${gb(need)}，只剩 ${gb(free)}。</div>`);
   F("diskWarn").innerHTML = warnings.join("") || (plan.total
@@ -698,13 +789,15 @@ function diskWarn() {
 
 // 安裝計畫（純計算）：這次會裝什麼、跳過什麼、還要下載什麼、有沒有會擋住的問題
 function buildPlan(chk, picked) {
-  const on = chk.packs.filter((p) => !packDone(p) && picked.has(p.id));
+  const on = selectedPacks(chk, picked);
+  const lite = [...picked].some(id => id.startsWith("lite_"));
   const install = on.map((p) => ({ id: p.id, label: p.label, bytes: p.missing.bytes }));
-  const skip = chk.packs.filter((p) => packDone(p)).map((p) => ({ id: p.id, label: p.label }));
-  const notInstalled = chk.packs.filter((p) => !packDone(p) && !picked.has(p.id)).map((p) => ({ id: p.id, label: p.label }));
+  const visible = chk.packs.filter(p => lite ? picked.has(p.id) : !p.id.startsWith("lite_"));
+  const skip = visible.filter((p) => packDone(p)).map((p) => ({ id: p.id, label: p.label }));
+  const notInstalled = visible.filter((p) => !packDone(p) && !picked.has(p.id)).map((p) => ({ id: p.id, label: p.label }));
   const extras = [];
-  if (!chk.llama && picked.has("pe")) extras.push("llama.cpp");
-  if (!chk.tagger) extras.push("反推模型（約 1.2GB）");
+  if (!chk.llama && ["pe","pe_35b","joy"].some(id => picked.has(id))) extras.push("llama.cpp");
+  if (!chk.tagger && !lite) extras.push("反推模型（約 1.2GB）");
   if (!isLinux() && !chk.vcredist) extras.push("Visual C++ 執行階段");
   if (picked.has("studio") && !chk.studio_tools) extras.push("Node.js、ffmpeg");
   if (chk.workflows_missing > 0) extras.push(`ComfyUI 工作流程 ${chk.workflows_missing} 個`);
@@ -712,8 +805,8 @@ function buildPlan(chk, picked) {
   const blockers = [];
   if (chk.data.selection_problem) blockers.push(chk.data.selection_problem);
   if (chk.comfy.exists && !chk.comfy.ok && chk.comfy.problem) blockers.push(chk.comfy.problem);
-  if (picked.has("moss") && chk.comfy.moss_problem) blockers.push(chk.comfy.moss_problem);
-  const disk = diskPlan(chk, on);
+  if ([...picked].some(id => id.includes("moss")) && chk.comfy.moss_problem) blockers.push(chk.comfy.moss_problem);
+  const disk = diskPlan(chk, on, lite);
   disk.short = disk.checks.filter(([, need, free]) => free != null && need > free * 0.95);
   return { install, skip, notInstalled, extras, blockers, disk };
 }
@@ -722,7 +815,7 @@ function renderPlan() {
   const plan = buildPlan(chk, pick.packs);
   const list = (items, fmt) => `<ul>${items.map(fmt).join("")}</ul>`;
   const sec = [];
-  if (plan.install.length) sec.push(`<div class="lbl">會安裝</div>` + list(plan.install, (p) => `<li>${esc(p.label)}（約 ${gb(p.bytes)}）</li>`));
+  if (plan.install.length) sec.push(`<div class="lbl">會安裝</div>` + list(plan.install, (p) => `<li>${esc(p.label)}（${p.bytes ? "約 " + gb(p.bytes) : "共用檔案已計入，不另占空間"}）</li>`));
   if (plan.extras.length) sec.push(`<div class="lbl">其他會下載</div>` + list(plan.extras, (s) => `<li>${esc(s)}</li>`));
   if (plan.skip.length) sec.push(`<div class="lbl">已經有了（略過）</div>` + list(plan.skip, (p) => `<li>${esc(p.label)}</li>`));
   if (plan.notInstalled.length) sec.push(`<div class="lbl">這次不裝</div>` + list(plan.notInstalled, (p) => `<li>${esc(p.label)}</li>`));
@@ -852,7 +945,11 @@ async function finish() {
     await new Promise((res) => setTimeout(res, 500));
     try {
       const x = await fetch("/api/state", { cache: "no-store" });
-      if (x.ok) { location.href = "/"; return; }
+      if (x.ok) {
+        const id = [...(pick.packs || [])].find(k => k.startsWith("lite_"));
+        if (!failedRun && (id || (pick.packs?.has("moss_4b") && !pick.packs.has("moss")))) store.set("starter", id || "lite_moss4");
+        location.href = "/"; return;
+      }
     } catch { /* 伺服器還在切換 */ }
   }
   F("navHint").textContent = "主畫面一直沒有開好，請關掉程式再開一次。";
