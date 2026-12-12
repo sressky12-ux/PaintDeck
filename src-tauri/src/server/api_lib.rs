@@ -616,8 +616,9 @@ fn missing_inputs(dir: &std::path::Path, data: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let mut check = |v: &Value| {
         if let Some(name) = v.as_str().filter(|s| !s.is_empty()) {
-            if name.contains(['/', '\\', ':']) || matches!(name, "." | "..") || !dir.join(name).is_file() {
-                if !out.iter().any(|n| n == name) { out.push(name.to_owned()); }
+            let missing = name.contains(['/', '\\', ':']) || matches!(name, "." | "..") || !dir.join(name).is_file();
+            if missing && !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
             }
         }
     };
