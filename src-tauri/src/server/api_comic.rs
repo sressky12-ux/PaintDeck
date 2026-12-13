@@ -575,7 +575,7 @@ fn artist_brief(p: &Value) -> Result<String, String> {
 }
 
 async fn ask_artist(
-    app: &Shared, id: &str, fam: &str, brief: &str, trigger: &str, plan: &crate::pe::LocalAgentPlan,
+    app: &Shared, id: &str, fam: &str, (brief, trigger): (&str, &str), plan: &crate::pe::LocalAgentPlan,
     token: &CancellationToken, guide: bool,
 ) -> Result<artist::Drawing, String> {
     let mut msgs = if guide { artist::guide_messages(fam, brief) } else { artist::messages(fam, brief) };
@@ -640,7 +640,7 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             if token.is_cancelled() { return Err("已停止".into()); }
             let name = plan.model_name();
             emit(&app, &id, "msg", "本機畫家正在構思整頁…", None);
-            let art = ask_artist(&app, &id, fam, &brief, &tx(&p["trigger"]), &plan, &token, guide).await?;
+            let art = ask_artist(&app, &id, fam, (&brief, &tx(&p["trigger"])), &plan, &token, guide).await?;
             q.insert("prompt".into(), json!(art.prompt));
             q.insert("idea".into(), json!(brief));
             let mut info = json!({"name":name, "brief":brief, "prompt":art.prompt, "model":q["model"],

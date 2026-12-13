@@ -634,21 +634,21 @@ pub fn build_messages(system: &str, events: &[Value], look: &[(i64, Value)], rou
 
 /// 同上，再加使用者附的圖：uimgs＝(第幾張, image_url 物件)，只有在這裡面的才真的給它看，其他留一行文字
 pub fn build_messages_with(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], rounds_left: i64, count: i64) -> Value {
-    build_messages_ending(system, events, look, uimgs, rounds_left, count, None, false)
+    build_messages_ending(system, events, look, uimgs, (rounds_left, count), None, false)
 }
 
 /// 只寫詞模式：沒有輪數、不看自己的圖，最後一句換成「給提示詞」
 pub fn build_prompt_messages(system: &str, events: &[Value], uimgs: &[(i64, Value)]) -> Value {
-    build_messages_ending(system, events, &[], uimgs, 0, 0, Some("Reply with ONE JSON object: the prompt action (or reply only if you truly cannot start)."), false)
+    build_messages_ending(system, events, &[], uimgs, (0, 0), Some("Reply with ONE JSON object: the prompt action (or reply only if you truly cannot start)."), false)
 }
 
 /// 精簡指引只補目前可執行的動作和張數。使用者的話與工具結果沿用原始事件。
 pub(crate) fn guide_messages(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], budget: Option<(i64, i64)>) -> Value {
     let status = budget.map(|(left, count)| format!("本次可再畫 {left} 輪，每輪 {count} 張。")).unwrap_or_default();
-    build_messages_ending(system, events, look, uimgs, 0, 0, Some(&status), true)
+    build_messages_ending(system, events, look, uimgs, (0, 0), Some(&status), true)
 }
 
-fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], rounds_left: i64, count: i64, ending: Option<&str>, brief: bool) -> Value {
+fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], (rounds_left, count): (i64, i64), ending: Option<&str>, brief: bool) -> Value {
     let mut msgs = vec![json!({"role": "system", "content": system})];
     let mut buf: Vec<Value> = vec![];
     let text = |t: String| json!({"type": "text", "text": t});
