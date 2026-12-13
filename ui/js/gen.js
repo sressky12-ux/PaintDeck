@@ -1,5 +1,7 @@
 import { ensureFeature } from "./feature-install.js";
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
+import { mountGroups } from "./loragroups.js";
+let loraGroups;
 import { $, $$, el, api, toast, debounce, store, uploadFile, pickFile, makeDrop, openModal, closeModal, modeName, isVideo, IMAGE_ONLY_ACTS, VIDEO_ONLY_ACTS, fmtSecs, galleryImgUrl, galleryThumbUrl } from "./util.js";
 import { mediaSlotsControl } from "./video-slots.js";
 import { app } from "./state.js";
@@ -92,7 +94,7 @@ export const S = {
 let snapEnabled = false;
 let snapSettings = { mode: "cs", fidelity: 1 };
 let snapCaps = null;
-let snapVisible = false;
+let snapVisible = false, snapFamily = "", snapRequest = 0;
 let samplerSpecified = {};
 let beforeSnap = null;
 function snapSamplerDefaults() {
@@ -104,44 +106,90 @@ const SNAP_FAMS = ["anima", "moss"]; // Anima＝SnapRefSimple；MOSS＝SnapRef-M
 const snapActive = () => SNAP_FAMS.includes(fam()) && S.mode === "img2img" && effectiveMode() === "multiref";
 
 function drawSnapControls() {
-  const reason = !snapCaps ? "正在讀取 SnapRef 模式…" : snapCaps.error ||
+  let reason = !snapCaps ? "正在讀取 SnapRef 模式…" : snapCaps.error ||
     (!snapCaps.installed ? "沒有安裝 SnapRef 節點" : !snapCaps.adapters.length ? "沒有安裝 SnapRef 權重" : "");
+  const moss = fam() === "moss";
+  const adapters = snapCaps?.adapters || [];
+  if (!reason && snapSettings.adapter && !adapters.includes(snapSettings.adapter)) reason = "原權重未安裝，請到進階設定選取可用權重。";
+  const select = F("snapAdapter");
+  select.replaceChildren(el("option", { value:"" }, adapters.length ? "自動 · " + adapters[0] : "尚無可用權重"),
+    ...adapters.map(a=>el("option",{value:a},a)));
+  if (snapSettings.adapter && !adapters.includes(snapSettings.adapter))
+    select.append(el("option",{value:snapSettings.adapter},"未安裝 · " + snapSettings.adapter));
+  select.value = snapSettings.adapter || "";
+  const duo = !moss && snapSettings.mode !== "style" && snapCaps?.duo_adapters?.includes(select.value || adapters[0]);
+  F("snapDuoRow").hidden = !duo;
+  F("snapDuo").checked = !!snapSettings.two_characters;
+  F("snapMossRow").hidden = !moss;
+  F("snapMossStrength").value = F("snapMossOut").textContent = snapSettings.strength ?? 1;
+  if (!reason && !moss && snapSettings.two_characters) {
+    const usable = refs.get().filter((r,i) => (r.strength ?? 1) > 0 &&
+      (snapSettings.mode !== "mix" || (r.snap_role || (i ? "style" : "char")) !== "style"));
+    if (!duo) delete snapSettings.two_characters;
+    else if (usable.length !== 2) reason = "雙角色模式需要兩張強度大於 0 的角色圖，畫風圖不計。";
+  }
   F("snapStatus").textContent = reason;
   F("snapStatus").hidden = !reason;
   for (const b of $$("[data-snap]")) {
     b.hidden = fam() === "moss";
-    const incompatible = b.dataset.snap === "style" && snapSettings.adapter &&
+    const incompatible = ["style","mix"].includes(b.dataset.snap) && snapSettings.adapter &&
       !snapCaps?.style_adapters?.includes(snapSettings.adapter);
-    b.disabled = !!reason || incompatible || !snapCaps.modes.includes(b.dataset.snap);
-    b.title = b.disabled ? reason || (b.dataset.snap === "style" ? "只要畫風需要 v2s" : "節點不支援此模式") : "";
+    b.disabled = incompatible || !snapCaps?.modes?.includes(b.dataset.snap) || !adapters.length;
+    b.title = b.disabled ? reason || (incompatible ? "畫風與混合需要 v2s 或 v3" : "節點不支援此模式") : "";
     b.classList.toggle("on", b.dataset.snap === snapSettings.mode);
   }
   F("snapFidelity").value = snapSettings.fidelity;
   F("snapFidelityOut").textContent = snapSettings.fidelity;
 }
 
+// 同一份草稿共用圖片順序，但兩套 SnapRef 的權重與單張用途要各自保留。
+let snapOwner = "", snapProfiles = {};
+function selectSnapProfile(family) {
+  if (!SNAP_FAMS.includes(family) || family === snapOwner) return;
+  if (snapOwner) {
+    snapProfiles[snapOwner] = { enabled:snapEnabled, settings:{ ...snapSettings } };
+    const profile = snapProfiles[family];
+    snapEnabled = !!profile?.enabled;
+    snapSettings = { mode:"cs", fidelity:1, ...profile?.settings };
+  }
+  snapOwner = family;
+}
+
 function syncSnapPanel() {
+  selectSnapProfile(fam());
   const active = snapActive();
-  F("snapUse").hidden = !SNAP_FAMS.includes(fam()) || S.mode !== "img2img";
-  F("snapEnable").classList.toggle("on", active);
-  F("snapRedraw").classList.toggle("on", !active);
-  F("snapRedraw").disabled = refs.get().length > 1;
-  F("snapRedraw").title = F("snapRedraw").disabled ? "請先移除第 2 張以後的參考圖" : "";
+  const snap = SNAP_FAMS.includes(fam()), n = refs.get().length;
+  const native = !snap && refs.isMultiFamily(fam());
+  F("refMethod").hidden = F("refMethod").previousElementSibling.hidden = !snap || n > 1;
+  F("refEngine").hidden = snap && !active;
+  F("refMethod").value = snapEnabled ? "snap" : "auto";
+  F("refEngine").textContent = active ? "SnapRef" : native && effectiveMode() === "multiref" ? "多圖參考" : "重繪原圖";
+  F("refModeHint").textContent = snap
+    ? active ? (fam() === "moss" ? "請放同一角色的不同角度。" : "每張可調強度，切到分圖混合可分別指定用途。")
+      : "加入第二張會自動切換到 SnapRef。"
+    : native ? "點圖片編號插入提示詞，拖曳可排序。" : "只使用第一張，其餘圖片保留。";
+  F("refAdvanced").hidden = !active && !native;
+  F("refQuickTools").hidden = !n;
   F("snapPanel").hidden = !active;
-  F("snapChar").disabled = refs.get().length >= refs.maxRefs(fam());
-  if (active && !snapVisible) {
+  if (!active) {
+    F("snapStatus").hidden = true;
+    if (snapVisible) ++snapRequest;
+  }
+  if (active && (!snapVisible || snapFamily !== fam())) {
+    snapFamily = fam();
+    const seq = ++snapRequest;
     beforeSnap = { model: F("model").value, steps: F("steps").value, cfg: F("cfg").value };
     if (fam() === "anima") snapSamplerDefaults();
     snapCaps = null;
-    api("/api/snapref?family=" + fam()).then(c => { snapCaps = c; drawSnapControls(); })
-      .catch(e => { snapCaps = { error: e.message }; drawSnapControls(); });
+    api("/api/snapref?family=" + fam()).then(c => { if (seq !== snapRequest) return; snapCaps = c; drawSnapControls(); })
+      .catch(e => { if (seq !== snapRequest) return; snapCaps = { error: e.message }; drawSnapControls(); });
   }
   if (!active && snapVisible && beforeSnap?.model === F("model").value) {
     for (const k of ["steps", "cfg"]) if (!samplerSpecified[k]) F(k).value = beforeSnap[k];
   }
   snapVisible = active;
-  const tray = F("refTray"), target = active ? F("snapCards") : $(".stage-refs");
-  if (tray.parentElement !== target) target.prepend(tray);
+  F("refTray").hidden = S.mode !== "img2img";
+  refs.syncView();
   if (active) drawSnapControls();
 }
 
@@ -304,6 +352,15 @@ export function init() {
   });
 
   for (const k of ["steps", "cfg"]) F(k).addEventListener("input", () => { samplerSpecified[k] = true; });
+  F("ggufRefresh").onclick = async () => {
+    const button = F("ggufRefresh");
+    button.disabled = true;
+    try {
+      if (S.remoteNode) await syncNodeModels(S.remoteNode.id, { force:true });
+      else await app.refreshState();
+    } catch (e) { toast(e.message, "err"); }
+    finally { button.disabled = false; }
+  };
   F("model").onchange = () => { modelDefaults(); familySwitch(); save(); swapCart(); assetDrawer?.refresh(); };
   // 工作流參數面板（選了「⚙ 生圖工作流」才出現）、把內建功能匯出成 ComfyUI 工作流
   wfpanel.init({ adopt: adoptSampler });
@@ -373,7 +430,7 @@ export function init() {
   // 輸入圖
   const setInitFile = async (f) => { try { setInit(await uploadFile(f)); } catch (e) { toast(e.message, "err"); } };
   makeDrop(F("initDrop"), (first, files) => {
-    if (S.mode === "img2img" && files.length > 1 && refs.maxRefs() > 1) return refs.addFiles(files);
+    if (S.mode === "img2img") return refs.addFiles(files);
     return setInitFile(first);
   });
   F("initPick").onclick = async () => { const f = await pickFile(); if (f) setInitFile(f); };
@@ -382,7 +439,7 @@ export function init() {
   F("initTagger").onclick = () => S.init && tagger.open({ name: S.init.name }, applyTags, fam(), triggerWords);
   // 提示詞卡的「反推」（2026-11-23）：圖生圖這類有輸入圖就推輸入圖，否則推觀景窗目前那張成品，都沒有就挑一張檔案
   F("promptTagger").onclick = async () => {
-    if (S.init && !F("initBox").hidden) return tagger.open({ name: S.init.name }, applyTags, fam(), triggerWords);
+    if (S.init && (S.mode === "img2img" || !F("initBox").hidden)) return tagger.open({ name: S.init.name }, applyTags, fam(), triggerWords);
     if (S.current && !isVideo(S.current)) return tagger.open({ id: S.current.id }, applyTags, fam(), triggerWords);
     const f = await pickFile();
     if (!f) return;
@@ -390,7 +447,7 @@ export function init() {
   };
   F("initParams").onclick = () => S.init?.params && applyParams(S.init.params, false);
   document.addEventListener("paste", async (e) => {
-    if (!onGenPage() || !$("#imModal").hidden || !$("#loraPrev").hidden || !$("#taggerModal").hidden) return; // 讀圖片參數、換 LoRA 預覽圖、反推的視窗開著：貼給它們
+    if (!onGenPage() || $("dialog.asset-picker[open]") || !$("#imModal").hidden || !$("#loraPrev").hidden || !$("#taggerModal").hidden) return; // 讀圖片參數、換 LoRA 預覽圖、反推的視窗開著：貼給它們
     const files = [...(e.clipboardData?.files || [])].filter((x) => x.type.startsWith("image/"));
     if (!files.length) return;
     e.preventDefault();
@@ -400,37 +457,27 @@ export function init() {
   });
 
   // 圖生圖／改圖統一參考匣（單一事實來源：refs[0] 單向投影到 S.init）
-  F("snapRedraw").onclick = () => { snapEnabled = false; refs.render(); save(); };
-  F("snapEnable").onclick = () => { snapEnabled = true; refs.render(); save(); };
+  F("refMethod").onchange = e => { snapEnabled = e.target.value === "snap"; refs.render(); save(); };
   for (const b of $$("[data-snap]")) b.onclick = () => {
-    snapSettings.mode = b.dataset.snap; refs.render(); save();
+    snapSettings.mode = b.dataset.snap;
+    if (snapSettings.mode === "style") delete snapSettings.two_characters;
+    refs.render(); save();
   };
+  F("snapAdapter").onchange = e => {
+    if (e.target.value) snapSettings.adapter = e.target.value; else delete snapSettings.adapter;
+    delete snapSettings.two_characters;
+    if (["style","mix"].includes(snapSettings.mode) && !snapCaps?.style_adapters?.includes(snapSettings.adapter || snapCaps?.adapters?.[0])) snapSettings.mode = "cs";
+    refs.render(); save();
+  };
+  F("snapDuo").onchange = e => { snapSettings.two_characters = e.target.checked; drawSnapControls(); save(); };
+  F("snapMossStrength").oninput = e => { snapSettings.strength = +e.target.value; F("snapMossOut").textContent = e.target.value; save(); };
   F("snapFidelity").oninput = e => {
     snapSettings.fidelity = +e.target.value; F("snapFidelityOut").textContent = e.target.value; save();
   };
-  F("snapChar").onclick = async () => {
-    try {
-      const items = await api("/api/lib");
-      const select = F("snapCharacters");
-      select.replaceChildren(el("option", { value: "" }, "選擇角色…"));
-      for (const item of items.filter(it => it.kind === "char")) {
-        const images = item.data?.images || [];
-        const pic = ["portrait", "src"].map(role => images.find(im => im.role === role && im.file)).find(Boolean);
-        if (pic) select.append(el("option", { value: item.id, "data-file": pic.file }, item.name));
-      }
-      if (select.options.length === 1) return toast("資產庫沒有附半身像或來源圖的角色");
-      select.hidden = false; select.focus();
-    } catch (e) { toast(e.message, "err"); }
-  };
-  F("snapCharacters").onchange = async e => {
-    const select = e.target, opt = select.selectedOptions[0];
-    if (!opt.value) return;
-    try { refs.add(await api("/api/assets/" + opt.value + "/to_input", { json: { file: opt.dataset.file } })); }
-    catch (err) { toast(err.message, "err"); }
-    select.hidden = true;
-  };
   refs.init({
-    snapMode: () => snapActive() && snapSettings.mode,
+    snapMode: () => snapActive() && (fam() === "moss" ? "char" : snapSettings.mode || "cs"),
+    active: () => S.mode === "img2img",
+    onAdjust: () => { if (snapActive() && snapSettings.two_characters) drawSnapControls(); },
     family: () => fam(), prompt: F("prompt"), save: () => save(),
     onChange: () => {
       syncInitFromRefs();
@@ -488,7 +535,13 @@ export function init() {
     items:library.recipeItems, used:library.recipeUsed, edit:library.edit, refresh:library.load,
     models:activeModels, read:recipeForm, install:installRecipe, save:()=>library.saveDialog({kind:"set"}),
   });
+  loraGroups=mountGroups({
+    rows:()=>S.loras, available:()=>activeModels().loras||[], mismatch,
+    model:()=>F("model").value, family:fam,
+    replace:rows=>{ S.loras=rows; renderLoras(); save(); }
+  });
   library.init({
+    onGroups:loraGroups.receive,
     recipe:recipes.use,
     collect: libSnapshot, apply: applyLibSet, insert: appendPrompt, replace: (t) => { F("prompt").value = t; save(); },
     family: () => fam(), famOf: (m) => activeModels().unet_family?.[m] || "", current: () => S.current, promptEl: () => F("prompt"),
@@ -705,17 +758,44 @@ export function onState(st) {
   refreshPlugins();
 }
 
+// GGUF 是容器，不能由副檔名推定工作流。以當前節點的清單與真正列入選單的選項為準。
+const isGguf = name => /\.gguf$/i.test(name);
+function showGgufInfo(m, sel) {
+  const box = F("ggufInfo");
+  box.hidden = typeof m.gguf_loader !== "boolean";
+  if (box.hidden) return;
+  const files = (m.unets || []).filter(isGguf);
+  const listed = new Set([...sel.options].map(o => o.value));
+  const skipped = files.filter(name => !listed.has(name));
+  const count = files.length - skipped.length;
+  F("ggufSummary").textContent = files.length ? "GGUF 模型 · 已列出 " + count + " / " + files.length + " 個" : "找不到 GGUF？";
+  const help = !m.gguf_loader
+    ? "讀不到 UnetLoaderGGUF。請在目前這台 ComfyUI 安裝或啟用 ComfyUI-GGUF，重開 ComfyUI 後再重新整理。"
+    : !files.length
+      ? "已連上 UnetLoaderGGUF，清單是空的。請把繪圖主模型放進目前這台 ComfyUI 的 models/diffusion_models 或 models/unet 資料夾，再重新整理。"
+      : "選擇標有 GGUF 的主模型會自動使用 UnetLoaderGGUF。能否載入仍取決於節點版本與模型架構。";
+  const source = S.remoteNode
+    ? " 遠端沒有本機同名檔時，會用檔名推測模型家族。"
+    : " 本機依檔頭辨識，請確認繪匣能讀到模型資料夾。";
+  F("ggufStatus").textContent = help + (skipped.length
+    ? source + " 下列檔案未列入生圖選單。影片請到影片頁，SDXL 需整包 checkpoint，其他架構可匯入作者的工作流。"
+    : files.length && S.remoteNode ? source : "");
+  const list = F("ggufSkipped");
+  list.hidden = !skipped.length;
+  list.replaceChildren(...skipped.map(name => el("li", {translate:"no"}, name)));
+}
+
 // 模型選單依家族分組；認不出家族的模型（例如別的架構）不列出，免得選了跑不動
 function fillModels(m) {
   const sel = F("model"), had = sel.value, want = had || store.get("form", {}).model || "anima-turbo-v1.1.safetensors";
   const fams = m.unet_family || {};
   sel.innerHTML = "";
-  // 只列內建畫得出來的家族（families.rs 也認得 SDXL、Flux…，但 graphs.rs 畫不了，選了一定失敗）
+  // 只列內建流程支援的家族。GGUF 保留完整檔名作為送件值與搜尋依據。
   for (const [key, label] of Object.entries(m.family_names || { anima: "Anima" }).filter(([k]) => BUILTIN_FAMS.includes(k))) {
     const items = (m.unets || []).filter((x) => fams[x] === key);
     if (!items.length) continue;
     const og = el("optgroup", { label });
-    for (const x of items) og.append(el("option", { value: x }, x.replace(/\.safetensors$/, "")));
+    for (const x of items) og.append(el("option", { value: x }, isGguf(x) ? "GGUF · " + x : x.replace(/\.safetensors$/, "")));
     sel.append(og);
   }
   const flows = m.image_workflows || [];
@@ -727,6 +807,7 @@ function fillModels(m) {
     modelDefaults(); familySwitch(); save();
     toast(`原本選的模型「${had.replace(/\.safetensors$/, "")}」不在清單裡了，改用「${sel.selectedOptions[0]?.textContent || sel.value}」，步數和 CFG 換成它的預設`, "err");
   }
+  showGgufInfo(m, sel);
   // ComfyUI 連上了、卻一個認得的模型都沒有（多半是安裝精靈跳過了下載）：給一個回到下載畫面的入口
   F("noModels").hidden = !((app.state?.online || !!S.remoteModels) && Array.isArray(m.unets)) || sel.options.length > 0;
   // 只有 SDXL、Flux 這類內建畫不了的模型（老手）：選單裡不列，告訴他可以把自己的工作流匯進來用。
@@ -1281,8 +1362,7 @@ export function effectiveMode() {
     if (hasI && !hasM) return "img2img";
     return n >= 2 ? "multiref" : "img2img";
   }
-  if (f === "anima") return snapEnabled || n >= 2 ? "multiref" : "img2img";
-  if (f === "moss") return snapEnabled ? "multiref" : "img2img"; // MOSS 只有開了角色參考才走多圖
+  if (SNAP_FAMS.includes(f)) return snapEnabled || n >= 2 ? "multiref" : "img2img";
   if (f === "qwen21" || f === "mmimage") return n >= 2 ? "multiref" : "img2img";
   return "img2img";
 }
@@ -1393,8 +1473,8 @@ function layAspect() {
 function familyUI() {
   const mm = fam() === "mmimage", q = fam() === "qwen21", noLllite = fam() !== "anima";
   const multi = refs.isMultiFamily(fam());
-  const multiActive = snapActive() || (S.mode === "img2img" && multi && refs.get().length >= 2);
   syncSnapPanel();
+  const multiActive = snapActive() || (S.mode === "img2img" && multi && refs.get().length >= 2);
   F("autoSizeRow").hidden = S.mode !== "img2img" || snapActive();
   F("negDetails").hidden = mm;
   prompttabs.refresh();
@@ -1405,8 +1485,8 @@ function familyUI() {
   F("refPixels").hidden = mm || !multi;
   F("refPixels").previousElementSibling.hidden = mm || !multi;
   const rme = F("refMultiExtra");
-  if (rme) rme.hidden = !multi || fam() === "anima";
-  F("refFamilyWarn").hidden = multi || S.mode !== "img2img";
+  if (rme) rme.hidden = !multi || SNAP_FAMS.includes(fam());
+  F("refFamilyWarn").hidden = multi || S.mode !== "img2img" || refs.get().length < 2;
   if (F("refSwitchModel")) {
     const missing = !familyModel("qwen21");
     F("refSwitchModel").hidden = missing && !!S.remoteModels;
@@ -1473,7 +1553,13 @@ function setMode(mode) {
   $$("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
   const needInit = mode !== "txt2img";
   F("refBox").hidden = mode !== "img2img";
-  F("initBox").hidden = !needInit;
+  const inRefs = mode === "img2img";
+  F("initBox").hidden = !needInit || inRefs;
+  F("stageAddRef").hidden = inRefs;
+  F("initPick").hidden = inRefs;
+  F("initHint").textContent = inRefs ? "拖曳或貼上圖片，也可從參考區加入" : "拖曳圖片到這裡、貼上（Ctrl+V），或";
+  const holder = F(inRefs ? "refQuickTools" : "initBox");
+  if (F("inputActions").parentNode !== holder) holder.append(F("inputActions"));
   F("maskEdit").hidden = mode !== "inpaint";
   F("sizeBox").hidden = mode === "inpaint" || mode === "upscale" || mode === "strip" || mode === "sheet" || mode === "outpaint";
   F("autoSizeRow").hidden = mode !== "img2img";
@@ -1659,6 +1745,7 @@ function renderLoras() {
   S.officialTurbo = ot;
   F("mossFast").checked = fastOn();
   F("mossDeband").checked = debandOn();
+  loraGroups?.update();
   const box = F("loraStack");
   box.innerHTML = "";
   loras.hideHoverPreview();
@@ -1679,7 +1766,7 @@ function renderLoras() {
       el("div", { class: "nmw", title: (note ? note + "\n\n" : "") + l.name }, el("b", { class: "nm" }, nm.name), nm.file ? el("small", { class: "fn" }, nm.file) : null),
       el("button", { class: "icon lx", title: "移除", onclick: () => { S.loras.splice(i, 1); renderLoras(); save(); } }, "✕"),
       el("input", { type: "range", min: l.min ?? -1, max: l.max ?? 2, step: 0.05, value: l.strength, title: "左右拖曳調整強度",
-        oninput: (e) => { l.strength = +e.target.value; row.querySelector("input[type=number]").value = l.strength; save(); } }),
+        oninput: (e) => { l.strength = +e.target.value; row.querySelector("input[type=number]").value = l.strength; loraGroups?.update(); save(); } }),
       el("input", { type: "number", min: l.min ?? -2, max: l.max ?? 3, step: 0.05, value: l.strength,
         onchange: (e) => { l.strength = clamp(+e.target.value, l.min ?? -2, l.max ?? 3); renderLoras(); save(); } }),
       el("button", { class: "icon", title: "強度對照：同一個種子，用幾種強度各畫一張", onclick: () => sweep(l) }, "⇆"),
@@ -1690,6 +1777,7 @@ function renderLoras() {
         onchange:e=>{
           if (e.target.value === "") delete l.strength_clip;
           else e.target.value = l.strength_clip = clamp(+e.target.value,-2,3);
+          loraGroups?.update();
           save();
         }})));
     loras.hoverPreview(row.querySelector(".nmw"), meta[l.name]);
@@ -1882,7 +1970,8 @@ export function collectParams() {
   Object.assign(p, pe.paramsFor(p.prompt));  // AI 改寫：原始想法與改寫結果一起存進圖庫
   if (snapActive()) {
     p.snapref = { ...snapSettings };
-    p.refs = refs.get().map(r => ({ image: r.name, strength: r.strength ?? 1, width: r.width, height: r.height }));
+    p.refs = refs.get().map((r,i) => ({ image: r.name, strength: r.strength ?? 1, width: r.width, height: r.height,
+      ...(snapSettings.mode === "mix" ? {snap_role:r.snap_role || (i ? "style" : "char")} : {}) }));
   } else if (em === "multiref") {
     const custom = fam() === "custom";
     p.refs = refs.get().map((r) => ({
@@ -1969,7 +2058,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
 const pendingSel = {};
 
 function collectForm() {
-  const f = { stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
+  const f = { stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, snapOwner, snapProfiles: { ...snapProfiles }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
   for (const id of FORM_IDS) { const e = F(id); f[id] = e.type === "checkbox" ? e.checked : (id in pendingSel ? pendingSel[id] : e.value); }
   return f;
 }
@@ -1992,6 +2081,8 @@ function applyForm(f) {
     S.mask = null;
     viewsrc.onInput();
   }
+  snapProfiles = { ...f.snapProfiles };
+  snapOwner = SNAP_FAMS.includes(f.snapOwner) ? f.snapOwner : "";
   snapEnabled = !!f.snapEnabled;
   snapSettings = { mode: "cs", fidelity: 1, ...f.snapSettings };
   if (f.refs !== undefined) refs.set(f.refs);
@@ -2112,8 +2203,10 @@ export function applyParams(p, withMode = true) {
   if (p.layout?.length) F("layBox").open = true;
   renderLoras(); modelHint();
   for (const o of $$("#page-gen output, #page-taglib output, #capLayer output")) { const inp = o.closest("label, div, section")?.querySelector("input[type=range]"); if (inp) o.textContent = inp.value; }
+  snapOwner = "";
+  snapProfiles = {};
   snapEnabled = p.mode === "multiref" && SNAP_FAMS.includes(fam());
-  snapSettings = { mode: "cs", fidelity: 1, ...p.snapref };
+  snapSettings = { mode: "cs", fidelity: 1, ...p.snapref, family:fam() };
   if (p.mode === "multiref" && p.refs) {
     const list = p.refs.map(r => ({ ...r, name: r.image, role: r.role || "person" }));
     S.init = list[0] || null;
@@ -2241,7 +2334,7 @@ function paramsToForm(p) {
   const source=name=>name?{name,width:p.width,height:p.height}:null;
   f.init=source(p.init_image); f.mask=source(p.mask); f.sheetRef=source(p.sheet?.ref);
   f.refs=f.mode==="img2img"&&f.init?[f.init]:[]; f.locked=[]; f.layout=[];
-  f.snapEnabled=false; f.snapSettings={mode:"cs",fidelity:1};
+  f.snapOwner=""; f.snapProfiles={}; f.snapEnabled=false; f.snapSettings={mode:"cs",fidelity:1};
   const ctrl=p.moss_control||p.control;
   f.ctrl=source(ctrl?.image); f.ctrlOn=!!ctrl?.enabled;
   put("ctrlStr",ctrl?.strength);put("ctrlEnd",ctrl?.end);put("ctrlType",ctrl?.type);put("ctrlPre",ctrl?.preprocess);
@@ -2588,6 +2681,10 @@ export async function imageAction(act, rec, btn, quiet = false) {
       if (!quiet && n != null) { app.showPage("gen"); toast(`已加進參考圖（第 ${n} 張）`, "ok"); }
     } else if (act === "video") {
       openVideo(rec);
+    } else if (act === "loragroup") {
+      const full = await api(`/api/image/${rec.id}`);
+      const p = full.params || {};
+      loraGroups.save(p.loras,p.family||activeModels().unet_family?.[p.model],"儲存圖片 #"+rec.id+" 的 LoRA");
     } else if (act === "lib") {
       const full = await api(`/api/image/${rec.id}`);
       if (!full.params || !Object.keys(full.params).length) return toast("這張圖沒有生成參數，沒辦法存成整套設定", "err");

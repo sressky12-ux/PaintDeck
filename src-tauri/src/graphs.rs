@@ -673,15 +673,22 @@ fn moss_snapref(p: &Value) -> Option<Value> {
     Some(kw)
 }
 
+/// 一般主模型與 GGUF 的節點都只輸出 MODEL，但必填欄位不同。
+pub(crate) fn unet_loader(name: &str) -> (&'static str, Value) {
+    if crate::families::is_gguf(name) {
+        ("UnetLoaderGGUF", json!({"unet_name": name}))
+    } else {
+        ("UNETLoader", json!({"unet_name": name, "weight_dtype": "default"}))
+    }
+}
+
 fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
     let model_name = s(p.get("model"), "");
     if g.sdxl() {
         return sdxl_chain(g, p);
     }
-    let mut m = g.add(
-        "UNETLoader",
-        json!({"unet_name": p.get("model"), "weight_dtype": "default"}),
-    );
+    let (loader, inputs) = unet_loader(model_name);
+    let mut m = g.add(loader, inputs);
     for (patch, img, mask, st, a, b) in lll {
         let pl = g.add("ModelPatchLoader", json!({"name": patch}));
         let mut kw = json!({"model": m, "model_patch": pl, "image": img, "strength": st, "start_percent": a, "end_percent": b});
@@ -1468,7 +1475,7 @@ fn mmimage_graph(g: &mut Graph, p: &Value, input_dir: &Path, mode: &str, prompt:
     }
 }
 
-const SNAP_MODES: [(&str, &str); 3] = [("cs", "Character & Style"), ("char", "Character"), ("style", "Style")];
+const SNAP_MODES: [(&str, &str); 4] = [("mix", "Mix"), ("cs", "Character & Style"), ("char", "Character"), ("style", "Style")];
 
 pub fn snapref_options(node: &Value) -> Value {
     let choices = |key: &str| {
@@ -1479,15 +1486,19 @@ pub fn snapref_options(node: &Value) -> Value {
     let modes = choices("mode");
     let mut adapters = choices("adapter");
     adapters.retain(|n| n.to_lowercase().contains("snapref"));
-    adapters.sort_by_cached_key(|n| (n.to_lowercase().contains("fp8"),
+    adapters.sort_by_cached_key(|n| (!n.to_lowercase().contains("snapref_v3"), n.to_lowercase().contains("fp8"),
         std::cmp::Reverse(n.rsplit(['/', '\\']).next().unwrap_or(n).to_lowercase())));
     // 新節點的 mode 是所有權重的聯集，舊版角色權重沒有 style branch。
     let style_adapters: Vec<_> = adapters.iter().filter(|name| {
         let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
         !base.contains("v2a") && !base.contains("v1")
     }).collect();
-    json!({"installed":node["input"].is_object(), "adapters":adapters, "style_adapters":style_adapters,
-        "modes":SNAP_MODES.iter().filter(|(id, label)| modes.contains(label) && (*id != "style" || !style_adapters.is_empty()))
+    let optional = &node["input"]["optional"];
+    let mix = optional["mix_roles"].is_array();
+    let duo: Vec<_> = adapters.iter().filter(|n| optional["two_characters"].is_array()
+        && n.to_ascii_lowercase().contains("snapref_v3")).collect();
+    json!({"installed":node["input"].is_object(), "adapters":adapters, "duo_adapters":duo, "style_adapters":style_adapters,
+        "modes":SNAP_MODES.iter().filter(|(id, label)| modes.contains(label) && (*id != "mix" || mix) && (!matches!(*id,"style"|"mix") || !style_adapters.is_empty()))
             .map(|(id, _)| id).collect::<Vec<_>>()})
 }
 
@@ -1501,11 +1512,14 @@ pub fn resolve_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
     if !options["modes"].as_array().is_some_and(|a| a.contains(mode)) {
         return err(if mode == "style" { "這個權重沒有只要畫風模式，請改用 v2s" } else { "SnapRef 節點不支援指定的模式" });
     }
-    let style = mode == "style";
+    let style = mode == "style" || mode == "mix";
     let compatible = if style { options["style_adapters"].as_array().unwrap_or(adapters) } else { adapters };
     let adapter = cfg.entry("adapter").or_insert_with(|| compatible[0].clone());
     if !adapters.contains(adapter) { return err(format!("找不到指定的 SnapRef 權重：{adapter}")); }
-    if !compatible.contains(adapter) { return err("這個權重沒有只要畫風模式，請改用 v2s"); }
+    if !compatible.contains(adapter) { return err("畫風或混合模式需要 v2s 或 v3"); }
+    if cfg.get("two_characters") == Some(&json!(true)) && !options["duo_adapters"].as_array().is_some_and(|a| a.contains(&cfg["adapter"])) {
+        return err("雙角色需要新版 SnapRef 節點與 Anima v3 權重");
+    }
     Ok(())
 }
 
@@ -1550,6 +1564,9 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         .filter(|x| !x.is_empty())
         .unwrap_or("anima")
         .to_string();
+    if crate::families::is_gguf(s(p.get("model"), "")) && !crate::families::supports_image_gguf(&fam) {
+        return err("這個 GGUF 無法搭配內建生圖流程。請匯入相容的 ComfyUI 工作流。");
+    }
     let q = fam == "qwen21";
     let mm = fam == crate::families::MMIMG;
     let step = if q || mm { 32 } else { 16 };
@@ -1875,6 +1892,20 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                 };
                 inputs[format!("reference{suffix}")] = json!(image);
                 inputs[format!("strength{suffix}")] = json!(strength);
+            }
+            let mut characters = 0;
+            let mut roles = Vec::new();
+            for (i,r) in refs.iter().enumerate() {
+                let role = if mode == "Mix" { r["snap_role"].as_str().unwrap_or(if i == 0 {"char"} else {"style"}) }
+                    else if mode == "Style" { "style" } else { "char" };
+                if !matches!(role, "cs"|"char"|"style") { return err("無效的 SnapRef 圖片用途"); }
+                if role != "style" && r["strength"].as_f64().unwrap_or(1.0) > 0.0 { characters += 1; }
+                roles.push(role);
+            }
+            if mode == "Mix" { inputs["mix_roles"] = json!(roles.join(",")); }
+            if cfg["two_characters"] == true {
+                if characters != 2 { return err("雙角色請各放一張有效的角色圖，畫風圖不計入"); }
+                inputs["two_characters"] = json!(true);
             }
             let model = g.add("SnapRefSimple", inputs);
             let (w0, h0) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));
@@ -2504,7 +2535,7 @@ mod tests {
 
     #[test]
     fn snapref_graph_modes_and_slots() {
-        let node = json!({"input":{"required":{"mode":[["Character & Style","Character","Style"]],
+        let node = json!({"input":{"optional":{"mix_roles":["STRING"]},"required":{"mode":[["Character & Style","Character","Style","Mix"]],
             "adapter":["COMBO",{"options":["snapref_v2s_fp8","snapref_v2a","snapref_v2s"]}]}}});
         let options = snapref_options(&node);
         for (id, label) in SNAP_MODES {
@@ -2534,6 +2565,26 @@ mod tests {
     }
 
     #[test]
+    fn snapref_v3_duo_mix() {
+        let node = json!({"input":{"optional":{"mix_roles":["STRING"],"two_characters":["BOOLEAN"]},
+            "required":{"mode":[["Mix","Character"]],"adapter":[["snapref_v2s","snapref_v3_fp8.safetensors"]]}}});
+        let caps = snapref_options(&node);
+        let mut p = mm_case(3);
+        p["family"] = json!("anima");
+        p["snapref"] = json!({"mode":"mix","two_characters":true});
+        p["refs"][1]["snap_role"] = json!("char");
+        resolve_snapref(p.as_object_mut().unwrap(), &caps).unwrap();
+        let (g, _) = build(&p, Path::new("."), 0).unwrap();
+        let n = &by_class(&g, "SnapRefSimple")[0]["inputs"];
+        assert_eq!(n["two_characters"],true);
+        assert_eq!(n["mix_roles"],"char,char,style");
+        p["refs"][2]["snap_role"] = json!("cs");
+        assert!(build(&p, Path::new("."), 0).is_err());
+        p["snapref"]["adapter"] = json!("snapref_v2s");
+        assert!(resolve_snapref(p.as_object_mut().unwrap(), &caps).is_err());
+    }
+
+    #[test]
     fn snapref_missing_capabilities() {
         let mut p = Map::new();
         assert!(resolve_snapref(&mut p, &snapref_options(&Value::Null)).unwrap_err().0.contains("節點"));
@@ -2557,6 +2608,25 @@ mod tests {
         assert!(encoder["images.image_1"].is_array() && encoder["images.image_2"].is_array());
         assert!(by_class(&n, "SnapRefSimple").is_empty());
         std::fs::remove_file(dir.join(file)).unwrap();
+    }
+
+    #[test]
+    fn image_gguf_changes_only_the_unet() {
+        for family in ["anima", "qwen21", "moss", "krea2", "mmimage"] {
+            let mut p = mm_case(0);
+            p["family"] = json!(family);
+            p["loras"] = json!([{"name":"style.safetensors","strength":0.7}]);
+            let (mut regular, _) = build(&p, Path::new("."), 0).unwrap();
+            let model = r"sub\主模型-Q5.GGUF";
+            p["model"] = json!(model);
+            let (gguf, _) = build(&p, Path::new("."), 0).unwrap();
+            let id = regular.iter().find(|(_, n)| n["class_type"] == "UNETLoader").unwrap().0.clone();
+            regular[&id]["class_type"] = json!("UnetLoaderGGUF");
+            regular[&id]["inputs"] = json!({"unet_name":model});
+            assert_eq!(gguf, regular, "{family} 的 LoRA、CLIP、VAE 和採樣器接線要保持不變");
+        }
+        let bad = json!({"model":"sdxl.gguf","family":"sdxl"});
+        assert!(build(&bad, Path::new("."), 0).is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { $, $$, el, api, toast, debounce, openModal, closeModal, modeName, store
 import { app } from "./state.js";
 import { initGalleryImport } from "./gallery-import.js";
 
-let items = [], total = 0, loaded = false, reqSeq = 0;
+let items = [], total = 0, loaded = false, reqSeq = 0, facetSeq = 0;
 let page = 1;                     // 目前第幾頁（從 1 開始）；每頁幾張看 #galPer
 let view = "all";                 // all／fav／trash／albums
 let album = null;                 // view＝albums 時打開的那本相簿（/api/albums 的一筆）；null＝看全部相簿
@@ -97,6 +97,12 @@ function restoreFilters() {
   F("galFilters").hidden = !f.open;
   F("galFiltToggle").setAttribute("aria-expanded", String(!!f.open));
   for (const id of FILTER_IDS) if (f[id] !== undefined && id !== "galModel" && id !== "galLora") F(id).value = f[id];
+  // 選單資料稍後才到，首筆查詢就要帶入上次的模型與 LoRA。
+  for (const id of ["galModel","galLora"]) {
+    if (!f[id]) continue;
+    F(id).append(el("option",{value:f[id]},f[id]));
+    F(id).value = f[id];
+  }
   F("galSize").value = f.galSize || "220";
   F("galPer").value = ["10", "30", "50", "100"].includes(f.galPer) ? f.galPer : "50";
   F("galDateCustom").hidden = F("galDate").value !== "custom";
@@ -133,15 +139,17 @@ function activeFilters() {
 }
 
 async function loadFacets() {
+  const my = ++facetSeq;
   try {
     const f = await api("/api/gallery/facets");
-    const saved = store.get("galFilters", {});
+    if (my !== facetSeq) return;
     const fill = (id, list, label, fmt) => {
-      const s = F(id), want = s.value || saved[id] || "";
+      const s = F(id), want = s.value;
       s.innerHTML = "";
       s.append(el("option", { value: "" }, label));
       for (const x of list) s.append(el("option", { value: x }, fmt(x)));
-      s.value = list.includes(want) ? want : "";
+      if (want && !list.includes(want)) s.append(el("option", {value:want}, fmt(want) + "（目前無結果）"));
+      s.value = want;
     };
     const short = (x) => x.replace(/\.safetensors$/, "").replace(/^.*[\\/]/, "");
     fill("galModel", f.models, "所有模型", short);
@@ -152,7 +160,7 @@ async function loadFacets() {
 
 // ---------------------------------------------------------------- 載入
 export function show() { if (!loaded) reload(); else loadFacets(); }
-export function invalidate() { loaded = false; clearSel(); }  // 恢復原廠、救回之後：下次打開圖庫重新載入
+export function invalidate() { loaded = false; ++reqSeq; ++facetSeq; clearSel(); }  // 恢復原廠、救回之後：下次打開圖庫重新載入
 
 export function onNewImage(rec) {
   if (!loaded || view !== "all" || F("galQ").value || activeFilters()) return;
@@ -201,7 +209,7 @@ async function loadPage(p, keep = false) {
     if (my !== reqSeq) return;  // 篩選或頁數又改了，舊的結果不要
     total = r.total;
     // 刪掉一些之後這頁不存在了：改看最後一頁
-    if (p > 1 && !r.items.length) return loadPage(pages(), keep);
+    if (p > pages() && !r.items.length) return loadPage(pages(), keep);
     page = p;
     items = r.items;
     const frag = document.createDocumentFragment();

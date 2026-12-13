@@ -4,7 +4,8 @@
 //! 程式附的 LoRA 說明（resources\share\lora設定.json）只有預覽圖檔名，圖本身要用 Civitai 下載才會存進 <資料>\previews\；
 //! 網盤包、安裝精靈下載的 LoRA 就整片黑。resources\share\lora_covers.json（tools\lora_covers.py 產生）記每個 LoRA 去哪抓封面，
 //! 網頁打開 LoRA 庫時把缺圖的名字送給 POST /api/loras/covers，後端在背景照順序抓、存進 previews\、寫回 LoRA 資訊。
-//! 這裡是純邏輯（找來源、挑圖、取檔名），網路在 server\api_misc.rs。
+//! 來源解析和自訂封面在這裡。media 負責共用的預覽下載及檔案驗證。
+pub mod media;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ pub enum Source {
     Img { url: String, nsfw: Option<i64> },
     /// 清單裡的 C 站圖片網址失效（作者換圖）時：重新查這個版本，挑法同 civitai.rs 下載 LoRA
     CivitaiVersion(i64),
+    /// 舊版魔搭下載只存作者／名稱，沒有封面網址；精確比對後補抓。
+    ModelScope(String),
 }
 
 /// 清單：完整名稱 → 一筆，另有「檔名（小寫）→ 完整名稱」：LoRA 放在別的資料夾也認得（同 setup::merge_lora_notes）
@@ -42,10 +45,27 @@ impl Covers {
         self.by_name.get(name).or_else(|| self.by_base.get(&base(name)).and_then(|k| self.by_name.get(k)))
     }
 
+    /// 只有檔名相同不代表是同一個版本。下載紀錄明確時，不套用其他版本的內建封面。
+    pub fn matches_manifest(&self, name: &str, meta: Option<&Value>) -> bool {
+        let Some(m) = meta else { return true };
+        if m["source"] == "modelscope" && m["modelId"].as_str().is_some() {
+            return false;
+        }
+        let Some(id) = m["versionId"].as_i64().filter(|id| *id > 0) else { return true };
+        self.entry(name).and_then(|e| e["civitai"]["version"].as_i64()) == Some(id)
+    }
+
     /// 這個 LoRA 的封面來源（清單的 C 站圖 → C 站重查 → 魔塔 → Hugging Face）。meta＝資料庫裡的 LoRA 資訊：
     /// 不在清單裡、但用 Civitai 下載過（有 versionId，預覽圖不見了）的也重查得到
     pub fn sources(&self, name: &str, meta: Option<&Value>) -> Vec<Source> {
-        let e = self.entry(name);
+        if let Some(m) = meta.filter(|m| m["source"]=="modelscope") {
+            if let Some(id) = m["modelId"].as_str().filter(|id| crate::modelhub::ms_id_ok(id)) {
+                let mut out = media::ms_sources(&media::ms_urls(id, &m["cover_urls"]));
+                out.push(Source::ModelScope(id.into()));
+                return out;
+            }
+        }
+        let e = self.entry(name).filter(|_| self.matches_manifest(name, meta));
         let mut out = vec![];
         let img = |v: Option<&Value>, nsfw: bool| {
             let v = v?;
@@ -55,7 +75,7 @@ impl Covers {
         if let Some(s) = img(e.map(|e| &e["civitai"]), true) {
             out.push(s);
         }
-        let version = e.and_then(|e| e["civitai"]["version"].as_i64()).or_else(|| meta.and_then(|m| m["versionId"].as_i64()));
+        let version = meta.and_then(|m| m["versionId"].as_i64()).or_else(|| e.and_then(|e| e["civitai"]["version"].as_i64()));
         if let Some(v) = version.filter(|v| *v > 0) {
             out.push(Source::CivitaiVersion(v));
         }
@@ -109,35 +129,6 @@ pub fn load(res: &Path) -> Arc<Covers> {
     let c = Arc::new(Covers::parse(&v));
     *g = Some((res.to_path_buf(), c.clone()));
     c
-}
-
-/// C 站版本資訊 → (縮圖網址, 尺度等級)：只看圖片、尺度最低的那張，寬 450（同 civitai.rs 下載 LoRA、modelhub 的封面）
-pub fn pick_civitai(v: &Value) -> Option<(String, i64)> {
-    v["images"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|i| i.get("type").and_then(Value::as_str).unwrap_or("image") == "image")
-        .filter_map(|i| Some((i["url"].as_str()?, i["nsfwLevel"].as_i64().unwrap_or(1))))
-        .min_by_key(|(_, n)| *n)
-        .map(|(u, n)| (crate::civitai::img_small(u, 450), n))
-}
-
-/// 存進 previews\ 的檔名：LoRA 資訊裡本來就寫了預覽圖檔名（程式附的說明都有）就用它；沒有用「檔名.jpg」，
-/// 已經被別的 LoRA 用掉（不同資料夾的同名檔）就加上名稱的短雜湊。副檔名照 civitai.rs 一律 .jpg（瀏覽器看內容，不看副檔名）
-pub fn file_name(name: &str, meta: Option<&Value>, previews: &Path) -> String {
-    if let Some(p) = meta.and_then(|m| m["preview"].as_str()).map(crate::server::basename).filter(|p| !p.is_empty()) {
-        return p;
-    }
-    let stem = Path::new(&crate::server::basename(name)).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let stem = if stem.is_empty() { "lora".to_string() } else { stem };
-    let plain = format!("{stem}.jpg");
-    if !previews.join(&plain).exists() {
-        return plain;
-    }
-    use sha2::{Digest, Sha256};
-    let h: String = Sha256::digest(name.as_bytes()).iter().take(4).map(|b| format!("{b:02x}")).collect();
-    format!("{stem}_{h}.jpg")
 }
 
 // ---------------------------------------------------------------- 使用者自己換的預覽圖（2026-11-17 網友：「能不能加入一個給 lora 換預覽圖」）
@@ -232,6 +223,9 @@ mod tests {
             Source::CivitaiVersion(11),
             Source::Img { url: "https://www.modelscope.cn/models/o/n/resolve/master/banner.jpg".into(), nsfw: None },
         ]);
+        // 同檔名但不同的下載版本不能拿到另一個模型的圖。
+        assert_eq!(c.sources("a.safetensors", Some(&json!({"versionId": 22}))), vec![Source::CivitaiVersion(22)]);
+        assert!(c.matches_manifest("a.safetensors", Some(&json!({"versionId": 11}))));
         // 放在別的資料夾（照合集 README 放）也認得
         assert_eq!(c.sources("loras2\\A.safetensors", None).len(), 3);
         assert_eq!(c.nsfw("x\\a.safetensors"), 2);
@@ -250,21 +244,9 @@ mod tests {
             {"url": "https://image.civitai.com/x/original=true/1.jpeg", "nsfwLevel": 4},
             {"url": "https://image.civitai.com/x/original=true/2.mp4", "nsfwLevel": 1, "type": "video"},
             {"url": "https://image.civitai.com/x/width=1024/3.jpeg", "nsfwLevel": 2}]});
-        assert_eq!(pick_civitai(&v), Some(("https://image.civitai.com/x/width=450/3.jpeg".into(), 2)));
-        assert_eq!(pick_civitai(&json!({"images": []})), None);
-    }
-
-    #[test]
-    fn file_names_reuse_meta_and_avoid_clashes() {
-        let dir = std::env::temp_dir().join(format!("anima_lora_cover_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(file_name("sub\\x.safetensors", Some(&json!({"preview": "x.jpg"})), &dir), "x.jpg");
-        assert_eq!(file_name("sub\\y.safetensors", None, &dir), "y.jpg");
-        std::fs::write(dir.join("y.jpg"), b"x").unwrap();
-        let other = file_name("other\\y.safetensors", None, &dir);
-        assert!(other.starts_with("y_") && other.ends_with(".jpg") && other.len() == "y_12345678.jpg".len(), "{other}");
-        assert_eq!(file_name("..\\..\\z.safetensors", Some(&json!({"preview": "..\\evil.jpg"})), &dir), "evil.jpg");
-        std::fs::remove_dir_all(&dir).unwrap();
+        let sources = media::civitai_sources(&v);
+        assert_eq!(sources.first(), Some(&Source::Img {url:"https://image.civitai.com/x/width=450/3.jpeg".into(), nsfw:Some(2)}));
+        assert!(media::civitai_sources(&json!({"images": []})).is_empty());
     }
 
     #[test]

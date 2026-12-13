@@ -156,6 +156,16 @@ export function init(api) {
     observer.observe(node, { childList: true, characterData: true, subtree: true });
   }
   observer.observe($("#layBox"), { attributes: true, attributeFilter: ["hidden"] });
+  // 只在使用者選擇圖生圖時定位，還原草稿與背景切換不搶捲動位置。
+  $("#modeSeg").addEventListener("click", e => {
+    if (!e.target.closest('[data-mode="img2img"]')) return;
+    const box = $("#refBox");
+    if (innerWidth > 900 && !api.zoneOpen("left")) api.toggleZone("left", true);
+    box.closest(".dock-panel.folded")?.querySelector(".dock-fold")?.click();
+    requestAnimationFrame(() => {
+      if (!box.hidden) box.scrollIntoView({ block:"nearest", inline:"nearest" });
+    });
+  });
   $("#stageAddRef").onclick = () => {
     const mode = $("#modeSeg button.on")?.dataset.mode;
     if (mode === "txt2img") $("#modeSeg button[data-mode='img2img']")?.click();

@@ -6,6 +6,20 @@
   const A = window.APP;
   if (!A || window.parent === window) return; // 不在繪匣裡開（單獨開這頁）就不加
   const tw = window.PWZH?.mode() === "t";
+  // 內建與同步版共用衣姿原本的模型資料，不改上游的設定或網路請求。
+  const model = document.getElementById("cfModel");
+  if (model && model.list) {
+    const style = document.createElement("link");
+    style.rel = "stylesheet";
+    style.href = new URL("../css/choice.css", document.currentScript.src).href;
+    document.head.append(style);
+    import("../js/choice.js").then(({choiceButton})=>{
+      const row = document.createElement("div");
+      row.className = "pick-field";
+      model.before(row);
+      row.append(model,choiceButton(model,tw ? "選擇模型" : "选择模型",{simple:!tw}));
+    }).catch(()=>{}); // 較舊的繪匣仍可從原生輸入建議選模型
+  }
   const L = tw
     ? { prompt: "加到提示詞", ref: "當參考", ctrl: "當構圖控制", tip: "送到繪匣的生成頁" }
     : { prompt: "加到提示词", ref: "当参考", ctrl: "当构图控制", tip: "送到绘匣的生成页" };

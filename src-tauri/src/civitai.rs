@@ -115,18 +115,8 @@ fn vinfo(v: &Value) -> Value {
            "file": f.get("name").cloned().unwrap_or(Value::Null), "sizeMB": round1(kb / 1024.0), "published": published})
 }
 
-fn is_image(i: &Value) -> bool {
-    i.get("type").and_then(Value::as_str).unwrap_or("image") == "image"
-}
-
 pub fn simplify(m: &Value, base: &str) -> Value {
     let v = version_for(m, base, None);
-    let imgs: Vec<&Value> = v
-        .and_then(|v| v["images"].as_array())
-        .into_iter()
-        .flatten()
-        .filter(|i| is_image(i))
-        .collect();
     let tags: Vec<Value> = m["tags"]
         .as_array()
         .map(|t| t.iter().take(8).cloned().collect())
@@ -138,11 +128,12 @@ pub fn simplify(m: &Value, base: &str) -> Value {
         .filter(|x| base_is(base, x))
         .map(vinfo)
         .collect();
-    let images: Vec<Value> = imgs
-        .iter()
-        .take(6)
-        .map(|i| json!({"url": i["url"].as_str().map(|u| img_small(u, 450)), "nsfwLevel": i.get("nsfwLevel").cloned().unwrap_or(json!(1))}))
-        .collect();
+    let mut images = v.map(|v| crate::lora_cover::media::civitai_gallery(v).1).unwrap_or_default();
+    for img in images.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some(level) = img.remove("nsfw") {
+            img.insert("nsfwLevel".into(), level);
+        }
+    }
     json!({
         "id": m["id"], "name": m["name"], "type": m.get("type").cloned().unwrap_or(Value::Null), "nsfw": m.get("nsfw").cloned().unwrap_or(Value::Null),
         "creator": m["creator"]["username"], "tags": tags,
@@ -526,76 +517,39 @@ impl Civitai {
                 return Err(e);
             }
         }
-        // 觸發詞、說明、預覽圖（尺度最低的那張）
-        let mut imgs: Vec<&Value> = v["images"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|i| is_image(i))
-            .collect();
-        imgs.sort_by_key(|i| i.get("nsfwLevel").and_then(Value::as_i64).unwrap_or(1));
-        let mut preview = Value::Null;
-        if let Some(first) = imgs.first().and_then(|i| i["url"].as_str()) {
-            let pname = format!(
-                "{}.jpg",
-                Path::new(&name)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            );
-            let r = self
-                .http
-                .get(img_small(first, 360))
-                .timeout(Duration::from_secs(60))
-                .send()
-                .await;
-            if let Ok(Ok(r)) = r.map(|r| r.error_for_status()) {
-                if let Ok(b) = r.bytes().await {
-                    if tokio::fs::write(self.preview_dir.join(&pname), &b)
-                        .await
-                        .is_ok()
-                    {
-                        preview = json!(pname);
-                    }
-                }
-            }
-        }
-        let mut meta = self
-            .db
-            .lora_meta()
-            .map_err(|e| e.to_string())?
-            .get(&meta_name)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        // 預覽失敗不影響模型和觸發詞。先試同版本的其他樣張，仍缺圖時 LoRA 庫會再按版本查詢。
+        use crate::lora_cover::media;
+        let sources = media::civitai_sources(&v);
+        let saved = media::fetch(&self.preview_dir, &meta_name, &sources, &media::Down::default(), None).await;
         let tags: Vec<Value> = m["tags"]
             .as_array()
             .map(|t| t.iter().take(8).cloned().collect())
             .unwrap_or_default();
-        for (k, val) in [
-            ("title", m["name"].clone()),
-            ("modelId", m["id"].clone()),
-            ("versionId", v["id"].clone()),
-            ("version", v.get("name").cloned().unwrap_or(Value::Null)),
-            ("base_model", v.get("baseModel").cloned().unwrap_or(Value::Null)),
-            (
-                "triggers",
-                v.get("trainedWords").cloned().unwrap_or(json!([])),
-            ),
-            ("tags", json!(tags)),
-            ("nsfw", m.get("nsfw").cloned().unwrap_or(Value::Null)),
-            (
-                "url",
-                json!(format!("https://civitai.com/models/{}", m["id"])),
-            ),
-            ("preview", preview),
-        ] {
-            meta.insert(k.into(), val);
-        }
-        meta.entry("strength").or_insert(json!(0.8));
-        self.db
-            .set_lora_meta(&meta_name, &Value::Object(meta))
-            .map_err(|e| e.to_string())?;
+        self.db.update_lora_meta(&meta_name, |meta| {
+            for (k, val) in [
+                ("title", m["name"].clone()),
+                ("modelId", m["id"].clone()),
+                ("versionId", v["id"].clone()),
+                ("version", v.get("name").cloned().unwrap_or(Value::Null)),
+                ("base_model", v.get("baseModel").cloned().unwrap_or(Value::Null)),
+                (
+                    "triggers",
+                    v.get("trainedWords").cloned().unwrap_or(json!([])),
+                ),
+                ("tags", json!(tags)),
+                ("nsfw", m.get("nsfw").cloned().unwrap_or(Value::Null)),
+                (
+                    "url",
+                    json!(format!("https://civitai.com/models/{}", m["id"])),
+                ),
+                ("source", json!("civitai")),
+            ] {
+                meta.insert(k.into(), val);
+            }
+            meta.entry("strength").or_insert(json!(0.8));
+            meta.remove("cover_urls");
+            if let Some(saved) = saved { saved.apply(meta); }
+        }).map_err(|e| e.to_string())?;
         let st = self.update(key, |s| {
             s.insert("status".into(), json!("done"));
         });

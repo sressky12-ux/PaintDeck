@@ -953,6 +953,20 @@ impl Db {
             .collect())
     }
 
+    /// 封面和模型下載可能同時完成。在同一筆交易裡只改最新一列，保留下載期間使用者的修改。
+    pub(crate) fn update_lora_meta(&self, name: &str, edit: impl FnOnce(&mut Row)) -> DbResult<Value> {
+        use rusqlite::OptionalExtension;
+        let mut con = self.lock();
+        let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let raw: Option<String> = tx.query_row("SELECT data FROM lora_meta WHERE name=?", [name], |r| r.get(0)).optional()?;
+        let mut meta = raw.and_then(|s| serde_json::from_str::<Row>(&s).ok()).unwrap_or_default();
+        edit(&mut meta);
+        let data = Value::Object(meta);
+        tx.execute("INSERT OR REPLACE INTO lora_meta(name, data) VALUES(?,?)", params![name, dumps(&data)])?;
+        tx.commit()?;
+        Ok(data)
+    }
+
     pub fn set_lora_meta(&self, name: &str, data: &Value) -> DbResult<()> {
         self.run(
             "INSERT OR REPLACE INTO lora_meta(name, data) VALUES(?,?)",

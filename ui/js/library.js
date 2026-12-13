@@ -1,3 +1,4 @@
+import { choiceButton } from "./choice.js";
 // 提示詞庫：整套設定（生成頁的表單）和片段放在一起管理。
 // 分資料夾、標籤、適用模型（沒指定＝通用；舊的預設組照當初用的模型自動分）、置頂收藏、縮圖（存的時候自動抓目前預覽的圖）。
 // 取代舊的「預設組」（伺服器第一次開新版時抄進來）和存在瀏覽器裡的「我的片段」（這裡第一次載入時搬進來，瀏覽器裡那份不刪）。
@@ -40,6 +41,9 @@ function when(t) {
 
 // ---------------------------------------------------------------- 初始化、載入
 export function init(c) {
+  const folder = F("leFolder"), tag = F("leTagIn");
+  folder.after(choiceButton(folder,"選擇資料夾"));
+  tag.after(choiceButton(tag,"選擇標籤", {options:()=>allTags().filter(t=>!E.tags.includes(t))}));
   ctx = c;
   F("libTabs").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-tab]");
@@ -65,6 +69,7 @@ export function init(c) {
     editKindUi();
   });
   F("leTagIn").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode===229) return;
     if (e.key === "Enter" || e.key === "," || e.key === "，") { e.preventDefault(); addTag(); }
     else if (e.key === "Backspace" && !F("leTagIn").value && E.tags.length) { E.tags.pop(); renderTags(); }
   });
@@ -75,7 +80,7 @@ export function init(c) {
   F("leUseCur").onclick = () => { E.setData = ctx.collect(); editKindUi(); toast("已換成生成頁目前的設定（按「儲存」才會存進去）", "ok"); };
   F("leSave").onclick = saveEdit;
   F("leDel").onclick = deleteEdit;
-  F("leName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveEdit(); } });
+  F("leName").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveEdit(); } });
   document.addEventListener("lib-changed", load);
   load();
 }
@@ -83,10 +88,18 @@ export function init(c) {
 // 同一張表也放資產庫的資產（角色、場景…），這裡只管整套設定和片段
 const ownKinds = (all) => all.filter((x) => x.kind === "set" || x.kind === "snippet");
 
+let loadSeq = 0, migrating;
 export async function load() {
+  const my = ++loadSeq;
   try {
-    items = ownKinds(await api("/api/lib"));
-    if (await migrateSnippets()) items = ownKinds(await api("/api/lib"));
+    let all = await api("/api/lib");
+    let incoming = ownKinds(all);
+    if (my !== loadSeq) return;
+    migrating ||= migrateSnippets(incoming).finally(() => { migrating = null; });
+    if (await migrating) { all=await api("/api/lib"); incoming=ownKinds(all); }
+    if (my !== loadSeq) return;
+    ctx?.onGroups?.(all);
+    items = incoming;
   } catch (e) {
     return toast("讀不到提示詞庫：" + e.message, "err");
   }
@@ -94,14 +107,14 @@ export async function load() {
 }
 
 /** 舊版存在瀏覽器裡的「我的片段」搬進提示詞庫的「我的片段」資料夾（只搬一次；瀏覽器裡那份留著） */
-async function migrateSnippets() {
+async function migrateSnippets(existing) {
   const old = store.get("snippets", []);
   if (!Array.isArray(old) || !old.length || store.get("snippetsMoved", false)) return false;
   let n = 0;
   // 新的會排到最前面：倒著存，順序才會跟原本一樣
   for (const s of [...old].reverse()) {
     const text = (s?.text || "").trim(), name = ((s?.name || "").trim() || text.slice(0, 24)).slice(0, 100);
-    if (!text || items.some((x) => x.kind === "snippet" && x.folder === "我的片段" && x.name === name)) continue;
+    if (!text || existing.some((x) => x.kind === "snippet" && x.folder === "我的片段" && x.name === name)) continue;
     await api("/api/lib", { json: { kind: "snippet", name, folder: "我的片段", data: { text } } });
     n++;
   }
@@ -111,6 +124,7 @@ async function migrateSnippets() {
 }
 
 function changed() {
+  ++loadSeq;
   fillPickers();
   if (!F("libModal").hidden) render();
   // 資產庫頁也列整套設定和片段（assets.js）。不能用 lib-changed：那是「叫提示詞庫重讀」，自己會聽到再重讀、無限迴圈
@@ -533,6 +547,8 @@ function renderTags() {
 }
 
 async function saveEdit() {
+  if (F("leSave").disabled || !E) return;
+  const editing = E;
   const name = F("leName").value.trim();
   if (!name) { F("leName").focus(); return toast("請輸入名稱", "err"); }
   addTag();
@@ -556,13 +572,13 @@ async function saveEdit() {
   try {
     const r = await api("/api/lib", { json: body });
     put(r);
-    closeModal("#libEdit");
+    if (editing === E) closeModal("#libEdit");
     if (r.thumb_error) toast(r.thumb_error, "err");
     if (data.recipe) toast("已儲存配方「"+name+"」","ok");
     else toast(`已存進提示詞庫：${KIND[kind]}「${name}」`, "ok");
   } catch (e) {
     toast("存不進去：" + e.message, "err");
-    if (/找不到這一筆/.test(e.message)) { closeModal("#libEdit"); load(); }
+    if (/找不到這一筆/.test(e.message)) { if (editing === E) closeModal("#libEdit"); load(); }
   } finally {
     b.disabled = false;
   }

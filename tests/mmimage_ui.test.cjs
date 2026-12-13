@@ -19,9 +19,10 @@ test("切換家族保留整匣參考圖，並依現在的上限檢查", () => {
   assert.match(vm.runInContext("check('')", box), /8/);
   assert.equal(vm.runInContext("get().length", box), 16);
 });
-test("Anima 單張可選 SnapRef，多張自動切換；MOSS 要開角色參考才走多圖；其他模式維持原行為", () => {
+const snapFamilies = gen.match(/const SNAP_FAMS = [^;]+;/)[0];
+test("Anima 和 MOSS 單張可選 SnapRef，多張自動切換，其他模式維持原行為", () => {
   const source = gen.match(/function effectiveMode\([\s\S]*?\n\}/)[0];
-  const mode = (family, n, snapEnabled, page = "img2img") => vm.runInNewContext(source + ";effectiveMode()", {
+  const mode = (family, n, snapEnabled, page = "img2img") => vm.runInNewContext(snapFamilies + source + ";effectiveMode()", {
     S: { mode: page }, fam: () => family, refs: { get: () => Array(n) }, snapEnabled
   });
   assert.equal(mode("anima", 1, false), "img2img");
@@ -30,8 +31,10 @@ test("Anima 單張可選 SnapRef，多張自動切換；MOSS 要開角色參考�
   assert.equal(mode("anima", 2, true, "inpaint"), "inpaint");
   assert.equal(mode("qwen21", 1, true), "img2img");
   assert.equal(mode("mmimage", 2, false), "multiref");
-  assert.equal(mode("moss", 2, true), "multiref", "MOSS 開了角色參考（SnapRef-Moss）才走多圖");
-  assert.equal(mode("moss", 2, false), "img2img");
+  assert.equal(mode("moss", 2, true), "multiref", "MOSS 支援角色參考");
+  assert.equal(mode("moss", 2, false), "multiref");
+  assert.equal(mode("moss", 1, false), "img2img");
+  assert.equal(mode("moss", 1, true), "multiref");
 });
 test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求", async () => {
   const controls = { model: { value: "anima-turbo" }, prompt: { value: "running" }, negative: { value: "" },
@@ -49,7 +52,7 @@ test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求",
   };
   const functions = ["effectiveMode", "collectParams", "generate"].map(name =>
     gen.match(new RegExp("(?:async )?function " + name + "\\([\\s\\S]*?\\n\\}"))[0]);
-  functions.unshift(gen.slice(gen.indexOf("const clipExpected ="),gen.indexOf("function advHint()")));
+  functions.unshift(snapFamilies, gen.slice(gen.indexOf("const clipExpected ="),gen.indexOf("function advHint()")));
   await vm.runInNewContext(functions.join("\n") + "\ngenerate()", ctx);
   assert.equal(requests.length, 1);
   const { url, params } = requests[0];
@@ -71,4 +74,52 @@ test("MiniMax 官方比例、4MP 預設與 32 對齊", () => {
 });
 test("生成頁依 MiniMax 家族收起負面詞", () => {
   assert.ok(gen.includes('F("negDetails").hidden = mm'));
+});
+
+test("延遲的上傳不會寫進下一份草稿，連續匯入依選圖順序完成", async () => {
+  const source = read("ui/js/refs.js").replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const names = [];
+  const box = vm.createContext({
+    $:()=>null, toast(){}, uploadFile:async f=>{
+      names.push(f.name);
+      if (f.name === "slow") await pending;
+      return {name:f.name};
+    }
+  });
+  vm.runInContext(source + '\nctx={family:()=>"anima",save(){}};globalThis.r={get,set,addFiles};',box);
+  const image = name=>({name,type:"image/png"});
+  const a=box.r.addFiles([image('slow')]);
+  await new Promise(resolve=>setImmediate(resolve));
+  box.r.set([image('new')]);
+  const b=box.r.addFiles([image('a'),image('b')]);
+  const c=box.r.addFiles([image('c')]);
+  assert.deepEqual(names,['slow']);
+  release();
+  await Promise.all([a,b,c]);
+  assert.deepEqual(Array.from(box.r.get(),it=>it.name),['new','a','b','c']);
+});
+
+test("MOSS 的角色參考不套用原生多圖提示詞檢查", () => {
+  const source = read("ui/js/refs.js").replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const box=vm.createContext({toast:()=>assert.fail("不應提醒插入 image 標記")});
+  vm.runInContext(source+'\nctx={family:()=>"moss"};refs=[{},{}];',box);
+  assert.equal(vm.runInContext('check("")',box),null);
+});
+
+test("同一份草稿切換 Anima 與 MOSS，各自保留單張用途及權重", () => {
+  const ctx = vm.createContext({snapEnabled:true,snapSettings:{mode:"style",adapter:"v3",fidelity:0}});
+  vm.runInContext(snapFamilies + gen.slice(gen.indexOf("let snapOwner"),gen.indexOf("function syncSnapPanel")),ctx);
+  ctx.selectSnapProfile("anima");
+  ctx.selectSnapProfile("moss");
+  assert.equal(ctx.snapEnabled,false);
+  assert.equal(ctx.snapSettings.adapter,undefined);
+  ctx.snapSettings.strength=1.35;
+  ctx.selectSnapProfile("qwen21");
+  ctx.selectSnapProfile("anima");
+  assert.equal(ctx.snapEnabled,true);
+  assert.deepEqual({...ctx.snapSettings},{mode:"style",adapter:"v3",fidelity:0});
+  ctx.selectSnapProfile("moss");
+  assert.equal(ctx.snapSettings.strength,1.35);
 });

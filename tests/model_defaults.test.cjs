@@ -178,3 +178,32 @@ test('自訂工作流（wf:）不覆蓋排程與採樣器，離開 MOSS 時會�
   assert.equal(wf.scheduler, 'sgm_uniform');
   assert.deepEqual(wf.loras, []);
 });
+
+test('GGUF 只顯示支援的家族，保留原始檔名，並分辨節點缺席、空清單與未列入的檔案', () => {
+  const name = '子目錄\\改名-Q8.GGUF';
+  const model = { value: '', options: [], set innerHTML(_) { this.options = []; }, append(group) { this.options.push(...group.children); } };
+  const skipped = { replaceChildren(...items) { this.items = items; } };
+  const ui = { model, ggufSkipped: skipped, ggufInfo: {}, ggufSummary: {}, ggufStatus: {}, noModels: {}, otherModels: {} };
+  const c = vm.createContext({
+    F: id => ui[id], S: {}, app: { state: { online: true } }, store: { get: () => ({ model: name }) },
+    el: (tag, attrs, text) => ({ ...attrs, text, children: [], append(item) { this.children.push(item); } }),
+    paintDirsPending() {}, paintComfyUpdated() {}, checkBasic() {},
+  });
+  vm.runInContext([line('const BUILTIN_FAMS ='), line('const isGguf ='), grab('function showGgufInfo('), grab('function fillModels(')].join('\n'), c);
+  const regular = { unets: ['plain.safetensors'], unet_family: { 'plain.safetensors': 'anima' } };
+  c.fillModels(regular);
+  assert.equal(ui.ggufInfo.hidden, true);
+  c.fillModels({ ...regular, gguf_loader: false });
+  assert.match(ui.ggufStatus.textContent, /讀不到 UnetLoaderGGUF/);
+  c.fillModels({ ...regular, gguf_loader: true });
+  assert.match(ui.ggufStatus.textContent, /清單是空的/);
+  c.fillModels({
+    gguf_loader: true, unets: [...regular.unets, name, 'wan.gguf'],
+    unet_family: { ...regular.unet_family, [name]: 'anima', 'wan.gguf': 'other' },
+  });
+  assert.deepEqual(model.options.map(o => [o.text, o.value]), [['plain', 'plain.safetensors'], ['GGUF · ' + name, name]]);
+  assert.equal(model.value, name);
+  assert.equal(ui.ggufInfo.hidden, false);
+  assert.match(ui.ggufSummary.textContent, /1 \/ 2/);
+  assert.deepEqual(skipped.items.map(o => o.text), ['wan.gguf']);
+});

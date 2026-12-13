@@ -33,6 +33,14 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What's in 26.1213.2
+
+- Save the current LoRA stack or the weights used in a gallery image. Click a group to apply it or undo the change.
+
+- Manage references in one area with model-specific SnapRef strength or native image roles. Search, preview and pick assets.
+- The comic assistant can plan and draw a page, inspect the results and redraw selected panels. Configure a vision model for review. Lettering supports text without a background.
+- Improved gallery filters, prompt saves, model search retries and drafts in settings. The image assistant skips duplicate images when inspecting results.
+
 ## What's in 26.1212.11
 
 - **Generation workspace** — Drag the dividers to resize panels, focus on the canvas and press Esc to return. Browse results in the filmstrip.

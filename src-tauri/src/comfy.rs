@@ -463,6 +463,23 @@ impl Comfy {
         self.options_checked(node, field).await.map_err(ComfyError::from)
     }
 
+    /// ComfyUI-GGUF 用獨立的檔名清單。一般載入器即使看得到 .gguf，也不能代替 GGUF 節點。
+    pub(crate) async fn image_unets(&self) -> Result<(Vec<Value>, bool), ComfyGetError> {
+        let (mut regular, missing) = match self.options_checked("UNETLoader", "unet_name").await {
+            Ok(names) => (names, None),
+            Err(e @ ComfyGetError::Response(_)) => (Vec::new(), Some(e)),
+            Err(e) => return Err(e),
+        };
+        // 額外節點是選配，沒有安裝不能讓一般模型清單報錯。
+        let gguf = self.options_checked("UnetLoaderGGUF", "unet_name").await.ok();
+        merge_image_unets(&mut regular, gguf.as_deref().unwrap_or_default());
+        // 只提供 GGUF 的遠端仍可用。若兩邊都沒有清單，維持原先的一般載入器錯誤。
+        if let Some(e) = missing.filter(|_| regular.is_empty()) {
+            return Err(e);
+        }
+        Ok((regular, gguf.is_some()))
+    }
+
     pub(crate) async fn options_checked(&self, node: &str, field: &str) -> Result<Vec<Value>, ComfyGetError> {
         let info = self.object_info_checked(node).await?;
         let spec = &info["input"]["required"][field];
@@ -894,6 +911,15 @@ const FRIENDLY: &[(&[&str], &str)] = &[
      "ComfyUI 模型載入狀態異常。解法：狀態列按「釋放顯存」，或重開 ComfyUI。"),
 ];
 
+fn merge_image_unets(regular: &mut Vec<Value>, gguf: &[Value]) {
+    let mut seen = std::collections::HashSet::new();
+    let mut take = |item: &Value, quantized| item.as_str().is_some_and(|name| {
+        !name.trim().is_empty() && crate::families::is_gguf(name) == quantized && seen.insert(name.to_owned())
+    });
+    regular.retain(|item| take(item, false));
+    regular.extend(gguf.iter().filter(|item| take(item, true)).cloned());
+}
+
 pub fn friendly(msg: &str) -> String {
     if msg.is_empty() {
         return String::new();
@@ -901,7 +927,11 @@ pub fn friendly(msg: &str) -> String {
     let low = msg.to_lowercase();
     // 只看缺少的選項，後面的可選檔清單也可能含有 MiniMax，不可誤報。
     let failed = low.split(" not in [").next().unwrap_or(&low);
-    let hint = if failed.contains("value not in list: unet_name:") && failed.contains("minimax_h3_image_pruned_") {
+    let hint = if failed.contains("unexpected architecture type in gguf") {
+        Some("目前的 ComfyUI-GGUF 不支援這個模型架構。請查看模型作者指定的節點與版本")
+    } else if failed.contains("value not in list: unet_name:") && failed.contains(".gguf") {
+        Some("這台 ComfyUI 的 GGUF 清單找不到該檔，請確認模型資料夾與檔名並重新整理清單")
+    } else if failed.contains("value not in list: unet_name:") && failed.contains("minimax_h3_image_pruned_") {
         Some("MiniMax H3 Image 的主模型還沒下載，到下載中心找『MiniMax H3 Image』")
     } else if failed.contains("value not in list: vae_name:") && failed.contains("minimax_h3_image_vae_") {
         Some("MiniMax H3 Image 的 VAE 還沒下載，到下載中心找『MiniMax H3 Image』")
@@ -1277,6 +1307,16 @@ mod tests {
     }
 
     /// 2026-10-30 有人回報：ComfyUI 程式沒有 MOSS 支援，以前講成「找不到模型或 LoRA 檔」，害人去重下模型
+    #[test]
+    fn image_unets_use_the_right_loader_list() {
+        let mut names = vec![json!("a.safetensors"), json!("ignored.gguf"), json!("a.safetensors")];
+        let other = vec![json!("a.safetensors"), json!("sub/a.GGUF"), json!("sub/a.GGUF"), Value::Null];
+        merge_image_unets(&mut names, &other);
+        assert_eq!(names, [json!("a.safetensors"), json!("sub/a.GGUF")]);
+        merge_image_unets(&mut names, &[]);
+        assert_eq!(names, [json!("a.safetensors")]);
+    }
+
     #[test]
     fn friendly_video_models() {
         let m = friendly("CLIPLoader: Value not in list: clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' not in ['a.safetensors']");

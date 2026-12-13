@@ -2,7 +2,7 @@ import { $, $$ } from "./util.js";
 import { app } from "./state.js";
 import * as queue from "./queue.js";
 
-export const PAGE_ORDER = ["gen", "taglib", "gallery", "assets", "posewear", "loras", "civitai", "director", "comic", "agent", "train", "api", "booru", "jobs", "settings"];
+export const PAGE_ORDER = ["gen", "taglib", "gallery", "assets", "posewear", "loras", "civitai", "director", "comic", "agent", "train", "api", "booru", "jobs", "settings", "modelcenter"];
 export function altPage(key) {
   if (key === "0") return "settings";
   return /^[1-9]$/.test(key) ? PAGE_ORDER[Number(key) - 1] : null;

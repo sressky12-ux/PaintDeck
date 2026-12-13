@@ -6,13 +6,16 @@
 <title>繪匣 PaintDeck</title>
 <link rel="stylesheet" href="/static/css/fonts.css">
 <link rel="stylesheet" href="/static/css/app.css">
+<link rel="stylesheet" href="/static/css/model-center.css">
 <link rel="stylesheet" href="/static/css/play.css">
 <link rel="stylesheet" href="/static/css/motion.css">
 <link rel="stylesheet" href="/static/css/style-a.css">
 <link rel="stylesheet" href="/static/css/compact-nav.css">
 <link rel="stylesheet" href="/static/css/studio.css">
+<link rel="stylesheet" href="/static/css/reference.css">
 <link rel="stylesheet" href="/static/css/fontscale.css">
 <link rel="stylesheet" href="/static/css/guide.css">
+<link rel="stylesheet" href="/static/css/choice.css">
 <!-- three.js（軟糖小熊用，放在本機 vendor	hree，等圖時才載入） -->
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/addons/" } }
@@ -78,6 +81,7 @@
         </div>
         <div class="sn-group">
           <div class="sn-lbl">模型</div>
+          <button class="pkey" data-page="modelcenter" data-ic="chip" type="button" title="模型管理" aria-label="模型管理"><span class="n">16</span><span class="led"></span><span class="sn-name">模型管理</span></button>
           <button class="pkey" data-page="loras" data-ic="cart" type="button" title="LoRA (Alt+6)" aria-label="LoRA"><span class="n">06</span><span class="led"></span><span class="sn-name">LoRA</span></button>
           <button class="pkey" data-page="civitai" data-ic="dish" type="button" title="下載中心（Alt＋7）" aria-label="下載中心"><span class="n">07</span><span class="led"></span><span class="sn-name">下載中心</span></button>
           <button class="pkey" data-page="train" data-ic="punch" type="button" title="訓練" aria-label="訓練"><span class="n">11</span><span class="led"></span><span class="sn-name">訓練</span></button>
@@ -105,6 +109,12 @@
       </div>
       <div id="rcState" class="muted sm" role="status"></div><div id="rcFast"></div>
       <div class="cart-slot"><div class="cart-well" id="modelWell"><span class="cart-reels" aria-hidden="true"><i></i><i></i></span><select id="model" aria-label="模型"></select></div></div>
+      <details class="studio-info sm" id="ggufInfo" hidden>
+        <summary id="ggufSummary">找不到 GGUF？</summary>
+        <div class="muted sm" id="ggufStatus" role="status"></div>
+        <ul id="ggufSkipped" class="muted sm" style="padding-left:1.2em;overflow-wrap:anywhere;max-height:10em;overflow-y:auto" hidden></ul>
+        <button type="button" class="akey sm" id="ggufRefresh">重新整理模型清單</button>
+      </details>
       <div id="turboRow"><span class="sub">加速 LoRA（只有非 turbo 模型需要）</span><select id="turboLora"><option value="">不使用（30 步、品質優先）</option></select></div>
       <label class="check" id="mossFastRow" hidden><input type="checkbox" id="mossFast"> MOSS 快速：自動掛加速 LoRA 0.35、步數改 10（一張約 16 秒，原本約 40 秒）</label>
       <label class="check" id="mossDebandRow" hidden title="MOSS-Image SFT 在天空、漸層、霧、大片單色的地方容易出現直條色帶；勾了自動掛去色帶修正（把第 37～41 層換回 Base 的權重，強度 1.0）"><input type="checkbox" id="mossDeband"> MOSS 去色帶：天空、漸層不出直條紋（SFT 模型用）</label>
@@ -112,7 +122,7 @@
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>
       <details class="studio-info sm"><summary>模型建議與限制</summary><div class="muted sm" id="modelHint"></div></details>
       <div class="row gap wrap" id="exportRow"><button class="akey sm" id="readMeta" data-ic="rewind" type="button" title="拖一張圖進來，讀出它的提示詞、步數、取樣器、種子、模型、LoRA，可以直接套用（ComfyUI、WebUI、C 站原圖都看得懂）">讀圖片參數…</button><button class="akey sm" id="exportGraph" data-ic="floppy" type="button" title="把目前這個功能（照生成頁現在的設定）存成 ComfyUI 工作流，拿到 ComfyUI 改好再匯回來，就能取代內建的">拿去 ComfyUI 改…</button></div>
-      <div class="warnbox sm" id="noModels" hidden>還沒有可以用的生圖模型（可能是安裝時跳過了下載那一步）。<a class="akey sm go" href="/setup#models">去下載模型</a></div>
+      <div class="warnbox sm" id="noModels" hidden>目前沒有辨識到可用的內建生圖模型。<a class="akey sm go" href="/setup#models">去下載模型</a></div>
       <!-- 加了外部模型資料夾、開著的 ComfyUI 還沒讀到（沒重開）：模型選單會缺模型，提醒重開（gen.js paintDirsPending） -->
       <div class="warnbox sm" id="dirsPending" hidden>加進來的外部模型資料夾，ComfyUI 還沒讀到，所以這裡的模型選單會缺模型：<span id="dirsPendingList" translate="no"></span>
         <span id="dirsPendingManual" hidden>這個 ComfyUI 不是生圖站開的：請把它關掉再開一次。</span>
@@ -135,8 +145,9 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p>生成頁可以拖曳左右欄寬，按「專注」放大畫布。圖生圖支援把多張圖片拖到參考圖區，張數依模型而定。</p>
-        <p>安裝助手可比較下載速度並切換到已核對的魔搭備援。漫畫頁上方可以直接切換繪圖模型。打開「漫畫助手」和本機 Qwen4 討論劇本、安排鏡位或修改台詞，先預覽再套用。</p>
+        <p>在 LoRA 卡匣按「存成組合」，下次點組名即可套用。預覽圖和圖庫也能存下該張圖實際使用的 LoRA。</p>
+        <p>圖生圖參考區會依模型顯示強度或圖片用途。可從資產庫搜尋、預覽並選取圖片。</p>
+        <p>漫畫助手可安排分鏡、繪製整頁並看圖校對。先設定支援看圖的模型，鎖定要保留的格子。鉛字可選透明背景的純文字。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -156,8 +167,8 @@
 
     <section class="group" id="initBox" hidden>
       <span class="lbl" data-silk="INPUT">輸入圖</span>
-      <div class="row gap wrap">
-        <button class="akey sm" id="initFromGallery" data-ic="slides" type="button">從圖庫選</button>
+      <button class="akey sm" id="initFromGallery" data-ic="slides" type="button">從圖庫選</button>
+      <div class="row gap wrap" id="inputActions">
         <button class="akey sm" id="maskEdit" data-ic="inpaint" type="button" hidden>畫遮罩</button>
         <button class="akey sm" id="initTagger" data-ic="rewind" type="button">反推提示詞</button>
         <button class="akey sm" id="initSketch" data-ic="inpaint" type="button" title="自己畫一張草圖當輸入圖">畫草圖</button>
@@ -167,25 +178,36 @@
     </section>
 
     <section class="group" id="refBox" hidden>
-      <div class="lbl" data-silk="REFS">輸入／參考圖 <span id="refCount"></span><button class="act" id="refPick" type="button">＋選檔案</button><button class="act" id="refFromGallery" type="button">從圖庫選</button></div>
-      <div id="snapUse" class="chips" hidden>
-        <button id="snapRedraw" class="chip" type="button">重繪原圖</button>
-        <button id="snapEnable" class="chip" type="button">角色參考（SnapRef）</button>
+      <header class="ref-title"><strong>圖片參考</strong><span id="refCount"></span></header>
+      <div class="ref-sources">
+        <button type="button" id="refPick">＋ 上傳</button>
+        <button type="button" id="refFromGallery">圖庫</button>
+        <button type="button" id="refAssets" title="只取圖片，不套用提示詞">資產挑圖</button>
       </div>
-      <div id="snapPanel" hidden>
+      <div class="ref-method">
+        <label for="refMethod">單張</label>
+        <select id="refMethod"><option value="auto">重繪原圖</option><option value="snap">參考特徵</option></select>
+        <span id="refEngine"></span>
+      </div>
+      <div id="refModeHint" class="muted sm" role="status"></div>
+      <div class="stage-refs"><div class="ref-tray" id="refTray"></div></div>
+      <div id="refQuickTools"></div>
+      <p class="muted sm" id="snapStatus" role="status" hidden></p>
+      <details id="refAdvanced">
+        <summary>進階設定</summary>
+        <div id="snapPanel" hidden>
+        <label>參考權重<select id="snapAdapter" style="max-width:100%"></select></label>
         <div class="chips" aria-label="參考模式">
+          <button class="chip" data-snap="mix" type="button">分圖混合</button>
           <button class="chip" data-snap="cs" type="button">角色＋畫風</button>
           <button class="chip" data-snap="char" type="button">只要角色</button>
           <button class="chip" data-snap="style" type="button">只要畫風</button>
         </div>
-        <p class="muted sm" id="snapStatus" role="status"></p>
-        <div id="snapCards"></div>
-        <button class="akey sm" type="button" id="snapChar">從資產庫加角色</button>
-        <select id="snapCharacters" aria-label="選擇角色" hidden></select>
-        <label>Fidelity <input id="snapFidelity" type="range" min="0" max="1" step="0.05" value="1"><output id="snapFidelityOut">1</output></label>
+        <label id="snapDuoRow" hidden><input type="checkbox" id="snapDuo">雙角色 · 每人一張角色圖</label>
+        <label id="snapMossRow" hidden>整體強度<input type="range" min="0" max="2" step="0.05" id="snapMossStrength"><output id="snapMossOut"></output></label>
+        <label>細節保留 <input id="snapFidelity" type="range" min="0" max="1" step="0.05" value="1"><output id="snapFidelityOut">1</output></label>
         <p class="muted sm">1 照參考圖的細節；越低越照提示詞自由發揮。提示詞只寫場景和動作，角色長相交給參考圖。</p>
       </div>
-      <div class="notice" id="refFamilyWarn" hidden>目前模型只支援 1 張主圖；多張參考組合支援 Qwen 2.1 和 MiniMax H3 Image。<button class="akey sm go" id="refSwitchModel" type="button">換成 Qwen 2.1</button> <button class="akey sm go" id="refSwitchMm" type="button">換成 MiniMax H3 Image</button></div>
       <div id="refMultiExtra">
         <div class="muted sm">1 張圖走單圖改圖；放 2 張以上自動切換成多圖參考（輸出尺寸照第 1 張，選「底圖」會排到第 1 張）。點圖上的 <code id="refTagHint">&lt;image1&gt;</code> 可插進提示詞；拖曳卡片可換順序。也可以直接 Ctrl+V 貼上。</div>
         <span class="sub">多圖範本（會設好角色並寫好提示詞）</span>
@@ -198,19 +220,17 @@
           </select>
         </div>
       </div>
+      </details>
+      <div class="notice" id="refFamilyWarn" hidden>此模型只使用第一張圖片。<button class="akey sm go" id="refSwitchModel" type="button">換成 Qwen 2.1</button> <button class="akey sm go" id="refSwitchMm" type="button">換成 MiniMax H3 Image</button></div>
     </section>
   </div>
 
-
   <div class="dock-grp" data-dock="compose">
-    <div class="stage-refs">
-      <div class="ref-tray" id="refTray"></div>
-    </div>
     <div class="dock-grp" data-dock="prompt">
     <section class="group" id="promptBox">
       <div class="lbl" data-silk="PROMPT"><label for="prompt">提示詞</label>
         <button type="button" class="akey sm stage-add" id="stageAddRef">＋參考圖</button>
-        <button type="button" class="akey sm stage-add" id="stageAssets" aria-controls="genAssets" aria-expanded="false">＋從資產</button>
+        <button type="button" class="akey sm stage-add" id="stageAssets" title="套用資產的文字與模型支援的內容" aria-controls="genAssets" aria-expanded="false">套用資產</button>
         <span class="tools">
           <select id="recentSel" class="sm recent" aria-label="最近用過的提示詞"><option value="">最近用過</option></select>
           <select id="snippetSel" class="sm" aria-label="插入片段"><option value="">＋ 插入片段</option></select>
@@ -339,6 +359,12 @@
   <div class="dock-grp" data-dock="lora">
     <section class="group">
       <div class="lbl" data-silk="CART">LoRA 卡匣<button class="act" id="addLora" type="button">＋插入</button></div>
+      <div class="lg-tools">
+        <button type="button" id="lgAll" class="akey sm">常用組合 ▾</button>
+        <button type="button" id="lgSave" class="akey sm" disabled>存成組合</button>
+        <button type="button" id="lgUndo" class="akey sm" title="復原上次套用組合前的 LoRA" disabled>↶ 復原</button>
+      </div>
+      <div id="lgQuick" class="lg-tools" hidden></div>
       <div id="loraStack" class="lora-stack"><div class="muted sm">沒有使用 LoRA</div></div>
       <div class="trig-chips" id="trigChips" hidden><span class="sub">觸發詞（點一下加入／移除提示詞；亮的＝已經在提示詞裡；一整組的可以單顆點，也可以按「整組」）</span><div class="chips" id="trigList"></div></div>
     </section>
@@ -582,7 +608,7 @@
       <div class="win" id="win">
         <div class="drop" id="initDrop" hidden>
           <img id="initImg" alt="">
-          <div class="drop-hint">拖曳圖片到這裡、貼上（Ctrl+V），或<button class="link" id="initPick" type="button">選擇檔案</button></div>
+          <div class="drop-hint"><span id="initHint"></span><button class="link" id="initPick" type="button">選擇檔案</button></div>
         </div>
         <img id="viewImg" alt="目前選取的生成結果">
         <video id="viewVid" controls loop playsinline hidden></video>
@@ -633,6 +659,7 @@
         <button class="akey" role="menuitem" data-act="strip" data-ic="i2i" type="button" disabled hidden></button>
         <button class="akey" role="menuitem" data-act="tagger" data-ic="rewind" type="button" disabled title="從這張圖反推提示詞">反推</button>
         <a class="akey" role="menuitem" data-act="download" data-ic="floppy" aria-disabled="true" download>下載</a>
+        <button class="akey" role="menuitem" data-act="loragroup" type="button" disabled>存這張的 LoRA 組合</button>
         <button class="akey" role="menuitem" data-act="lib" data-ic="tape" type="button" disabled title="把這張圖的設定整套存進提示詞庫，這張圖當縮圖">存到提示詞庫</button>
         <button class="akey" role="menuitem" data-act="asset" data-ic="multi" type="button" disabled title="把這張圖存進資產庫（新資產或加到現有資產）">存成資產</button>
         <button class="akey" role="menuitem" data-act="studio" data-ic="tape" type="button" disabled title="放進剪輯台的素材區（導演 → 剪輯台）">送到剪輯台</button>
@@ -749,16 +776,24 @@
   <section class="panel screws as-wrap">
     <div class="as-left">
       <div class="toolbar">
-        <div class="scr search-scr"><span data-ic="search" class="sic"></span><input type="search" id="asQ" placeholder="搜尋名字、標籤、描述…" aria-label="搜尋資產"></div>
-        <span class="vfd g" id="asTotal"></span>
+        <strong class="as-heading">資產庫</strong>
+        <span id="asTotal" aria-live="polite"></span>
         <span class="grow"></span>
-        <button class="akey sm go" id="asNew" type="button">＋ 新增</button>
+        <button class="akey sm go" id="asNew" type="button">＋ 新增資產</button>
+      </div>
+      <div class="as-filters">
+        <div class="scr search-scr"><span data-ic="search" class="sic"></span><input type="search" id="asQ" placeholder="搜尋名稱、標籤、描述…" aria-label="搜尋資產"></div>
+        <select id="asFolderFilter" aria-label="篩選資料夾"><option value="">全部資料夾</option></select>
+        <select id="asSort" aria-label="排列順序"><option value="fav">置頂優先</option><option value="time">最近更新</option><option value="name">名稱排序</option></select>
+        <button type="button" id="asOnlyFav" aria-pressed="false" title="只看置頂">☆ 置頂</button>
       </div>
       <div class="chips as-kinds" id="asKinds" role="tablist" aria-label="分類"></div>
       <div class="lib-scroll"><div class="cards compact as-grid" id="asGrid"></div></div>
     </div>
     <div class="as-edit" id="asEdit">
-      <div class="as-empty muted" id="asEmpty">左邊點一個資產來編輯，或按「＋ 新增」。</div>
+      <div class="as-edit-bar" id="asEditBar" hidden>
+        <button id="asBack" type="button">‹ 返回</button><strong id="asEditing"></strong><span id="asDirty" role="status"></span>
+      </div>
       <div class="as-form" id="asForm" hidden>
         <div class="grid2">
           <label><span class="sub">名字</span><input type="text" id="asName" placeholder="例：小克"></label>
@@ -768,15 +803,16 @@
         </div>
         <label class="check"><input type="checkbox" id="asFav"> 置頂</label>
 
-        <div class="row between"><span class="sub">圖片（每張標用途，拿去用時會照模型挑）</span></div>
+        <div class="as-section">圖片 <span id="asImageCount"></span></div>
         <div class="as-imgs" id="asImgs"></div>
         <div class="row gap wrap">
           <select id="asRole" aria-label="新圖片的用途"></select>
-          <button class="akey sm" id="asImgUp" type="button">＋ 從電腦</button>
+          <button class="akey sm" id="asImgUp" type="button">＋ 上傳多張</button>
           <button class="akey sm" id="asImgGal" type="button">＋ 從圖庫</button>
           <button class="akey sm go" id="asSheetGo" type="button" title="角色卡工坊：照這個角色的原圖畫轉身圖、臉部特寫、正面特寫，填設定表，存回這個角色（已有的不用重做）">角色卡工坊</button>
         </div>
 
+        <div class="as-section">外觀與提示詞</div>
         <div class="grid2">
           <label><span class="sub">外觀（中文）</span><textarea id="asLookZh" rows="4" spellcheck="false" placeholder="例：二十出頭的成年女性，橘色長波浪髮、橘眼"></textarea></label>
           <label><span class="sub">外觀（英文）</span><textarea id="asLookEn" rows="4" spellcheck="false" placeholder="例：an adult woman in her early twenties, long wavy orange hair, orange eyes"></textarea></label>
@@ -807,7 +843,7 @@
         <div class="muted sm" id="asShotNote" hidden>拍攝單範本在影片台編輯，這裡只管名字和分類。</div>
 
         <label><span class="sub">備註</span><textarea id="asNote" rows="2"></textarea></label>
-        <div class="row gap"><button class="akey go" id="asSave" type="button">儲存</button><span class="grow"></span><button class="akey sm warn" id="asDel" type="button">移到待刪除</button></div>
+        <div class="row gap as-actions"><button class="akey go" id="asSave" type="button">儲存</button><span class="grow"></span><button class="akey sm warn" id="asDel" type="button">移到待刪除</button></div>
       </div>
     </div>
   </section>
@@ -824,6 +860,9 @@
 </main>
 
 <!-- ======================= LoRA ======================= -->
+<main id="page-modelcenter" class="page">
+  <section class="panel screws" id="modelCenter" aria-label="模型管理"></section>
+</main>
 <main id="page-loras" class="page">
   <section class="panel lib screws">
   <div class="toolbar">
@@ -1376,8 +1415,15 @@
         <input type="text" id="cmMood" placeholder="例：sweet, awkward romantic-comedy">
       </section></details>
       <details name="cmSettings"><summary>模型參數與 LoRA</summary><section class="box">
-        <label>模型</label>
-        <div class="muted sm" id="cmImgInfo"></div>
+        <div class="row gap wrap">
+          <label for="cmSideModel">繪圖模型</label>
+          <span class="grow"></span>
+          <button type="button" class="akey sm" id="cmModelsRefresh" title="重新讀取本機 ComfyUI 的模型清單">重新整理</button>
+        </div>
+        <div class="cm-model-choice">
+          <select id="cmSideModel" aria-label="本頁繪圖模型" aria-describedby="cmImgInfo"></select>
+        </div>
+        <div class="muted sm" id="cmImgInfo" role="status"></div>
         <div class="row gap wrap">
           <button class="akey sm" id="cmImgUse" type="button">用生成頁目前的設定</button>
           <button class="akey sm" id="cmImgAuto" type="button">改回自動</button>
@@ -1402,6 +1448,12 @@
         <h2><label for="cmScript">本頁劇本</label></h2>
         <div class="muted">用中文寫下這一頁的情節，再讓 AI 依版型拆成分鏡。</div>
         <textarea id="cmScript" rows="6" spellcheck="false" placeholder="例：末班車進站。她在玻璃倒影裡，看見十年前的自己正朝她揮手。"></textarea>
+        <div class="cm-artist">
+          <div><strong>一句話試畫</strong> <button class="akey sm" id="cmArtistPick" type="button" title="到漫畫助手選擇本機畫家">本機助手</button>
+            <div class="muted sm" id="cmArtistNote">畫家自由分鏡，畫一張完整頁面。原有分鏡和選圖都會保留。</div>
+          </div>
+          <button id="cmArtistGo" type="button" class="akey go" aria-describedby="cmArtistNote" disabled>試畫一頁</button>
+        </div>
         <div class="row gap wrap cm-split">
           <label>分鏡模型 <select id="cmScriptBrain" title="AI 拆分鏡偏好。若 API 頁另有指定，會優先使用該設定。"><option value="35b">35B</option><option value="9b">9B（沒有時用 35B）</option></select></label>
           <label class="row gap"><input type="checkbox" id="cmScriptFill" checked> 只填空白格</label>
@@ -1436,18 +1488,29 @@
     </div>
     <aside id="cmAssistant" aria-label="漫畫助手" hidden>
       <header><strong>漫畫助手</strong><span class="grow"></span>
+        <select id="cmInstructions" class="sm" aria-label="漫畫助手指引" title="聊天和一句話試畫共用。精簡指引只列出繪匣的功能、作品資料和可用欄位。">
+          <option value="brief">精簡指引</option>
+          <option value="custom">完整寫法</option>
+        </select>
         <button class="akey sm" id="cmReset" title="清空本頁對話">清空</button>
         <button class="akey sm" id="cmChatClose" title="收起助手（Esc）" aria-label="收起助手">×</button>
       </header>
       <div id="cmFeed" role="log" aria-live="polite"></div>
       <div class="cm-compose">
         <div id="cmScope" hidden></div>
+        <div class="cm-vision">
+          <label>附圖 <select id="cmVision"><option value="auto">角色與選圖</option><option value="all">含所有候選</option><option value="off">純文字</option></select></label>
+          <span id="cmSeen"></span>
+          <label>修正 <input id="cmRounds" type="number" min="0" step="1" value="1" style="width:4em" title="校對後最多重畫幾輪，0 只校對"> 輪</label>
+        </div>
+        <button class="akey go" id="cmProduce" type="button" title="更新未鎖定格的分鏡、逐格繪製及看圖校對，保留舊候選">完成本頁 · 分鏡 → 繪製 → 校對</button>
         <div class="cm-suggestions">
+          <button id="cmDrawPage" type="button" title="用本頁設定直接畫一張整頁漫畫">整頁直出</button>
           <button data-scope="script" data-suggest="請讓結尾更有張力，只改寫本頁劇本，保留前段內容。">改結尾</button>
           <button data-scope="what" data-suggest="請為本頁每一格安排不同的鏡位與動作，給我能套用的畫面描述。">排鏡位</button>
           <button data-scope="line" data-suggest="請保留原意，精簡各格的台詞。">修台詞</button>
         </div>
-        <textarea id="cmAsk" maxlength="1500" rows="3" placeholder="和助手討論這一頁…" aria-label="詢問漫畫助手"></textarea>
+        <textarea id="cmAsk" rows="3" placeholder="討論劇本、畫這頁，或重畫第 2 格…" aria-label="詢問漫畫助手"></textarea>
         <div class="row gap"><select id="cmChatBrain" aria-label="助手模型"><option value="35b">本機 35B</option><option value="9b">本機 9B</option></select>
         <span class="grow"></span><button id="cmSend" class="akey go" title="Ctrl + Enter">送出 ↑</button><button id="cmCancel" class="akey warn" hidden>停止</button></div>
         <small id="cmChatState" role="status"></small>
@@ -1539,8 +1602,12 @@
     <select id="agSess" aria-label="對話" style="max-width:300px"></select>
     <button class="akey sm" id="agNew" type="button">新對話</button>
     <button class="akey sm warn" id="agDel" type="button" data-ic="eject">移到待刪除</button>
-    <div class="rocker ag-mode" role="radiogroup" aria-label="助手做什麼" id="agKind" title="動手做＝助手自己畫、看圖、修，也能放大、改圖、做影片；只寫詞＝只照官方寫法寫提示詞給你，不碰繪圖模型"><span class="cap"></span><button type="button" role="radio" data-k="tools" aria-checked="true">動手做</button><button type="button" role="radio" data-k="prompt" aria-checked="false">只寫詞</button></div>
-    <select id="agTarget" class="ag-target" hidden title="只寫詞要照哪一份寫法寫；自動＝看生成頁的模型、你附幾張圖、有沒有講影片"><option value="auto">自動挑寫法</option><option value="anima">Anima</option><option value="qwen">Qwen 2.1 文生圖</option><option value="qwen_edit">Qwen 2.1 改圖</option><option value="qwen_multiref">Qwen 2.1 多圖參考</option><option value="moss">MOSS-Image</option><option value="other">SDXL 系</option><option value="h3_video">H3 影片</option></select>
+    <div class="rocker ag-mode" role="radiogroup" aria-label="助手做什麼" id="agKind" title="動手做＝助手自己畫、看圖、修，也能放大、改圖、做影片；只寫詞＝產生提示詞卡，不會出圖"><span class="cap"></span><button type="button" role="radio" data-k="tools" aria-checked="true">動手做</button><button type="button" role="radio" data-k="prompt" aria-checked="false">只寫詞</button></div>
+        <select id="agInstructions" aria-label="助手指引" title="精簡指引只列功能和參數。完整寫法會讀取系統提示詞、模型寫法、已綁的外掛與 API 預設。">
+          <option value="brief">精簡指引</option>
+          <option value="custom">完整寫法</option>
+        </select>
+    <select id="agTarget" class="ag-target" hidden title="只寫詞的目標模型，自動會參考目前模型、附圖與需求"><option value="auto">自動挑寫法</option><option value="anima">Anima</option><option value="qwen">Qwen 2.1 文生圖</option><option value="qwen_edit">Qwen 2.1 改圖</option><option value="qwen_multiref">Qwen 2.1 多圖參考</option><option value="moss">MOSS-Image</option><option value="other">SDXL 系</option><option value="h3_video">H3 影片</option></select>
     <div class="rocker ag-mode" role="radiogroup" aria-label="助手怎麼做" id="agMode" title="讓我看＝主視窗切到助手正在用的那一頁、填好欄位、框起來給你看；後台做＝主視窗不動，做好的圖照樣進圖庫"><span class="cap"></span><button type="button" role="radio" data-v="show" aria-checked="true">讓我看</button><button type="button" role="radio" data-v="bg" aria-checked="false">後台做</button></div>
     <span class="grow"></span>
     <span class="vfd g ag-status" id="agStatus" role="status" aria-live="polite">待機</span>
@@ -1574,6 +1641,7 @@
           <div class="ag-ctl"><span class="lbl">腦袋</span>
             <div class="rocker ag-brain" role="radiogroup" aria-label="腦袋" id="agBrain"><span class="cap"></span><button type="button" role="radio" data-b="35b" aria-checked="true">35B</button><button type="button" role="radio" data-b="9b" aria-checked="false">9B 舊</button><button type="button" role="radio" data-b="cloud" aria-checked="false">雲端</button><button type="button" role="radio" data-b="api" aria-checked="false">API</button></div>
             <span class="muted sm" id="agBrainNote"></span>
+            <button class="akey sm" id="agCompute" type="button" hidden>權重分配與效能…</button>
             <button class="akey sm" id="agApiCfg" type="button" hidden>API 設定…</button>
           </div>
           <div class="knob" data-for="agRounds" data-label="最多幾輪"></div>
@@ -1675,16 +1743,24 @@
       <div class="row gap"><button class="akey go" id="llmAdd" type="button">＋新增連線</button></div>
       <div class="llm-form" id="llmForm" hidden>
         <input type="hidden" id="lfId">
-        <div class="row gap wrap"><label class="llm-f">服務商<select id="lfProvider" class="sm"></select></label><label class="llm-f">名稱<input id="lfName" class="sm" placeholder="例如：DeepSeek 主力"></label></div>
-        <label class="llm-f wide">網址<input id="lfUrl" class="sm" spellcheck="false" placeholder="https://…/v1"></label>
-        <label class="llm-f wide">模型<input id="lfModel" class="sm" spellcheck="false" list="lfModels" placeholder="按「抓模型清單」挑，或自己打"></label>
-        <datalist id="lfModels"></datalist>
+        <div class="row gap wrap"><label class="llm-f">服務商<select id="lfProvider" class="sm"></select></label><label class="llm-f">名稱<input id="lfName" type="text" class="sm" placeholder="例如：DeepSeek 主力"></label></div>
+        <label class="llm-f wide">網址<input id="lfUrl" type="text" class="sm" spellcheck="false" placeholder="https://…/v1"></label>
         <label class="llm-f wide">金鑰<input id="lfKey" type="password" class="sm" autocomplete="off" spellcheck="false"></label>
-        <label class="llm-f wide"><span><input id="lfLocal" type="checkbox"> 本機模型（跟 ComfyUI 搶顯存）</span>
+        <div class="model-choice">
+          <label for="lfModel">模型</label>
+          <div class="pick-field">
+            <input id="lfModel" type="text" spellcheck="false" list="lfModels" autocomplete="off" aria-describedby="lfModelNote" placeholder="從清單選擇，或直接輸入模型名稱">
+            <button type="button" class="pick-button pick-fetch" id="lfFetch" aria-haspopup="dialog">抓模型清單</button>
+            <button type="button" class="akey sm" id="lfRefresh" hidden>重新抓取</button>
+          </div>
+          <datalist id="lfModels"></datalist>
+          <div class="pick-note" id="lfModelNote" role="status"></div>
+        </div>
+        <label class="llm-f wide"><span class="check"><input id="lfLocal" type="checkbox"> 本機模型（跟 ComfyUI 搶顯存）</span>
           <small class="muted">改寫前先叫 ComfyUI 卸載模型。Strata、LM Studio、Ollama 這類跑在這台電腦的選這個</small></label>
-        <label class="llm-f wide" id="lfLaunchRow">啟動指令（選填）<input id="lfLaunch" class="sm" spellcheck="false" placeholder="例：&quot;C:\Strata\strata.exe&quot; serve">
+        <label class="llm-f wide" id="lfLaunchRow">啟動指令（選填）<input id="lfLaunch" type="text" class="sm" spellcheck="false" placeholder="例：&quot;C:\Strata\strata.exe&quot; serve">
           <small class="muted">填了：改寫時沒開就由繪匣開、等它載好；按生成前繪匣會把它關掉讓出顯存（Strata 沒有卸載模型的 API，只能關程式）。沒填：只讓 ComfyUI 讓位，你自己開的不會被關</small></label>
-        <div class="row gap wrap"><button class="akey sm go" id="lfSave" type="button">儲存</button><button class="akey sm" id="lfFetch" type="button" title="先儲存，再向服務商要模型清單">抓模型清單</button><button class="akey sm" id="lfTest" type="button" title="先儲存，再送一次測試：連得上、金鑰對、模型存在、看不看得到圖（會花一點點 token）">測試</button><button class="akey sm warn" id="lfClearKey" type="button">清掉金鑰</button><span class="sp"></span><button class="akey sm" id="lfClose" type="button">收起來</button></div>
+        <div class="row gap wrap"><button class="akey sm go" id="lfSave" type="button">儲存</button><button class="akey sm" id="lfTest" type="button" title="先儲存，再送一次測試：連得上、金鑰對、模型存在、看不看得到圖（會花一點點 token）">測試</button><button class="akey sm warn" id="lfClearKey" type="button">清掉金鑰</button><span class="sp"></span><button class="akey sm" id="lfClose" type="button">收起來</button></div>
         <div class="muted sm" id="lfMsg"></div>
       </div>
     </section>
@@ -1945,6 +2021,7 @@
       <div class="md-sub">取代內建功能</div>
       <div class="muted sm">想改生圖站內建的功能（例如 Anima 的局部重繪、放大）：到生成頁選好模式和設定，按模型旁邊的「拿去 ComfyUI 改…」存成檔，用 ComfyUI 打開改好（標記不要刪），再用上面的「匯入工作流…」匯進來，匯入完按「取代」，或在這裡指定。之後用那個家族的模型做那個模式，就跑你改過的版本；主模型用生成頁選的那個。選回「內建」隨時切回來。</div>
       <div id="mdFeat" class="wf-feat"></div>
+      <button class="akey sm" type="button" data-page-target="modelcenter">模型管理 · 搜尋、比對重複與批量整理</button>
       <details class="fold" id="mdInvBox"><summary>模型總覽（生圖站看得到的所有模型）</summary><div id="mdInv"></div></details>
     </section>
     <section class="box" id="setUpdates" data-group="system">
@@ -2076,6 +2153,7 @@
         <button class="akey sm" data-act="studio" data-ic="tape" type="button" title="放進剪輯台的素材區（導演 → 剪輯台）">送到剪輯台</button>
         <button class="akey sm" data-act="frames" data-ic="slides" type="button" title="把這支影片拆成一張張，修掉壞掉的幀再接回去（導演 → 拆幀台）" hidden>拆幀修片</button>
         <button class="akey sm" data-act="tagger" data-ic="rewind" type="button">反推</button>
+        <button class="akey sm" data-act="loragroup" type="button">存這張的 LoRA 組合</button>
         <button class="akey sm" data-act="lib" data-ic="tape" type="button" title="把這張圖的設定整套存進提示詞庫，這張圖當縮圖">存到提示詞庫</button>
         <button class="akey sm" data-act="asset" data-ic="multi" type="button" title="把這張圖存進資產庫（新資產或加到現有資產）">存成資產</button>
         <button class="akey sm" data-act="lorapreview" data-ic="star" type="button" title="把這張圖設成它用到的 LoRA 的預覽圖">設為 LoRA 預覽圖</button>
@@ -2130,6 +2208,13 @@
   </div>
 </div>
 
+<dialog id="lgDialog" aria-labelledby="lgTitle">
+  <strong id="lgTitle"></strong>
+  <input id="lgInput" type="text" maxlength="100" autocomplete="off">
+  <div id="lgList"></div><div id="lgError" role="alert"></div>
+  <div class="lg-tools"><button type="button" class="akey" id="lgClose">關閉</button>
+    <button type="button" class="akey go" id="lgConfirm">儲存</button></div>
+</dialog>
 <div class="modal" id="loraPicker" hidden>
   <div class="dialog wide">
     <div class="row between"><b id="lpTitle">選擇 LoRA 卡匣</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
@@ -2149,6 +2234,7 @@
         <button class="akey sm" id="lpvPick" type="button">選圖片檔…</button>
         <label class="check inline"><input type="checkbox" id="lpvNsfw"> 這張是成人圖（設定開了「模糊成人預覽圖」時會模糊）</label>
         <div class="muted sm">換上去的圖會縮小另存一份，原圖不動。生成結果和圖庫也可以按「設為 LoRA 預覽圖」。</div>
+        <button class="akey sm" id="lpvRetry" type="button" hidden>補抓預覽</button>
         <button class="akey sm" id="lpvReset" type="button" hidden>還原原本的預覽圖</button>
       </div>
     </div>
@@ -2306,7 +2392,7 @@
       <label><span class="sub">分類</span><select id="asSaveKind"></select></label>
       <label><span class="sub">名字</span><input type="text" id="asSaveName" placeholder="例：小克"></label>
     </div>
-    <label id="asSaveOld" hidden><span class="sub">加到哪一個</span><select id="asSaveTarget"></select></label>
+    <label id="asSaveOld" hidden><span class="sub">搜尋現有資產</span><input type="search" id="asSaveSearch" placeholder="名稱、資料夾或標籤"><select aria-label="選擇現有資產" id="asSaveTarget"></select></label>
     <label><span class="sub">這張圖的用途</span><select id="asSaveRole"></select></label>
     <div class="row gap"><button class="akey go" id="asSaveGo" type="button">存進資產庫</button></div>
   </div>
@@ -2481,10 +2567,10 @@
         <label for="leName">名稱</label>
         <input type="text" id="leName" maxlength="100" autocomplete="off">
         <label for="leFolder">資料夾 <span class="muted sm">（打新名字就是新資料夾；空白＝未分類）</span></label>
-        <input type="text" id="leFolder" list="leFolders" maxlength="50" autocomplete="off" placeholder="例如：角色、光影、構圖">
+        <div class="pick-field"><input type="text" id="leFolder" list="leFolders" maxlength="50" autocomplete="off" placeholder="例如：角色、光影、構圖"></div>
         <datalist id="leFolders"></datalist>
         <label for="leTagIn">標籤 <span class="muted sm">（打完按 Enter；可以很多個）</span></label>
-        <div class="le-tags"><span id="leTagChips" class="chips"></span><input type="text" id="leTagIn" list="leTagList" autocomplete="off" placeholder="例如：夜景、雙人、日系"></div>
+        <div class="le-tags"><span id="leTagChips" class="chips"></span><div class="pick-field"><input type="text" id="leTagIn" list="leTagList" autocomplete="off" placeholder="例如：夜景、雙人、日系"></div></div>
         <datalist id="leTagList"></datalist>
         <label for="leFam">適用模型</label>
         <select id="leFam"></select>
@@ -2640,6 +2726,54 @@
 
 <div class="popover" id="sysPop" hidden role="dialog" aria-label="系統狀態"></div>
 
+<div class="modal" id="agComputeModal" hidden>
+  <form class="dialog" id="agComputeForm">
+    <div class="row between"><b>本機 35B · 權重分配與效能</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+    <div class="compute-meter">
+      <div class="row between"><span id="agCard">讀取顯示卡…</span><b id="agMemory"></b></div>
+      <progress id="agUsage" max="100" value="0" aria-label="整張顯示卡的顯存用量"></progress>
+      <div class="row between sm"><span id="agRam"></span><span id="agMeterInfo">整張卡使用量</span></div>
+    </div>
+    <div class="row between"><b id="agTargetName">讀取模型…</b><select id="agPurpose" aria-label="用途"><option value="text">純文字</option><option value="vision">看圖</option></select></div>
+    <div id="agModeWarn" class="muted sm" role="status"></div>
+    <fieldset id="agConfig">
+      <div class="compute-picks" id="agStrategy">
+        <button class="akey sm" type="button" data-policy="eco">省顯存</button>
+        <button class="akey sm" type="button" data-policy="balanced">平衡</button>
+        <button class="akey sm" type="button" data-policy="fast">高效能</button>
+        <button class="akey sm" type="button" data-policy="manual">自訂</button>
+      </div>
+      <div id="agPolicyNote" class="muted sm"></div>
+      <div id="agMarginBox">
+        <div class="row between"><label for="agMargin">目標預留顯存</label><span><input id="agFit" type="number" min="512" max="4096" step="256" aria-label="預留 MiB"> MiB</span></div>
+        <input id="agMargin" type="range" min="512" max="4096" step="256" aria-label="目標預留顯存">
+        <div class="row between sm muted"><span>多用顯卡</span><span>多留空間</span></div>
+      </div>
+      <details id="agTune"><summary>進階參數</summary>
+        <div class="ac-grid two">
+          <label id="agMethodRow">權重分配<select id="agMethod"><option value="default">沿用模型預設</option><option value="fit">依可用顯存</option><option value="manual">手動指定</option></select></label>
+          <label id="agLayerRow"><span id="agLayerTitle">CPU 專家層數</span><input id="agMoe" type="number" min="0" max="99" step="1" placeholder="0～99"></label>
+          <label>上下文長度<select id="agCtx"><option value="">預設 32768</option><option>8192</option><option>16384</option><option>32768</option><option>65536</option></select></label>
+          <label>KV 快取精度<select id="agKv"><option value="">模型預設</option><option value="16">F16</option><option value="8">Q8_0</option><option value="4">Q4_0</option></select></label>
+          <label>Flash Attention<select id="agFlash"><option value="">沿用預設</option><option value="on">開啟</option><option value="off">關閉 · 使用 F16</option></select></label>
+          <label>產字執行緒 · -t<input type="number" id="agThreads" min="1" max="128" placeholder="自動"></label>
+          <label>批次執行緒 · -tb<input type="number" id="agBatch" min="1" max="128" placeholder="跟隨產字設定"></label>
+        </div>
+        <div class="row wrap"><button type="button" class="akey sm" id="agExport">匯出設定</button><button type="button" class="akey sm" id="agImport">匯入設定</button><input type="file" hidden accept=".json" id="agFile"></div>
+      </details>
+      <details><summary>調整說明書</summary>
+        <p>省顯存將混合專家模型的前 99 層專家權重留在 CPU。平衡與高效能由引擎估算可用顯存，看圖再多預留 1024 MiB。預留是目標，實際用量可能超出。</p>
+        <p>手動指定時，CPU 專家層數越低通常越吃顯存。一般模型改調 GPU 層數，方向相反。上下文越長通常需要更多記憶體。KV 快取保存前文的運算結果，降低精度能省空間，可能影響品質。執行緒先留空。</p>
+        <p>測試會載入模型並占用顯卡，可能釋放 ComfyUI 模型。每組暖機後測兩次，使用內建短文或純色圖。最佳化依較慢一次的速度選出候選，只有按儲存才套用。取消會等載入結束。詳見手冊第 11 章。</p>
+      </details>
+      <div class="row wrap"><button class="akey sm" type="button" id="agTest">測這組</button><button class="akey sm" type="button" id="agOptimize">一鍵最佳化</button></div>
+    </fieldset>
+    <div id="agBenchLog" role="status"></div>
+    <button class="akey sm" id="agCancelTest" type="button" hidden>取消測試</button>
+    <div class="row between"><button type="button" class="akey sm" id="agComputeReset">填回預設</button><button type="submit" class="akey" id="agComputeSave">儲存這組</button></div>
+  </form>
+</div>
+
 <!-- 外接 API（生圖助手的「API」腦袋）：DeepSeek、GLM、任何 OpenAI 相容服務。後端 src-tauri\src\server\api_cloud.rs、js/agent.js -->
 <div class="modal" id="agApiModal" hidden>
   <div class="dialog">
@@ -2647,9 +2781,18 @@
     <div class="muted sm">讓大模型 API 負責想提示詞，畫圖照樣用這台電腦的 ComfyUI。提示詞會送到對方的伺服器，看得到圖的模型連圖也會送過去；費用照對方的價格算，官方服務也可能擋成人內容。</div>
     <div class="ac-grid two">
       <label>服務商<select id="apProvider"><option value="deepseek">DeepSeek</option><option value="glm">GLM（智譜）</option><option value="zai">GLM（Z.ai 國際版）</option><option value="custom">自訂（OpenAI 相容）</option></select></label>
-      <label>模型名稱<input id="apModel" type="text" spellcheck="false"></label>
       <label>網址<input id="apUrl" type="text" spellcheck="false" placeholder="https://api.example.com/v1"></label>
-      <label>金鑰<input id="apKey" type="password" autocomplete="off" spellcheck="false"></label>
+      <label class="ap-key">金鑰<input id="apKey" type="password" autocomplete="off" spellcheck="false"></label>
+      <div class="model-choice">
+        <label for="apModel">模型</label>
+        <div class="pick-field">
+          <input id="apModel" type="text" spellcheck="false" list="apModels" autocomplete="off" aria-describedby="apModelNote" placeholder="從清單選擇，或直接輸入模型名稱">
+          <button type="button" class="pick-button pick-fetch" id="apFetch" aria-haspopup="dialog">抓模型清單</button>
+          <button type="button" class="akey sm" id="apRefresh" hidden>重新抓取</button>
+        </div>
+        <datalist id="apModels"></datalist>
+        <div class="pick-note" id="apModelNote" role="status"></div>
+      </div>
     </div>
     <div class="muted sm" id="apHas"></div>
     <div class="muted sm" id="apVision"></div>
@@ -2731,7 +2874,16 @@
         <label>ComfyUI token（沒有就空著）<input id="acComfyKey" type="password" autocomplete="off" spellcheck="false" placeholder=""></label>
         <label>腦袋網址（OpenAI 相容）<input id="acLlm" type="text" spellcheck="false" placeholder="http://123.45.67.89:8080"></label>
         <label>腦袋金鑰（沒有就空著）<input id="acLlmKey" type="password" autocomplete="off" spellcheck="false" placeholder=""></label>
-        <label>模型名稱（llama-server 不用填）<input id="acModel" type="text" spellcheck="false" placeholder="例如 Qwen/Qwen3.6-35B-A3B"></label>
+        <div class="model-choice">
+          <label for="acModel">模型（llama-server 可留空）</label>
+          <div class="pick-field">
+            <input id="acModel" type="text" spellcheck="false" list="acModels" autocomplete="off" aria-describedby="acModelNote" placeholder="從清單選擇，或手動輸入模型名稱">
+            <button type="button" class="pick-button pick-fetch" id="acFetch" aria-haspopup="dialog">抓模型清單</button>
+            <button type="button" class="akey sm" id="acRefresh" hidden>重新抓取</button>
+          </div>
+          <datalist id="acModels"></datalist>
+          <div class="pick-note" id="acModelNote" role="status"></div>
+        </div>
       </div>
       <div class="muted sm" id="acKeysHas"></div>
       <div class="muted sm">遠端 ComfyUI 要是最新版，而且有 MOSS-Image 三個檔：<code>moss_image_sft_int8_convrot.safetensors</code>（diffusion_models）、<code>qwen3.5_9b_w4a8_gptq.safetensors</code>（text_encoders）、<code>flux2-vae.safetensors</code>（vae），Hugging Face 的 Comfy-Org/MOSS-Image 都有。腦袋要看得懂圖（例如 Qwen3.6-35B-A3B 加 mmproj）。LoRA 不會自動上傳，要自己放進遠端的 models/loras。</div>

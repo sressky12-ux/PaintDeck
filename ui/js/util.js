@@ -200,12 +200,14 @@ export async function uploadFile(file, kind = "image") {
   return api(`${endpoint}?kind=${encodeURIComponent(kind)}`, { method: "POST", body: fd });
 }
 
-export function pickFile(accept = "image/*") {
+export function pickFile(accept = "image/*", multiple = false) {
   return new Promise((res) => {
     const inp = $("#filePick");
     inp.value = "";
     inp.accept = accept;
-    inp.onchange = () => res(inp.files[0] || null);
+    inp.multiple = multiple;
+    inp.oncancel = () => res(null);
+    inp.onchange = () => res(multiple ? Array.from(inp.files) : inp.files[0] || null);
     inp.click();
   });
 }
@@ -258,7 +260,7 @@ export const isVideo = (rec) => /\.(mp4|webm|mkv)$/i.test(rec?.filename || "");
 /** 只對圖片有用的動作 */
 // 只有影片才有的動作（拆幀台）
 export const VIDEO_ONLY_ACTS = ["frames"];
-export const IMAGE_ONLY_ACTS = ["reuse", "img2img", "inpaint", "multiref", "upscale", "strip", "sheet", "charsheet", "tagger", "video", "lib", "asset", "lorapreview", "play"];
+export const IMAGE_ONLY_ACTS = ["reuse", "img2img", "inpaint", "multiref", "upscale", "strip", "sheet", "charsheet", "tagger", "video", "lib", "loragroup", "asset", "lorapreview", "play"];
 
 /** 資料庫世代碼（由後端注進 <meta name="anima-db-epoch">）：重裝或重建資料庫後自動換網址，避免 WebView2 命中舊安裝殘留快取 */
 export const dbEpoch = () => (typeof document !== "undefined" && document.querySelector?.('meta[name="anima-db-epoch"]')?.content) || "";

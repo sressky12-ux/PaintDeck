@@ -2,10 +2,13 @@
 // 大模型連線（多組）、誰用哪顆腦袋、指令預設（學 SillyTavern，可匯入它的預設 JSON）、各種金鑰集中顯示
 import { $, el, api, toast } from "./util.js";
 import { app } from "./state.js";
+import { modelChoice } from "./modelchoice.js";
+import { watchSelect } from "./choice.js";
 import { openPrompt } from "./settings.js";
 import { openCloudSettings } from "./agent.js";
 
 let D = null;        // GET /api/llm
+let profileModels;
 let editing = null;  // 正在編的那組預設（整份物件）
 const F = (id) => $("#" + id);
 
@@ -126,20 +129,26 @@ function editProfile(p) {
   F("lfLaunch").value = p?.launch || "";
   F("lfLaunchRow").hidden = !F("lfLocal").checked;
   F("lfKey").value = "";
-  F("lfKey").placeholder = p?.has_key ? "已設定（要換才貼新的；清空按右邊）" : "貼上金鑰（加密存在這台電腦）";
+  keyHint(p?.has_key);
   F("lfMsg").textContent = "";
-  F("lfModels").replaceChildren();
+  profileModels.reset();
   f.scrollIntoView({ block: "nearest" });
+}
+
+function keyHint(hasKey) {
+  F("lfKey").placeholder = hasKey ? "已設定，留空沿用。要移除請按「清掉金鑰」" : "貼上金鑰（加密存在這台電腦）";
 }
 
 async function saveProfile(extra = {}) {
   const body = { id: F("lfId").value, provider: F("lfProvider").value, name: F("lfName").value.trim() || providerName(F("lfProvider").value),
     url: F("lfUrl").value.trim(), model: F("lfModel").value.trim(),
     local_gpu: F("lfLocal").checked, launch: F("lfLocal").checked ? F("lfLaunch").value.trim() : "", ...extra };
-  if (F("lfKey").value.trim()) body.key = F("lfKey").value.trim();
+  if (!("key" in extra) && F("lfKey").value.trim()) body.key = F("lfKey").value.trim();
   const r = await api("/api/llm/profile", { json: body });
   F("lfId").value = r.id;
   F("lfKey").value = "";
+  if ("key" in body) keyHint(!!body.key);
+  profileModels.saved();
   await show();
   return r;
 }
@@ -175,6 +184,8 @@ function paintRoutes() {
       ? el("button", { class: "akey sm", type: "button", title: "打開設定頁的「自訂系統提示詞」，改這個功能自己的指令（改壞了可以還原）", onclick: () => { app.showPage("settings"); openPrompt(pid); } }, "改內建指令")
       : el("span", { class: "muted sm", title: "這個功能的內建指令是程式依內容產生的，只能在指令預設裡前後加段" }, "程式產生");
     tb.append(el("tr", {}, el("td", {}, f.name), el("td", {}, b), el("td", {}, p), el("td", {}, link)));
+    watchSelect(b, "模型連線");
+    watchSelect(p, "指令預設");
   }
 }
 
@@ -310,6 +321,7 @@ async function paintKeys() {
 }
 
 export function init() {
+  profileModels = modelChoice({prefix:"lf", url:F("lfUrl"), key:F("lfKey"), profile:()=>F("lfId").value, provider:F("lfProvider")});
   F("llmAdd").onclick = () => editProfile(null);
   F("lfProvider").onchange = () => {
     const p = D.providers.find((x) => x.id === F("lfProvider").value);
@@ -317,19 +329,12 @@ export function init() {
     if (!F("lfName").value.trim()) F("lfName").value = p?.name || "";
     if (p?.id === "strata") { F("lfLocal").checked = true; F("lfLaunchRow").hidden = false; }
   };
+  F("llmForm").addEventListener("input", () => { F("lfMsg").textContent = ""; });
   F("lfLocal").onchange = () => { F("lfLaunchRow").hidden = !F("lfLocal").checked; };
   F("lfSave").onclick = async () => { try { await saveProfile(); F("lfMsg").textContent = "存好了"; } catch (e) { F("lfMsg").textContent = e.message; } };
   F("lfTest").onclick = async () => { try { const r = await saveProfile(); await testProfile(r.id); } catch (e) { F("lfMsg").textContent = e.message; } };
-  F("lfClearKey").onclick = async () => { if (!F("lfId").value || !confirm("清掉這組的金鑰？")) return; try { await saveProfile({ key: "" }); F("lfMsg").textContent = "金鑰清掉了"; } catch (e) { F("lfMsg").textContent = e.message; } };
-  F("lfFetch").onclick = async () => {
-    try {
-      const r = await saveProfile();
-      const m = await api("/api/llm/profile/models", { json: { id: r.id }, timeout: 40000 });
-      F("lfModels").replaceChildren(...m.models.map((x) => el("option", { value: x })));
-      F("lfMsg").textContent = m.models.length ? `抓到 ${m.models.length} 個模型：點模型欄就能挑` : "這個服務沒回任何模型，請自己打模型名稱";
-    } catch (e) { F("lfMsg").textContent = e.message; }
-  };
-  F("lfClose").onclick = () => { F("llmForm").hidden = true; };
+  F("lfClearKey").onclick = async () => { if (!F("lfId").value || !confirm("清掉這組的金鑰？")) return; try { await saveProfile({ key: "" }); profileModels.reset(); F("lfMsg").textContent = "金鑰清掉了"; } catch (e) { F("lfMsg").textContent = e.message; } };
+  F("lfClose").onclick = () => { profileModels.reset(); F("llmForm").hidden = true; };
   F("lpSel").onchange = () => loadPreset(F("lpSel").value);
   F("lpNew").onclick = newPreset;
   F("lpJailbreak").onclick = addJailbreak;

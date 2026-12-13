@@ -18,7 +18,9 @@ function harness() {
   const boxes = [];
   const el = (tag, attrs = {}, ...kids) => {
     const e = { tag, attrs, kids, classes: new Set(String(attrs.class || '').split(' ').filter(Boolean)), get value() { return attrs.value || ''; },
-      get dataset() { return { lora: attrs['data-lora'] }; },
+      get dataset() { return { lora: attrs['data-lora'], repair:attrs['data-repair'] }; },
+      get firstElementChild() { return e.kids[0]; },
+      append(...c) { e.kids.push(...c); },
       classList: { toggle(c, on) { if (on) e.classes.add(c); else e.classes.delete(c); } },
       replaceChildren(...c) { e.kids = c; } };
     if (attrs['data-lora'] !== undefined) boxes.push(e);
@@ -60,6 +62,73 @@ test('五千個 LoRA 只先建立 60 張卡片，分類與搜尋仍掃完整清�
   assert.equal(h.get('loraMore').hidden, true);
   assert.equal(h.categoryOf(loras[1]), 'style');
   assert.equal(h.categoryOf({ ...loras[1], category: 'character' }), 'character');
+});
+
+test('下載和本機的短片使用安靜的影片預覽，動圖沿用原始檔', () => {
+  const h = harness();
+  h.onState({models:{loras:[
+    {name:'a.safetensors', preview:'a.mp4'},
+    {name:'b.safetensors', local_preview:true, local_video:true},
+    {name:'c.safetensors', preview:'c.gif'},
+    {name:'d.safetensors', preview:'d.webp'},
+  ]}});
+  const boxes = h.get('loraGrid').children.map(c=>c.kids[0]);
+  const media = boxes.map(b=>b.firstElementChild);
+  assert.deepEqual(media.map(m=>m.tag),['video','video','img','img']);
+  assert.equal(media[0].attrs.src,'/lora_preview/a.mp4');
+  assert.match(media[1].attrs.src,/local-preview\?name=b.safetensors/);
+  assert.equal(media[2].attrs.src,'/lora_preview/c.gif');
+  assert.equal(media[3].attrs.src,'/lora_preview/d.webp');
+  assert.ok(boxes[0].classes.has('has-clip'));
+  let plays=0;
+  const v=media[0];
+  v.play=async()=>{plays++};
+  v.pause=()=>{plays--};
+  assert.ok(v.muted && v.attrs.loop && !v.attrs.controls && !v.attrs.autoplay);
+  assert.equal(v.attrs.preload,'metadata');
+  v.onmouseenter();
+  assert.equal(plays,1);
+  v.onmouseleave();
+  assert.equal(plays,0);
+});
+
+test('舊的壞預覽只自動補一次，更新清單後能手動重試，舊計時器不干擾新請求', () => {
+  const h=harness();
+  const model=()=>({name:'bad.safetensors',versionId:12,preview:'old.jpg'});
+  const box=()=>h.get('loraGrid').children[0].kids[0];
+  h.onState({models:{loras:[model()]}});
+  box().firstElementChild.onerror();
+  assert.equal(h.calls[0][1].json.broken,'old.jpg');
+  h.onCover({name:model().name,failed:true});
+  const l=model();
+  h.onState({models:{loras:[l]}});
+  assert.equal(h.calls.length,1);
+  const button=box().kids.at(-1);
+  assert.equal(button.kids[0],'補抓預覽');
+  button.attrs.onclick();
+  button.attrs.onclick();
+  assert.equal(h.calls.length,2);
+  assert.equal(h.calls[1][1].json.retry,true);
+  assert.equal(h.calls[1][1].json.broken,'old.jpg');
+  h.timers[0]();
+  assert.ok(!l.coverFailed);
+  h.onCover({name:l.name,preview:'replace.mp4',nsfw:1});
+  assert.equal(box().firstElementChild.tag,'video');
+  assert.equal(l.brokenPreview,undefined);
+});
+
+test('自訂圖不會被失敗回報、遲到的廣播或壞檔重抓蓋掉', () => {
+  const h=harness();
+  const l={name:'a.safetensors',source:'modelscope',modelId:'a/b',preview:'custom_01234567.jpg',preview_custom:true};
+  h.onState({models:{loras:[l]}});
+  const ph=h.get('loraGrid').children[0].kids[0];
+  ph.firstElementChild.onerror();
+  assert.equal(h.calls.length,0);
+  h.onCover({name:l.name,failed:true});
+  h.onCover({name:l.name,preview:'late.mp4',nsfw:4});
+  assert.equal(l.preview,'custom_01234567.jpg');
+  assert.equal(l.coverFailed,undefined);
+  assert.equal(ph.firstElementChild.attrs.src,'/lora_preview/custom_01234567.jpg');
 });
 
 test('手動安裝的 LoRA 能使用模型旁的預覽圖', () => {

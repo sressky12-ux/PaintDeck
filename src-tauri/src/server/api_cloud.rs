@@ -881,6 +881,14 @@ impl Cloud {
         self.cfg.lock().unwrap_or_else(|e| e.into_inner()).get(k).map(tx).unwrap_or_default().trim().to_string()
     }
 
+    /// 查詢自備網址的模型時，比對與取值要讀同一份設定，且不將金鑰傳給前端。
+    pub(super) fn model_list_credentials(&self) -> (String, Option<String>) {
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        let value = |key: &str| cfg.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let secret = value("llm_key");
+        (value("llm_url"), (!secret.is_empty()).then_some(secret))
+    }
+
     /// 設定裡勾的功能包（下次開機要裝的）
     pub fn packs(&self) -> Packs {
         Packs::from_value(self.cfg().get("packs"))

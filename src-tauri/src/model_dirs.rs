@@ -1193,10 +1193,15 @@ pub fn classify_file(path: &Path) -> (Option<&'static str>, &'static str, String
         }
         "gguf" => {
             // 語言模型的 GGUF 會寫 general.architecture＝qwen／llama…；生圖的 GGUF（city96）是 flux、wan…
+            let family = crate::families::detect(path);
+            // Qwen-Image 的名稱也有 qwen，先認擴散模型，避免把 GGUF 主模型搬進助手的 LLM 資料夾。
+            if !name.contains("mmproj") && family != crate::families::OTHER {
+                return (Some("diffusion_models"), family, "GGUF 擴散模型，需要 ComfyUI-GGUF 節點與相容的工作流".into());
+            }
             let head = read_head(path, 256 * 1024);
             let llm = ["qwen", "llama", "gemma", "mistral", "phi", "deepseek", "glm"].iter().any(|a| head.contains(a));
             // 影片模型（H3、Wan、LTX）再看張量名稱：architecture 沒寫在清單裡的（MiniMax H3 的量化版）以前會「看不出來」、下載中心報失敗
-            let img = ["flux", "wan", "hunyuan", "sd3", "ltxv", "cosmos", "hidream", "lumina", "chroma"].iter().any(|a| head.contains(a))
+            let img = ["flux", "wan", "hunyuan", "sd3", "ltxv", "cosmos", "hidream", "lumina", "chroma", "qwen_image"].iter().any(|a| head.contains(a))
                 || crate::families::is_video_file(path);
             if name.contains("mmproj") || (llm && !img) {
                 (Some("LLM"), crate::families::OTHER, "GGUF 語言模型（AI 改寫用）".into())
@@ -1222,7 +1227,7 @@ fn read_head(path: &Path, n: usize) -> String {
 
 // ---------------------------------------------------------------- 模型總覽
 /// 某分類底下所有模型檔（生圖站的 ComfyUI models＋外部資料夾）：[{name, size, root, external}]
-pub fn list_kind(comfyui: &Path, kind: &str) -> Vec<Value> {
+pub(crate) fn kind_roots(comfyui: &Path, kind: &str) -> Vec<(PathBuf, bool)> {
     let mut dirs: Vec<(PathBuf, bool)> = vec![(comfyui.join("models").join(kind), false)];
     match kind {
         "diffusion_models" => dirs.push((comfyui.join("models").join("unet"), false)),
@@ -1230,8 +1235,12 @@ pub fn list_kind(comfyui: &Path, kind: &str) -> Vec<Value> {
         _ => {}
     }
     dirs.extend(roots(kind).into_iter().map(|p| (p, true)));
+    dirs
+}
+
+pub fn list_kind(comfyui: &Path, kind: &str) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
-    for (r, external) in dirs {
+    for (r, external) in kind_roots(comfyui, kind) {
         for p in crate::setup::files_under(&r) {
             if !is_model_file(&p) {
                 continue;

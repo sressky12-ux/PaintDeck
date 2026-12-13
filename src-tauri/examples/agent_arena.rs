@@ -219,7 +219,7 @@ fn main() {
     let runs = cfg["runs"].as_i64().unwrap_or(2);
     // 2026-10-28 體位擂台的三個開關（都照生圖站的做法）：
     //   pose_note：使用者那句話附上體位庫的 Term 註解（api_agent 的 user_ev）
-    //   ban_soft：請求加 logit_bias 擋軟詞（pe::ban_soft_words）
+    //   ban_soft：僅供重現舊實驗，題目檔明確啟用才加 logit_bias，正式版不使用
     //   pose_fix：評分前照體位庫補正提示詞（agent::pose_fix＋fix_anima_tags，跟真的送去畫的一樣）
     let flag = |k: &str| cfg[k].as_bool().unwrap_or(false);
     let poses = (flag("pose_note") || flag("pose_fix")).then(|| anima_app::poses::Poses::load(Path::new(cfg["res"].as_str().unwrap_or("D:/AI/anima_app/resources"))));
@@ -331,7 +331,7 @@ fn main() {
                 for attempt in 0..=ag::MAX_REJECTS {
                     let mut body = pe::tune_for(&tx(&m["file"]), pe::payload(&msgs, 0.7, 1000 + run * 7 + attempt as i64, false, Some(2048), false));
                     if flag("ban_soft") {
-                        body = pe::ban_soft_words(body);
+                        body["logit_bias"] = json!([[" intimate", false], [" sensual", false], [" suggestive", false], [" implied", false]]);
                     }
                     // 題目檔每顆模型可另給 "sampling"（例如模型卡建議的 repeat_penalty），蓋過生圖站的預設
                     for (k, v) in m["sampling"].as_object().into_iter().flatten() {

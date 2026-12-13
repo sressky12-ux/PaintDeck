@@ -22,12 +22,12 @@
 //!   metadata（modelspec.architecture、kohya 的 ss_base_model_version…）只在權重名稱看不出家族時才用，
 //!   而且只會得到 sdxl／sd15／flux／sd3，不會蓋掉 anima／qwen21／moss。
 //!
-//! 檔案：.safetensors、.sft 讀 safetensors 檔頭；.gguf 讀 GGUF 的張量名稱（只認新的四個家族，其餘一律 other）；
+//! 檔案：.safetensors、.sft 讀 safetensors 檔頭；.gguf 讀 GGUF 的架構與張量名稱，不能只看檔名或通用的 blocks；
 //! .ckpt／.pt 是 pickle，讀不了，一律 other。
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -150,8 +150,13 @@ fn meta_from_obj(o: &serde_json::Map<String, Value>) -> Meta {
     }
 }
 
-fn is_gguf(path: &Path) -> bool {
-    path.to_string_lossy().to_lowercase().ends_with(".gguf")
+pub fn is_gguf(path: impl AsRef<Path>) -> bool {
+    path.as_ref().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+}
+
+/// 內建 SDXL 需同時輸出 MODEL、CLIP 與 VAE，不能用只回傳 MODEL 的 GGUF 載入器。
+pub fn supports_image_gguf(family: &str) -> bool {
+    matches!(family, ANIMA | QWEN21 | MOSS | KREA2 | MMIMG)
 }
 
 fn is_safetensors(path: &Path) -> bool {
@@ -300,6 +305,10 @@ fn gguf_header(path: &Path) -> io::Result<Header> {
         }
         skip(&mut r, 8 * u64::from(dims) + 4 + 8)?;
         h.keys.push(name);
+    }
+    // seek_relative 可跨過 EOF；最後一筆張量描述若只寫了名稱，不能當成有效檔頭。
+    if r.stream_position()? > r.get_ref().metadata()?.len() {
+        return Err(bad_gguf());
     }
     Ok(h)
 }
@@ -699,15 +708,40 @@ fn brand(text: &str) -> Option<&'static str> {
     }
 }
 
+// GGUF 也有影片、語言模型和編碼器。依 ComfyUI model_detection 的特徵，避免把一般
+// Cosmos 當 Anima，或用 Qwen-Image 2.1 的編碼器載入上一代 Qwen-Image。
+fn gguf_family(h: &Header) -> &'static str {
+    let arch = h.meta.gguf_arch.as_str();
+    let has = |suffix: &str| h.keys.iter().any(|k| {
+        k == suffix || k.strip_suffix(suffix).is_some_and(|prefix| prefix.ends_with('.'))
+    });
+    let compat = matches!(arch, "" | "pig" | "cow");
+    if (compat || matches!(arch, "cosmos" | "anima"))
+        && has("blocks.0.mlp.layer1.weight") && has("llm_adapter.blocks.0.cross_attn.q_proj.weight")
+    {
+        return ANIMA;
+    }
+    if (compat || matches!(arch, "qwen_image" | "qwen_image21" | "qwen_image_2.1"))
+        && has("txt_in.text_norm.weight") && has("modulation.1.weight")
+        && has("transformer_blocks.0.attn.norm_q.weight") && has("img_in.weight") && has("proj_out.weight")
+        && (has("transformer_blocks.0.img_mlp.gate_up.weight") || has("transformer_blocks.0.img_mlp.proj.weight"))
+    {
+        return QWEN21;
+    }
+    match classify_with(&h.keys, Some(&h.meta)) {
+        family @ (SD15 | SDXL | FLUX | SD3) => family,
+        MOSS if has("shared_block_modulation.weight") && has("layers.0.proj.ffn_up_gate.weight") => MOSS,
+        KREA2 if has("txtfusion.projector.weight") => KREA2,
+        MMIMG => MMIMG,
+        _ => OTHER,
+    }
+}
+
 fn info_of(path: &Path) -> Info {
     let Ok(h) = read_header(path) else {
         return NO_INFO;
     };
-    let mut family = classify_with(&h.keys, Some(&h.meta));
-    // GGUF 以前一律是 other：只開放新的四個家族，Anima／Qwen／MOSS 的 GGUF 維持 other
-    if is_gguf(path) && !matches!(family, SD15 | SDXL | FLUX | SD3) {
-        family = OTHER;
-    }
+    let family = if is_gguf(path) { gguf_family(&h) } else { classify_with(&h.keys, Some(&h.meta)) };
     Info {
         family,
         sub: if family == SDXL {
@@ -827,6 +861,31 @@ pub fn family_from_name(name: &str) -> &'static str {
 
 /// 遠端節點模型家族：本機剛好有同名檔時仍以檔頭為準，找不到才從遠端檔名推測
 pub fn family_of_remote(roots: &[PathBuf], name: &str) -> &'static str {
+    if is_gguf(name) {
+        // GGUF 同時裝得下文字、影片與圖片模型。讀得到檔頭時連 other 都要採信。
+        if let Some(path) = resolve(roots, name) {
+            return detect(&path);
+        }
+        // 只有遠端檔名可參考。限制 Anima 的字界，避免 Animagine、animation；
+        // Qwen-Image 要明確寫 2.1，不能把 2509、2512 或 Qwen3 當成 2.1。
+        let lower = name.to_lowercase();
+        let words: Vec<_> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        if words.iter().any(|w| matches!(*w, "llm" | "llama" | "mmproj" | "clip" | "vae" | "wan" | "ltx" | "ltxv" | "sdxl" | "animagine" | "flux" | "video")) {
+            return OTHER;
+        }
+        if lower.contains("qwen") {
+            let tokens = words.join("-");
+            return if tokens.contains("qwen-image-2-1-") || tokens.contains("qwen-image-21-") || tokens.contains("qwen21-") {
+                QWEN21
+            } else {
+                OTHER
+            };
+        }
+        return match family_from_name(name) {
+            ANIMA if !words.contains(&"anima") => OTHER,
+            family => family,
+        };
+    }
     match family_of(roots, name) {
         OTHER => family_from_name(name),
         f => f,
@@ -1865,6 +1924,28 @@ mod tests {
     }
 
     #[test]
+    fn gguf_image_signatures_and_import() {
+        let anima = ["net.blocks.0.mlp.layer1.weight", "net.llm_adapter.blocks.0.cross_attn.q_proj.weight"];
+        let bytes = gguf("cosmos", &anima);
+        let renamed = Tmp::new("renamed-Q4.GGUF", &bytes);
+        assert_eq!(detect(renamed.path()), ANIMA);
+        assert_eq!(crate::model_dirs::classify_file(renamed.path()).0, Some("diffusion_models"));
+        assert_eq!(detect(Tmp::new("anima.gguf", &gguf("cosmos", &anima[..1])).path()), OTHER);
+        assert_eq!(detect(Tmp::new("qwen.gguf", &gguf("qwen3", &anima)).path()), OTHER);
+        assert_eq!(detect(Tmp::new("bad.gguf", &bytes[..bytes.len()-1]).path()), OTHER);
+        let qwen = gguf("qwen_image", &["txt_in.text_norm.weight","modulation.1.weight","transformer_blocks.0.attn.norm_q.weight",
+            "img_in.weight","proj_out.weight","transformer_blocks.0.img_mlp.gate_up.weight"]);
+        let file = Tmp::new("qwen-image.gguf", &qwen);
+        let (kind, family, _) = crate::model_dirs::classify_file(file.path());
+        assert_eq!((kind, family), (Some("diffusion_models"), QWEN21));
+        let llm = Tmp::new("weights.gguf", &gguf("qwen3", &["blk.0.attn_q.weight"]));
+        assert_eq!(crate::model_dirs::classify_file(llm.path()).0, Some("LLM"));
+        assert_eq!(detect(Tmp::new("m.gguf", &gguf("moss_image", &["shared_block_modulation.weight","layers.0.proj.ffn_up_gate.weight"])).path()), MOSS);
+        assert_eq!(detect(Tmp::new("k.gguf", &gguf("krea2", &["txtfusion.projector.weight"])).path()), KREA2);
+        assert_eq!(detect(Tmp::new("h3.gguf", &gguf("minimax", &["video_patch_proj.weight","condition_proj.weight","audio_patch_proj.weight"])).path()), OTHER);
+    }
+
+    #[test]
     fn gguf_detection() {
         let flux = Tmp::new(
             "flux1-dev-Q4_0.gguf",
@@ -1891,7 +1972,7 @@ mod tests {
         // 張量名稱看不出來，靠 general.architecture
         let by_arch = Tmp::new("x.gguf", &gguf("sd3", &["some.tensor"]));
         assert_eq!(detect(by_arch.path()), SD3);
-        // Anima、Qwen、MOSS 的 GGUF 跟以前一樣是 other
+        // 只有通用注意力層不足以判別 Anima 或 Qwen-Image 2.1
         assert_eq!(
             detect(
                 Tmp::new(
@@ -2129,6 +2210,14 @@ mod tests {
         assert_eq!(family_from_name("illustriousXL_v20.safetensors"), SDXL);
         assert_eq!(family_from_name("flux1-dev.safetensors"), FLUX);
         assert_eq!(family_from_name("mystery_model.safetensors"), OTHER);
+        assert_eq!(family_of_remote(&[], r"Anima\model-Q5.GGUF"), ANIMA);
+        assert_eq!(family_of_remote(&[], "qwen-image-2.1-Q4.gguf"), QWEN21);
+        for name in ["Animagine-XL.gguf", "animation.gguf", "qwen-image-2512.gguf", "anima/qwen3-4b.gguf", "anima/wan-video.gguf"] {
+            assert_eq!(family_of_remote(&[], name), OTHER, "{name}");
+        }
+        let fake = Tmp::new("anima.gguf", &gguf("qwen3", &["blk.0.attn_q.weight"]));
+        let local = fake.path();
+        assert_eq!(family_of_remote(&[local.parent().unwrap().to_owned()], local.file_name().unwrap().to_str().unwrap()), OTHER);
         // 遠端 LoRA 可從資料夾名稱推測家族
         assert_eq!(lora_family_remote(&[], "moss\\char_a.safetensors", None), MOSS);
         assert_eq!(lora_family_remote(&[], "custom_style.safetensors", None), OTHER);

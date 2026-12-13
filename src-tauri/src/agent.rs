@@ -18,15 +18,14 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// 一次給模型看的「助手動作」最多幾個；更早的濃縮成一段摘要（越後面不會越慢）
-pub const MAX_ACTS: usize = 10;
+pub(crate) mod guide;
+
 /// 一次最多掛幾個 LoRA（助手自己挑的＋使用者固定的）
 pub const MAX_LORAS: usize = 3;
 /// 一個請求同一輪最多退回幾次（模型一直寫壞就停下來報錯）
 pub const MAX_REJECTS: usize = 3;
-/// 使用者一次最多附幾張圖；給模型看的使用者圖片最多幾張（最新的那幾張，舊的只留文字）
+/// 一次上傳的圖片數，對話歷史不受這個值影響。
 pub const MAX_USER_IMAGES: usize = 4;
-pub const SHOW_USER_IMAGES: usize = 4;
 
 // ================================================================ 工作說明
 // 預設文字在 resources\agent\*.txt（編進程式）；設定頁「自訂系統提示詞」可以改，存在 data\pe_prompts\agent*.txt，下一輪就生效。
@@ -338,9 +337,22 @@ pub fn prompt_system(system: &str, guide: &str, guide_name: &str, family: &str) 
 /// 只寫詞模式：讀回 {"action":"prompt",…} 或 {"action":"reply",…}；不合格回傳要退回的英文說明。
 /// guide_name 決定檢查：Qwen 改圖／多圖可以寫中文，Anima 修 tag，圖片才有尺寸
 pub fn parse_prompt_action(raw: &str, family: &str, guide_name: &str) -> Result<Map<String, Value>, String> {
+    parse_prompt_for(raw, family, guide_name, false)
+}
+
+pub(crate) fn parse_prompt_for(raw: &str, family: &str, guide_name: &str, brief: bool) -> Result<Map<String, Value>, String> {
     let Some(m) = act_json(raw) else {
         return Err("Your reply was not a JSON object. Reply with exactly ONE JSON object, nothing else.".into());
     };
+    prompt_fields(&m, family, guide_name, brief)
+}
+
+/// 漫畫畫家另有分層文字欄，直接使用同一份已解析的 JSON。
+pub(crate) fn parse_prompt_fields(m: &Map<String, Value>, family: &str, guide_name: &str) -> Result<Map<String, Value>, String> {
+    prompt_fields(m, family, guide_name, false)
+}
+
+pub(crate) fn prompt_fields(m: &Map<String, Value>, family: &str, guide_name: &str, brief: bool) -> Result<Map<String, Value>, String> {
     let action = tx(m.get("action").unwrap_or(&Value::Null)).trim().to_lowercase();
     let is_reply = action == "reply" || (action.is_empty() && !m.contains_key("prompt"));
     if is_reply {
@@ -354,25 +366,28 @@ pub fn parse_prompt_action(raw: &str, family: &str, guide_name: &str) -> Result<
         return Err(format!("Unknown action \"{action}\". Use prompt or reply."));
     }
     let mut prompt = tx(m.get("prompt").unwrap_or(&Value::Null)).trim().to_string();
-    if prompt.chars().count() < 15 {
-        return Err("\"prompt\" is missing or too short. Write the complete prompt.".into());
-    }
     let edit = matches!(guide_name, "qwen_edit" | "qwen_multiref");
-    if !edit && has_cjk_outside_quotes(&prompt) {
-        return Err("The prompt must be written in English (only text that must appear inside the picture may stay in quotes). Reply again.".into());
-    }
-    let low = norm(&prompt);
-    if let Some(p) = GUIDE_ECHO.iter().find(|p| low.contains(*p)) {
-        return Err(format!("Your prompt copied the writing instructions (\"{p}\"). Follow them instead: describe the actual picture."));
-    }
     let video = guide_name.ends_with("_video");
-    if !video {
-        // 護欄已拆：不再做 adultify／safe_anima
-    }
-    match guide_name {
-        "anima" => prompt = crate::pe::fix_anima_tags(&prompt),
-        "qwen" | "moss" => prompt = crate::pe::strip_ratio(&prompt),
-        _ => {}
+    if brief {
+        if prompt.is_empty() {
+            return Err("提示詞卡需要 prompt。".into());
+        }
+    } else {
+        if prompt.chars().count() < 15 {
+            return Err("\"prompt\" is missing or too short. Write the complete prompt.".into());
+        }
+        if !edit && has_cjk_outside_quotes(&prompt) {
+            return Err("The prompt must be written in English (only text that must appear inside the picture may stay in quotes). Reply again.".into());
+        }
+        let low = norm(&prompt);
+        if let Some(p) = GUIDE_ECHO.iter().find(|p| low.contains(*p)) {
+            return Err(format!("Your prompt copied the writing instructions (\"{p}\"). Follow them instead: describe the actual picture."));
+        }
+        match guide_name {
+            "anima" => prompt = crate::pe::fix_anima_tags(&prompt),
+            "qwen" | "moss" => prompt = crate::pe::strip_ratio(&prompt),
+            _ => {}
+        }
     }
     let mut out = Map::from_iter([
         ("action".into(), json!("prompt")),
@@ -619,34 +634,24 @@ pub fn build_messages(system: &str, events: &[Value], look: &[(i64, Value)], rou
 
 /// 同上，再加使用者附的圖：uimgs＝(第幾張, image_url 物件)，只有在這裡面的才真的給它看，其他留一行文字
 pub fn build_messages_with(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], rounds_left: i64, count: i64) -> Value {
-    build_messages_ending(system, events, look, uimgs, rounds_left, count, None)
+    build_messages_ending(system, events, look, uimgs, rounds_left, count, None, false)
 }
 
 /// 只寫詞模式：沒有輪數、不看自己的圖，最後一句換成「給提示詞」
 pub fn build_prompt_messages(system: &str, events: &[Value], uimgs: &[(i64, Value)]) -> Value {
-    build_messages_ending(system, events, &[], uimgs, 0, 0, Some("Reply with ONE JSON object: the prompt action (or reply only if you truly cannot start)."))
+    build_messages_ending(system, events, &[], uimgs, 0, 0, Some("Reply with ONE JSON object: the prompt action (or reply only if you truly cannot start)."), false)
 }
 
-fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], rounds_left: i64, count: i64, ending: Option<&str>) -> Value {
+/// 精簡指引只補目前可執行的動作和張數。使用者的話與工具結果沿用原始事件。
+pub(crate) fn guide_messages(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], budget: Option<(i64, i64)>) -> Value {
+    let status = budget.map(|(left, count)| format!("本次可再畫 {left} 輪，每輪 {count} 張。")).unwrap_or_default();
+    build_messages_ending(system, events, look, uimgs, 0, 0, Some(&status), true)
+}
+
+fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], uimgs: &[(i64, Value)], rounds_left: i64, count: i64, ending: Option<&str>, brief: bool) -> Value {
     let mut msgs = vec![json!({"role": "system", "content": system})];
     let mut buf: Vec<Value> = vec![];
     let text = |t: String| json!({"type": "text", "text": t});
-    // 太長：更早的事件濃縮成一段
-    let acts: Vec<usize> = events.iter().enumerate().filter(|(_, e)| ev_kind(e) == "act").map(|(i, _)| i).collect();
-    let cut = if acts.len() > MAX_ACTS { acts[acts.len() - MAX_ACTS] } else { 0 };
-    if cut > 0 {
-        let asks: Vec<String> = events[..cut].iter().filter(|e| ev_kind(e) == "user").map(|e| short(&tx(&e["text"]), 200)).collect();
-        let prompts: Vec<String> = events[..cut]
-            .iter()
-            .filter(|e| ev_kind(e) == "act" && matches!(e["action"]["action"].as_str(), Some("generate" | "prompt")))
-            .map(|e| short(&tx(&e["action"]["prompt"]), 160))
-            .collect();
-        buf.push(text(format!(
-            "Earlier in this chat (summary). The user asked: {}. Your earlier prompts, oldest first: {}",
-            asks.join(" / "),
-            if prompts.is_empty() { "(none)".into() } else { prompts.join(" || ") }
-        )));
-    }
     let latest_round = latest_result(events).and_then(|e| e["round"].as_i64());
     let flush = |buf: &mut Vec<Value>, msgs: &mut Vec<Value>| {
         if buf.is_empty() {
@@ -661,7 +666,7 @@ fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], 
         msgs.push(json!({"role": "user", "content": content}));
         buf.clear();
     };
-    for e in &events[cut..] {
+    for e in events {
         match ev_kind(e) {
             "user" => {
                 let t = tx(&e["text"]);
@@ -670,7 +675,7 @@ fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], 
                 } else {
                     format!("The user says: {t}")
                 }));
-                if let Some(n) = e.get("pose").filter(|n| n.is_object()) {
+                if let Some(n) = e.get("pose").filter(|n| !brief && n.is_object()) {
                     buf.push(text(crate::poses::Poses::term_line(n)));
                 }
                 for im in e["images"].as_array().into_iter().flatten() {
@@ -720,7 +725,7 @@ fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], 
     }
     // 剛看完圖：只給「重畫或交卷」兩條路（9B 看到 reply 就會停下來問人）；用 look 看的圖不是它畫的，照請求繼續
     let looked = latest_result(events).is_some_and(|e| e["tool"] == "look");
-    buf.push(text(match (rounds_left > 0, look.is_empty()) {
+    let tail = match (rounds_left > 0, look.is_empty()) {
         _ if ending.is_some() => ending.unwrap_or_default().to_string(),
         (_, false) if looked => "Use what you see to carry on with the user's request. ONE JSON object.".to_string(),
         (true, true) => format!("Rounds left for this request: {rounds_left} ({count} images per round). Reply with ONE JSON object."),
@@ -729,7 +734,10 @@ fn build_messages_ending(system: &str, events: &[Value], look: &[(i64, Value)], 
         ),
         (false, false) => "No rounds are left for this request: fill check from what you see and finish. ONE JSON object.".to_string(),
         (false, true) => "No rounds are left for this request: reply with the finish action (or reply). ONE JSON object.".to_string(),
-    }));
+    };
+    if !tail.is_empty() {
+        buf.push(text(tail));
+    }
     flush(&mut buf, &mut msgs);
     Value::Array(msgs)
 }
@@ -924,11 +932,15 @@ fn repair_field_leak(raw: &str) -> Option<Map<String, Value>> {
 /// 模型輸出 → 正規化的動作；不合格回傳要退回給它的英文說明
 /// 助手回覆的 JSON 會有的鍵：前面有破限預設的雜訊時，從左到右找第一個有這些鍵的物件（外層壞掉就交給下面的修補）
 const ACT_KEYS: &[&str] = &["action", "prompt", "tool", "best", "message", "reply", "say", "note"];
-fn act_json(raw: &str) -> Option<Map<String, Value>> {
+pub(crate) fn act_json(raw: &str) -> Option<Map<String, Value>> {
     json_with(raw, ACT_KEYS)
 }
 
 pub fn parse_action(raw: &str, c: &Check) -> Result<Map<String, Value>, String> {
+    parse_action_for(raw, c, false)
+}
+
+pub(crate) fn parse_action_for(raw: &str, c: &Check, brief: bool) -> Result<Map<String, Value>, String> {
     let Some(m) = act_json(raw).or_else(|| repair_check(raw)).or_else(|| repair_prompt_tail(raw)).or_else(|| repair_field_leak(raw)) else {
         return Err("Your reply was not a JSON object. Reply with exactly ONE JSON object, nothing else.".into());
     };
@@ -949,7 +961,7 @@ pub fn parse_action(raw: &str, c: &Check) -> Result<Map<String, Value>, String> 
     }
     let check = str_list(m.get("check"));
     match action.as_str() {
-        "generate" => parse_generate(&m, check, c),
+        "generate" => parse_generate(&m, check, c, brief),
         "call" | "tool" | "use" => parse_call(&m, None, c),
         "finish" => {
             let mut best: Vec<i64> = m.get("best").and_then(Value::as_array).into_iter().flatten().filter_map(int_of).collect();
@@ -964,11 +976,11 @@ pub fn parse_action(raw: &str, c: &Check) -> Result<Map<String, Value>, String> 
             if best.is_empty() && !c.images.is_empty() {
                 return Err(format!("\"best\" must list 1 to 3 ids of images you were shown in this request: {:?}.", c.images));
             }
-            if c.saw_images && check.is_empty() {
+            if !brief && c.saw_images && check.is_empty() {
                 return Err("Fill \"check\" first: every element the user asked for, each as \"element: yes\" or \"element: no - what is wrong\", judged on what you actually see.".into());
             }
             let missing: Vec<&String> = check.iter().filter(|i| NO_ITEM.is_match(i)).collect();
-            if !missing.is_empty() && c.rounds_left > 0 && !c.nudged {
+            if !brief && !missing.is_empty() && c.rounds_left > 0 && !c.nudged {
                 return Err(format!(
                     "You marked these as not done: {}. {} round(s) remain. Fix them with a generate action; only if they really cannot be fixed, finish again and say so in the message.",
                     missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; "),
@@ -985,7 +997,7 @@ pub fn parse_action(raw: &str, c: &Check) -> Result<Map<String, Value>, String> 
         }
         "reply" => {
             // 看完圖停下來問「你喜歡哪張」：退回一次，請它自己交卷或再修；真的非問不可，第二次放行
-            if c.saw_images && !c.nudged {
+            if !brief && c.saw_images && !c.nudged {
                 return Err(format!(
                     "You were shown the images of this request. Do not stop to ask the user which one they like: finish with \"check\" and \"best\", or generate to fix what is wrong ({} round(s) remain). Reply only if you really cannot go on without the user's answer.",
                     c.rounds_left
@@ -1057,36 +1069,43 @@ fn lift_fields(prompt: &str) -> (String, Map<String, Value>) {
     (items.join(", "), got)
 }
 
-fn parse_generate(m: &Map<String, Value>, check: Vec<String>, c: &Check) -> Result<Map<String, Value>, String> {
+fn parse_generate(m: &Map<String, Value>, check: Vec<String>, c: &Check, brief: bool) -> Result<Map<String, Value>, String> {
     if c.rounds_left <= 0 {
         return Err("No rounds are left. Reply with the finish action now, choosing the best images you were shown.".into());
     }
-    let (prompt, lifted) = lift_fields(tx(m.get("prompt").unwrap_or(&Value::Null)).trim());
+    let raw_prompt = tx(m.get("prompt").unwrap_or(&Value::Null));
+    let (prompt, lifted) = if brief { (raw_prompt.trim().to_string(), Map::new()) } else { lift_fields(raw_prompt.trim()) };
     let mut merged = m.clone();
     for (k, v) in lifted {
         merged.entry(k).or_insert(v);
     }
     let m = &merged;
-    if prompt.chars().count() < 15 {
-        return Err("\"prompt\" is missing or too short. Write the complete prompt.".into());
+    if brief {
+        if prompt.is_empty() {
+            return Err("畫圖需要 prompt。".into());
+        }
+    } else {
+        if prompt.chars().count() < 15 {
+            return Err("\"prompt\" is missing or too short. Write the complete prompt.".into());
+        }
+        // Qwen／MiniMax 用附圖改圖／合成：允許中文指令
+        let qwen_refs = matches!(c.family, QWEN21 | MMIMG) && c.refs_mode == "multi" && ["refs", "ref", "references", "reference_images", "user_images", "images"].iter().any(|k| m.get(*k).is_some_and(|v| ref_num(v).is_some() || v.as_array().is_some_and(|a| !a.is_empty())));
+        if !qwen_refs && has_cjk_outside_quotes(&prompt) {
+            return Err("The prompt must be written in English: translate and expand the request into English (only text that must appear inside the picture may stay in quotes). Reply again.".into());
+        }
+        // 9B 偶爾把「怎麼寫提示詞」的說明整句抄進提示詞
+        let low = norm(&prompt);
+        if let Some(p) = GUIDE_ECHO.iter().find(|p| low.contains(*p)) {
+            return Err(format!("Your prompt copied the writing instructions (\"{p}\"). Follow them instead: describe the actual picture."));
+        }
     }
-    // Qwen／MiniMax 用附圖改圖／合成：允許中文指令
-    let qwen_refs = matches!(c.family, QWEN21 | MMIMG) && c.refs_mode == "multi" && ["refs", "ref", "references", "reference_images", "user_images", "images"].iter().any(|k| m.get(*k).is_some_and(|v| ref_num(v).is_some() || v.as_array().is_some_and(|a| !a.is_empty())));
-    if !qwen_refs && has_cjk_outside_quotes(&prompt) {
-        return Err("The prompt must be written in English: translate and expand the request into English (only text that must appear inside the picture may stay in quotes). Reply again.".into());
-    }
-    // 9B 偶爾把「怎麼寫提示詞」的說明整句抄進提示詞
-    let low = norm(&prompt);
-    if let Some(p) = GUIDE_ECHO.iter().find(|p| low.contains(*p)) {
-        return Err(format!("Your prompt copied the writing instructions (\"{p}\"). Follow them instead: describe the actual picture."));
-    }
-    if c.saw_images && check.is_empty() {
+    if !brief && c.saw_images && check.is_empty() {
         return Err("Fill \"check\" first: every element the user asked for, each as \"element: yes\" or \"element: no - what is wrong\", judged on what you actually see. Then write the new prompt.".into());
     }
     // 還沒看過自己畫的圖就填 check（9B 會把使用者附的圖拿來打勾）：清空
     let check = if c.saw_images { check } else { vec![] };
     // 自己打勾全部 yes 還要重畫＝為了變化而重畫：退回一次請它交卷；它改口標出 no 或堅持第二次就放行
-    if c.saw_images && !c.nudged && !check.iter().any(|i| NO_ITEM.is_match(i)) {
+    if !brief && c.saw_images && !c.nudged && !check.iter().any(|i| NO_ITEM.is_match(i)) {
         return Err("Everything in your check is yes. Do not regenerate just for variety: finish with \"best\". If something is actually wrong, mark it \"element: no - what is wrong\" in check and generate again.".into());
     }
     let (dw, dh) = default_size(c.family);
@@ -1108,7 +1127,7 @@ fn parse_generate(m: &Map<String, Value>, check: Vec<String>, c: &Check) -> Resu
             }
             match find_lora(c.catalog, &name) {
                 Some(info) if c.fixed.iter().any(|f| f.name == info.name) => {}
-                // 沒列給它看的（調年齡的）當成不存在
+                // 只接受目錄裡可供助手挑選的檔名
                 Some(info) if !info.agent_may_pick() => unknown.push(name),
                 Some(info) => {
                     if loras.iter().any(|x| x["name"] == json!(info.name)) {
@@ -1151,7 +1170,7 @@ fn parse_generate(m: &Map<String, Value>, check: Vec<String>, c: &Check) -> Resu
             format!("Your prompt names <image1>, but \"refs\" is empty, so the image model never gets that picture. Add the field, for example {}.", example(*c.request_user_images.first().or(c.user_images.last()).unwrap_or(&1)))
         });
     }
-    if refs.is_empty() && c.refs_mode == "one" && !c.request_user_images.is_empty() && !c.nudged && POSE_CHANGE.is_match(c.ask) && !KEEP_POSE.is_match(c.ask) {
+    if !brief && refs.is_empty() && c.refs_mode == "one" && !c.request_user_images.is_empty() && !c.nudged && POSE_CHANGE.is_match(c.ask) && !KEEP_POSE.is_match(c.ask) {
         return Err(format!(
             "The user attached image(s) {:?} to this request, but your JSON has no \"refs\". To change the pose, arms or hands of THEIR picture and keep everything else, \
 edit it: {{\"action\":\"call\",\"tool\":\"edit\",\"args\":{{\"ref\":{},\"instruction\":\"the one change in plain words\"}}}}. If you only take ideas from it, send the same JSON again without refs.",
@@ -1159,7 +1178,7 @@ edit it: {{\"action\":\"call\",\"tool\":\"edit\",\"args\":{{\"ref\":{},\"instruc
             c.request_user_images[0]
         ));
     }
-    if refs.is_empty() && !c.refs_mode.is_empty() && !c.request_user_images.is_empty() && !c.nudged {
+    if !brief && refs.is_empty() && !c.refs_mode.is_empty() && !c.request_user_images.is_empty() && !c.nudged {
         return Err(format!(
             "The user attached image(s) {:?} to this request, but your JSON has no \"refs\". If they want that picture changed, redrawn or combined (same person, pose or layout), \
 put the field in the JSON itself, for example {}. If you only take ideas from it, send the same JSON again without refs.",
@@ -1171,7 +1190,7 @@ put the field in the JSON itself, for example {}. If you only take ideas from it
     // 「附了圖沒用」的提醒只在第一輪；2026-10-29 使用者轉來回報：助手先畫一張結構差不多的 CG 人，再在它自己的圖上改姿勢
     let last_refs: Vec<i64> = c.last.and_then(|l| l["refs"].as_array()).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
     // 新請求也算：「同一張，頭髮再短一點」不會再附圖，拿掉 refs 一樣會畫成別人（真的要新圖，照原樣再送一次就放行）
-    if refs.is_empty() && !c.refs_mode.is_empty() && !last_refs.is_empty() && !c.nudged {
+    if !brief && refs.is_empty() && !c.refs_mode.is_empty() && !last_refs.is_empty() && !c.nudged {
         return Err(format!(
             "Your previous round built on user image(s) {last_refs:?}, but this JSON has no \"refs\", so the image model would draw a new picture from text only (another face and style that later rounds cannot remove). \
 Keep the user's picture as the base, for example {}. If this really should be a new picture from text, send the same JSON again.",
@@ -1180,7 +1199,7 @@ Keep the user's picture as the base, for example {}. If this really should be a 
     }
     // 嘴上說用了 refs（say／changes），JSON 卻沒有：9B 常這樣，提醒到它補上或改口
     let said = format!("{} {}", tx(m.get("say").unwrap_or(&Value::Null)), tx(m.get("changes").unwrap_or(&Value::Null))).to_lowercase();
-    if refs.is_empty() && !c.refs_mode.is_empty() && !c.user_images.is_empty() && said.contains("refs") && !NO_REFS.is_match(&said) {
+    if !brief && refs.is_empty() && !c.refs_mode.is_empty() && !c.user_images.is_empty() && said.contains("refs") && !NO_REFS.is_match(&said) {
         return Err(format!(
             "You wrote that you use refs, but the JSON has no \"refs\" field. Add it as its own field, for example {}, or stop mentioning refs.",
             example(*c.request_user_images.first().or(c.user_images.last()).unwrap_or(&1))
@@ -1198,7 +1217,7 @@ Keep the user's picture as the base, for example {}. If this really should be a 
                 return Err("This image model can redraw only ONE user image at a time: \"refs\":[N] with a single number.".into());
             }
             // 圖生圖只是在原圖上重畫，角度和姿勢都會留著：三視圖、背面、側面要用 character_sheet（2026-10-26 朋友回報「三視圖畫出原圖」）
-            if NEW_VIEW.is_match(c.ask) {
+            if !brief && NEW_VIEW.is_match(c.ask) {
                 return Err(format!(
                     "Redrawing with refs keeps the original angle and pose, so it cannot make a turnaround or new views of the character. Use the tool instead: {{\"action\":\"call\",\"tool\":\"character_sheet\",\"args\":{{\"ref\":{},\"kind\":\"turnaround\"}}}}",
                     refs[0]
@@ -1207,7 +1226,7 @@ Keep the user's picture as the base, for example {}. If this really should be a 
             let d = m.get("denoise").and_then(crate::py::float).unwrap_or(0.7).clamp(0.2, 0.95);
             // 換姿勢、手臂：圖生圖低重繪留著舊姿勢、高重繪變成另一個人（結構差不多的別人），改用 Qwen 2.1 照指令改圖。
             // 不靠「提醒過一次」放行：那個旗標常被前一條提醒用掉（2026-10-29 真模型實測就是這樣漏的）；只修小地方（0.5 以下）照放
-            if d > POSE_REDRAW_MAX && POSE_CHANGE.is_match(c.ask) && !KEEP_POSE.is_match(c.ask) {
+            if !brief && d > POSE_REDRAW_MAX && POSE_CHANGE.is_match(c.ask) && !KEEP_POSE.is_match(c.ask) {
                 return Err(format!(
                     "Redrawing cannot change only the pose: low denoise keeps the old pose and high denoise turns the picture into another person. \
 Edit the user's picture instead: {{\"action\":\"call\",\"tool\":\"edit\",\"args\":{{\"ref\":{},\"instruction\":\"the one change in plain words, keep the person, clothes, style and background unchanged\"}}}}. \
@@ -1228,7 +1247,7 @@ If the pose should stay as it is and only small details change, use a denoise of
         }
     }
     // 只比這個請求裡的上一輪：新請求「再來一張」照抄上一份提示詞是對的（換種子）
-    if let Some(last) = c.last.filter(|_| !c.images.is_empty()) {
+    if let Some(last) = c.last.filter(|_| !brief && !c.images.is_empty()) {
         if norm(&tx(&last["prompt"])) == norm(&prompt) && last["loras"] == json!(loras) && last.get("refs").cloned().unwrap_or(json!([])) == json!(refs)
             && last.get("denoise").cloned().unwrap_or(Value::Null) == denoise
         {
@@ -1273,7 +1292,7 @@ pub fn add_triggers(prompt: &str, loras: &[&LoraInfo], family: &str) -> (String,
     (format!("{joined}, {prompt}"), add)
 }
 
-/// 助手畫圖前，實際送出的提示詞：色圖清理 → 體位補正 → Anima 收尾 → **最後才補 LoRA 觸發詞**。
+/// 完整寫法模式的繪圖提示詞會套用姿勢和 Anima 標籤整理，最後補 LoRA 觸發詞。
 /// 觸發詞放最後，前面哪一步改了字都不會把它弄丟（2026-11-11 網友回報：做愛場景 @4x0style 被清掉）。
 /// 回傳（提示詞, 補了哪些觸發詞, 體位補正的說明）
 pub fn finalize_prompt(
@@ -1543,13 +1562,19 @@ pub fn clean_settings(v: &Value) -> Value {
         "brain": brain, "rounds": int("rounds", 3, 1, 5), "count": int("count", 2, 1, 4),
         "auto": flag("auto", true), "think": think, "loras": flag("loras", true), "show": flag("show", true),
         "mode": mode, "target": target,
+        "instructions": if v["instructions"] == "brief" { "brief" } else { "custom" },
         "base": if v["base"].is_object() { v["base"].clone() } else { Value::Null },
     })
 }
 
 pub fn blank_session(settings: &Value) -> Value {
+    let mut initial = clean_settings(settings);
+    // 只有新對話在沒選過時使用精簡版。舊對話沿用原本的自訂指令與預設。
+    if settings.get("instructions").is_none() {
+        initial["instructions"] = json!("brief");
+    }
     json!({"id": crate::director::new_id(), "title": "新對話", "created": now(), "updated": now(),
-           "settings": clean_settings(settings), "events": []})
+           "settings": initial, "events": []})
 }
 
 #[cfg(test)]
@@ -1591,6 +1616,41 @@ mod tests {
 
     fn check<'a>(cat: &'a [LoraInfo], last: Option<&'a Value>, imgs: &'a [i64], saw: bool, left: i64) -> Check<'a> {
         Check { family: QWEN21, rounds_left: left, last, saw_images: saw, images: imgs, catalog: cat, fixed: &[], allow_loras: true, nudged: false, user_images: &[1, 2], request_user_images: &[], refs_mode: "multi", ask: "", calls_left: 12 }
+    }
+
+    #[test]
+    fn guide_actions_only_need_executable_fields() {
+        let c = Check { family: ANIMA, refs_mode: "one", ask: "換個角度", ..check(&[], None, &[22], true, 1) };
+        let one = r#"{"action":"generate","prompt":"雨巷","refs":[1]}"#;
+        assert_eq!(parse_action_for(one, &c, true).unwrap()["prompt"], "雨巷");
+        assert!(parse_action_for(one, &c, false).is_err());
+        assert!(parse_action_for(&one.replace("[1]", "[97]"), &c, true).is_err());
+        assert!(parse_action_for(&one.replace("雨巷", ""), &c, true).is_err());
+        assert!(parse_action_for(one, &Check { rounds_left: 0, ..c }, true).is_err());
+        let card = r#"{"action":"prompt","prompt":"score_9, 月色, from above, from below"}"#;
+        assert_eq!(parse_prompt_for(card, ANIMA, "anima", true).unwrap()["prompt"], "score_9, 月色, from above, from below");
+    }
+
+    #[test]
+    fn guide_lists_real_tools_without_losing_earlier_requests() {
+        let sys = guide::tools("demo.gguf", ANIMA, "one", false);
+        for tool in crate::agent_tools::TOOLS {
+            assert!(sys.contains(&format!("\n{} {} {}", tool.name, tool.zh, tool.args)));
+        }
+        assert!(sys.chars().count() < 2200);
+        assert!(!sys.contains(GUIDE_ANIMA));
+        let events = json!([
+            {"kind":"user","text":"舊段落"}, {"kind":"user","text":"第一句"},
+            {"kind":"user","text":"第二句"}, {"kind":"user","text":"第三句"},
+            {"kind":"user","text":"插話","mid":true}
+        ]);
+        let m = guide_messages(&sys, events.as_array().unwrap(), &[], &[], Some((2, 1))).to_string();
+        assert!(m.contains("舊段落") && !m.contains("Earlier in this chat"));
+        for word in ["第一句", "第二句", "第三句", "插話", "可再畫 2 輪"] { assert!(m.contains(word)); }
+        let card = guide::prompt("anima", false);
+        assert!(!card.contains("generate") && !card.contains("gallery"));
+        assert_eq!(clean_settings(&json!({"instructions":"brief"}))["instructions"], "brief");
+        assert_eq!(clean_settings(&json!({"instructions":"custom"}))["instructions"], "custom");
     }
 
     #[test]
@@ -1781,17 +1841,24 @@ mod tests {
     }
 
     #[test]
-    fn long_chats_are_summarised() {
-        let mut ev = vec![json!({"kind": "user", "text": "第一個要求"})];
-        for i in 0..14 {
+    fn long_chats_keep_every_request_and_action_in_both_modes() {
+        let first = "雨".repeat(501) + "右眼的眼罩要保留";
+        let mut ev = vec![json!({"kind": "user", "text": first})];
+        for i in 0..18 {
             ev.push(json!({"kind": "act", "action": {"action": "generate", "prompt": format!("prompt number {i}"), "loras": []}, "round": i + 1}));
             ev.push(json!({"kind": "result", "round": i + 1, "ids": [i]}));
+            ev.push(json!({"kind": "user", "text":format!("第 {i} 次調整")}));
         }
-        let m = build_messages("SYS", &ev, &[], 1, 2);
-        let a = m.as_array().unwrap();
-        assert_eq!(a.iter().filter(|x| x["role"] == "assistant").count(), MAX_ACTS);
-        let first = a[1]["content"].as_str().unwrap();
-        assert!(first.contains("第一個要求") && first.contains("prompt number 0"));
+        for m in [build_messages("SYS", &ev, &[], 1, 2), guide_messages("SYS", &ev, &[], &[], Some((1, 2))),
+                  build_prompt_messages("SYS", &ev, &[]), guide_messages("SYS", &ev, &[], &[], None)] {
+            let a = m.as_array().unwrap();
+            assert_eq!(a.iter().filter(|x| x["role"] == "assistant").count(), 18);
+            assert!(a[1]["content"].as_str().unwrap().contains(&first));
+            for i in 0..18 {
+                assert!(a[2*i+2]["content"].as_str().unwrap().contains(&format!("prompt number {i}")));
+                assert!(a[2*i+3]["content"].as_str().unwrap().contains(&format!("第 {i} 次調整")));
+            }
+        }
     }
 
     #[test]
@@ -1871,6 +1938,9 @@ mod tests {
         assert_eq!(s["show"], json!(true));
         assert_eq!(clean_settings(&json!({"brain": "x"}))["brain"], json!("35b"));
         let b = blank_session(&json!({}));
+        assert_eq!(b["settings"]["instructions"], "brief");
+        assert_eq!(blank_session(&json!({"instructions":"custom"}))["settings"]["instructions"], "custom");
+        assert_eq!(clean_settings(&json!({}))["instructions"], "custom");
         assert!(valid_id(&tx(&b["id"])));
     }
 

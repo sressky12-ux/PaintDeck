@@ -7,6 +7,9 @@ from __future__ import annotations
 import inspect
 
 TESTED_COMFYUI = "0.43.0 to 0.47.0"
+# MOSS-Image came to ComfyUI in 0.42.0, but MOSSImage.preprocess_refs, Block.forward(ref, ref_kv, kv_out) and the
+# modulate/residual helpers this node calls came with the edit-LoRA support of 0.43.0 (ComfyUI #17296)
+MIN_COMFYUI = "0.43.0"
 _checked: set = set()
 
 
@@ -28,6 +31,13 @@ def _accepts(fn, names) -> bool:
     return all(n in params for n in names)
 
 
+def _is_comfy_moss(dm) -> bool:
+    """ComfyUI's own MOSS-Image class, whatever its version. Its name and module have not changed since it came in
+    0.42.0; the attributes alone cannot tell (ERNIE-Image also has layers and time_embedding)."""
+    t = type(dm)
+    return t.__name__ == "MOSSImage" or str(getattr(t, "__module__", "")).startswith("comfy.ldm.moss_image")
+
+
 def check_model(dm, token: str | None = None) -> None:
     """dm: the diffusion model of the MODEL input. Raises RuntimeError unless it is a MOSS-Image model of the shape
     this node patches."""
@@ -35,6 +45,10 @@ def check_model(dm, token: str | None = None) -> None:
         return
     kind = type(dm).__name__
     if getattr(dm, "layers", None) is None or not hasattr(dm, "preprocess_refs") or not hasattr(dm, "time_embedding"):
+        if _is_comfy_moss(dm):
+            raise RuntimeError(f"SnapRef Moss needs ComfyUI {MIN_COMFYUI} or newer; this ComfyUI ({comfyui_version()}) "
+                               "has an older MOSS-Image without reference support (no MOSSImage.preprocess_refs). "
+                               "Update ComfyUI and restart it.")
         raise RuntimeError(f"SnapRef Moss works with MOSS-Image models only; the connected model is {kind}. "
                            "(For Anima use the SnapRef node.)")
     missing = []

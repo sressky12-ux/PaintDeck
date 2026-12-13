@@ -91,9 +91,43 @@ pub(crate) fn unprotect(encoded: &str) -> io::Result<String> {
 /// 預設的負面提示詞：使用者沒同意不准改
 pub const DEFAULT_NEGATIVE: &str = "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia, bad anatomy, bad hands, extra fingers, watermark, text";
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentCompute {
+    pub cpu_moe: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit_mib: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ctx: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kv: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_layers: Option<u8>,
+    pub threads: Option<u8>,
+    pub batch_threads: Option<u8>,
+}
+
+impl AgentCompute {
+    pub fn parse(v: &Value) -> Option<Self> {
+        let cfg: Self = serde_json::from_value(v.clone()).ok()?;
+        (cfg.fit_mib.is_none_or(|m| (512..=4096).contains(&m) && m % 256 == 0)
+            && matches!(cfg.ctx, None | Some(8192 | 16384 | 32768 | 65536))
+            && matches!(cfg.kv, None | Some(4 | 8 | 16))
+            && (cfg.flash != Some(false) || cfg.kv == Some(16))
+            && cfg.gpu_layers.unwrap_or(99) <= 99
+            && (cfg.gpu_layers.is_none() || (cfg.fit_mib.is_none() && cfg.cpu_moe.is_none()))
+            && (cfg.fit_mib.is_none() || cfg.cpu_moe.is_none())
+            && cfg.cpu_moe.unwrap_or(99) <= 99
+            && [cfg.threads, cfg.batch_threads].into_iter().flatten().all(|n| (1..=128).contains(&n)))
+            .then_some(cfg)
+    }
+}
+
 /// AI 改寫的預設值（舊版 pe.py 的 DEFAULTS）
 pub fn pe_defaults() -> Map<String, Value> {
-    let v = json!({"pe_mode": "gpu", "pe_partial_layers": 16, "pe_idle": 120, "pe_close_after": false,
+    let v = json!({"agent_compute": AgentCompute::default(), "pe_mode": "gpu", "pe_partial_layers": 16, "pe_idle": 120, "pe_close_after": false,
                    "pe_temperature": 1.0, "pe_think": false, "pe_zh": false, "pe_general": "auto"});
     v.as_object().cloned().unwrap_or_default()
 }

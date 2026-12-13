@@ -6,6 +6,8 @@
 //! 可以換成 Qwen 2.1、Krea 2、MiniMax H3 Image（一樣整頁連字），或 Anima、SDXL（對話框留白 → Qwen 2.1 填字，design\漫畫頁提示詞設計.md 流程 A）。
 //! 這裡放不碰網路的部分：版型、組提示詞、作品存檔。執行在 server\api_comic.rs。
 //! 作品存在 data\comic\projects\<id>.json（不動 anima.db）。舊作品檔裡的 flow／rating／tags／auto_fill 欄位留著，程式不再讀。
+pub(crate) mod artist;
+
 use crate::director::{new_id, tx, valid_id, write_atomic};
 use crate::py::now;
 use serde_json::{json, Value};
@@ -71,7 +73,7 @@ pub fn page_size(p: &Value) -> (i64, i64) {
 }
 
 /// 頁面方向（寫進 MOSS 提示詞第一句）
-fn page_shape(p: &Value) -> &'static str {
+pub(crate) fn page_shape(p: &Value) -> &'static str {
     let (w, h) = page_size(p);
     if h * 20 > w * 21 {
         "vertical"
@@ -796,6 +798,19 @@ pub fn single_prompt(p: &Value, panel: &Value) -> Result<String, String> {
     Ok(parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
 }
 
+/// 內建景別維持原句型，自訂運鏡獨立成句，避免把整串鏡頭描述塞在 shows ... of 中間。
+fn page_scene(slot: &str, card: &Value, moss: bool) -> String {
+    let raw = field(card, "shot");
+    let shot = snap_shot(&raw);
+    let text = field(card, "what");
+    let what = text.trim_end_matches(['.', ',']);
+    if !SHOTS.iter().any(|(en, _)| *en == shot) {
+        return format!("The {slot} uses this framing. {} {what}", sentence(shot));
+    }
+    if moss { format!("The {slot} shows {shot} of {what}") }
+    else { format!("In the {slot}, {shot} shows {what}") }
+}
+
 pub fn moss_page(p: &Value) -> Result<String, String> {
     let (desc, slots) = layout_of(p)?;
     let list = p["panels"].as_array().cloned().unwrap_or_default();
@@ -813,9 +828,7 @@ pub fn moss_page(p: &Value) -> Result<String, String> {
         if !has_scene(c) {
             continue;
         }
-        let shot = field(c, "shot");
-        let shot = if shot.is_empty() { "a medium shot".to_string() } else { shot };
-        let mut s = format!("The {slot} shows {shot} of {}", field(c, "what").trim_end_matches(['.', ',']));
+        let mut s = page_scene(slot, c, true);
         let line = field(c, "line");
         if !line.is_empty() {
             s.push_str(&format!(
@@ -827,7 +840,7 @@ pub fn moss_page(p: &Value) -> Result<String, String> {
         let sfx = field(c, "sfx");
         if !sfx.is_empty() {
             s.push_str(&format!(
-                "; a large pink hand-lettered Japanese sound effect \"{}\" floats nearby with small pink hearts",
+                "; the sound effect \"{}\" fits the action and art style",
                 sfx.replace('"', "\u{201D}")
             ));
         }
@@ -896,9 +909,7 @@ pub fn tag_page(p: &Value) -> Result<String, String> {
         if !has_scene(c) {
             continue;
         }
-        let shot = field(c, "shot");
-        let shot = if shot.is_empty() { "a medium shot".to_string() } else { shot };
-        let mut s = format!("In the {slot}, {shot} shows {}", field(c, "what").trim_end_matches(['.', ',']));
+        let mut s = page_scene(slot, c, false);
         if !field(c, "line").is_empty() {
             s.push_str(&format!(", with a large blank white speech bubble at the {} of the panel", bubble(&field(c, "bubble")).0));
         }
@@ -933,7 +944,7 @@ pub fn fill_prompt(p: &Value) -> Result<Option<String>, String> {
         }
         let s = field(c, "sfx");
         if !s.is_empty() {
-            sfx.push(format!("在{zh}加上粉紅色手寫風格的大字日文狀聲詞「{s}」。"));
+            sfx.push(format!("在{zh}配合畫風加上狀聲詞「{s}」。"));
         }
     }
     if lines.is_empty() && sfx.is_empty() {
@@ -957,26 +968,14 @@ pub fn filled_panels(p: &Value) -> usize {
 
 // ================================================================ AI 排分鏡（35B）
 /// 給 35B 的系統提示：把一頁的劇情拆成每一格。回傳一定要是 JSON，欄位跟手寫的一模一樣。
-pub const SYSTEM_SCRIPT: &str = r#"You lay out ONE page of a manga for an AI image model that draws the entire page, all panels at once, in a single image. You are given the panel layout, the fixed character descriptions, the lighting, the mood, and the story this page must tell. Split it into panels, in reading order, and write what each panel shows.
+pub const SYSTEM_SCRIPT: &str = r#"Storyboard one manga page. Exactly {N} panel objects in the given reading order. Choose shots, pacing and staging. Each panel must work as an independent still. Show one visible moment, vary the framing, and let a reveal happen once. Keep the cast, props and lighting consistent. Leave clear background near dialogue. Follow any supplied style.
+Return only JSON: {"panels":[{"shot":"","what":"","who":[],"line":"","bubble":"top","sfx":""}]}.
+shot is a short English camera description. In what, describe only the visible scene, action and positions in English. Name the on-screen characters exactly and list those names in who. Keep all lettering separate. Use line for dialogue and sfx for sound, empty when silent. Preserve given wording. Keep new lines short, preferably within eight characters. Default to Traditional Chinese. Choose bubble from top left, top right, top, left side, right side, bottom."#;
 
-Return JSON only. No prose, no explanation, no code fences.
-
-{"panels":[{"shot":"a medium shot","what":"...","who":[],"line":"...","bubble":"top","sfx":""}]}
-
-Rules:
-- Exactly {N} panel objects, in reading order. Use every panel; never merge, skip or add panels.
-- "shot" must be one of: a wide shot, a full-body view, a cowboy shot, a medium shot, a close-up, an extreme close-up, a low-angle view, a high-angle view, a first-person point-of-view shot, a side view, a dynamic wide shot.
-- "what" is ONE short English phrase describing who is where, what they are doing and how the picture is composed. Visible physical things only. Never repeat hair, clothing or body details already listed in the character descriptions. Never write text, signs, captions, speech or letters in this field. When named characters are given, call them by their exact names in this field.
-- "who" lists the exact names of the named characters visible in the panel, [] when none of them appears.
-- "line" is the spoken dialogue inside the speech bubble, written in Traditional Chinese characters (Taiwan usage) even though the sound effects are Japanese; never Japanese kana. 8 characters or fewer when the panel is small. Use "" when nobody speaks.
-- "bubble" is where the bubble sits: top left, top right, top, left side, right side, or bottom.
-- "sfx" is a short Japanese onomatopoeia drawn as a large hand-lettered sound effect, or "".
-- Every panel is a different moment or a clearly different angle. Do not repeat the same composition.
-- Keep the art style consistent across the page and match the requested lighting and mood.
-- The page reads right to left, so the earliest story beats go in the rightmost/topmost panels."#;
+const ANIMA_SCRIPT: &str = "For each panel also supply hard_tags (a few short English terms for visible subjects and objects) and soft_phrases (optional visual accents) as arrays. Use plain words, no weights. Keep spatial relations and actions in what.";
 
 /// 排分鏡的訊息：(系統, 使用者)。story＝使用者寫的這段劇情（中文可以）
-pub fn script_messages(p: &Value, story: &str) -> (String, String) {
+pub fn script_messages(p: &Value, story: &str, family: &str) -> (String, String) {
     let (desc, slots) = layout_of(p).unwrap_or_else(|_| {
         let l = &LAYOUTS[1];
         (l.2.to_string(), l.3.iter().map(|(en, zh)| (en.to_string(), zh.to_string())).collect())
@@ -1003,36 +1002,27 @@ pub fn script_messages(p: &Value, story: &str) -> (String, String) {
         or_free(field(p, "trigger")),
         story.trim(),
     );
-    (SYSTEM_SCRIPT.replace("{N}", &n.to_string()), user)
+    let mut system = SYSTEM_SCRIPT.replace("{N}", &n.to_string());
+    if family == crate::families::ANIMA {
+        system.push('\n');
+        system.push_str(ANIMA_SCRIPT);
+    }
+    (system, user)
 }
 
-/// 模型吐的 shot 對回選單裡有的那幾個（對不到就半身）
-fn snap_shot(s: &str) -> &'static str {
-    let s = s.to_lowercase();
-    let has = |k: &str| s.contains(k);
-    if has("extreme close") || has("大特寫") {
-        "an extreme close-up"
-    } else if has("close") || has("特寫") {
-        "a close-up"
-    } else if has("cowboy") || has("七分") {
-        "a cowboy shot"
-    } else if has("full") || has("全身") {
-        "a full-body view"
-    } else if has("first-person") || has("point-of-view") || has("pov") || has("第一人稱") {
-        "a first-person point-of-view shot"
-    } else if has("low-angle") || has("low angle") || has("仰角") {
-        "a low-angle view"
-    } else if has("high-angle") || has("high angle") || has("俯角") {
-        "a high-angle view"
-    } else if has("dynamic") || has("動態") {
-        "a dynamic wide shot"
-    } else if has("side") || has("側面") {
-        "a side view"
-    } else if has("wide") || has("遠景") {
-        "a wide shot"
-    } else {
-        "a medium shot"
+/// 預設選單以外的取景也能保留，前端將它加入這格的選項。
+fn snap_shot(s: &str) -> &str {
+    let s = s.trim();
+    if s.is_empty() || s.chars().count() > 256 {
+        return "a medium shot";
     }
+    fn bare(text: &str) -> &str {
+        match text.split_once(' ') {
+            Some((a, rest)) if a.eq_ignore_ascii_case("a") || a.eq_ignore_ascii_case("an") => rest.trim_start(),
+            _ => text,
+        }
+    }
+    SHOTS.iter().find(|(en, zh)| bare(s).eq_ignore_ascii_case(bare(en)) || s == *zh).map_or(s, |(en, _)| *en)
 }
 
 /// 模型吐的對話框位置對回選單裡有的那幾個
@@ -1054,47 +1044,67 @@ fn snap_bubble(s: &str) -> &'static str {
     }
 }
 
-fn blank_panel() -> Value {
-    json!({"shot": "a medium shot", "what": "", "who": [], "line": "", "bubble": "top", "sfx": ""})
-}
-
-/// 模型輸出 → 剛好 n 格（多出來的不理、不夠的補空白）。一格的內容都沒有＝格式壞掉，回 None 讓呼叫的人重試。
+/// 拆鏡的格數和畫面都要完整。資料不齊時交給呼叫端重試，避免空白覆蓋原稿。
 pub fn parse_script(text: &str, n: usize) -> Option<Vec<Value>> {
-    use crate::director::json_in;
-    let m = json_in(text).or_else(|| {
-        // 偶爾直接吐陣列：包一層再讀
-        let i = text.find('[')?;
-        json_in(&format!("{{\"panels\":{}}}", &text[i..]))
+    use crate::director::{json_with, strip_think};
+    if !(1..=MAX_PANELS).contains(&n) { return None; }
+    let parsed = json_with(text, &["panels"]).or_else(|| {
+        // 有些模型只回傳陣列，可能另有 Markdown 圍欄。不要撿到單格物件或未完成的外層物件。
+        let clean = strip_think(text);
+        let raw = clean.trim().trim_matches('`').trim_start_matches("json").trim();
+        if !raw.starts_with('[') || !raw.ends_with(']') { return None; }
+        json_with(&format!("{{\"panels\":{raw}}}"), &["panels"])
     })?;
-    let arr = m.get("panels").and_then(Value::as_array)?;
+    let arr = parsed.get("panels")?.as_array()?;
+    if arr.len() != n { return None; }
     let get = |c: &Value, keys: &[&str]| -> String {
-        keys.iter().find_map(|k| c.get(*k)).map(|v| tx(v).trim().to_string()).unwrap_or_default()
+        keys.iter().find_map(|k| c.get(*k)?.as_str()).unwrap_or_default().trim().to_string()
+    };
+    // 舊版單行欄位也要保留模型偶爾回的多段文字，無法解析就重試。
+    let lettering = |c: &Value, keys: &[&str]| -> Option<String> {
+        match keys.iter().find_map(|k| c.get(*k)) {
+            None | Some(Value::Null) => Some(String::new()),
+            Some(Value::String(s)) => Some(s.trim().to_owned()),
+            Some(Value::Array(a)) => Some(a.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?.join(" ")),
+            _ => None,
+        }
     };
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let c = arr.get(i);
-        let Some(c) = c else {
-            out.push(blank_panel());
-            continue;
-        };
+    for c in arr {
         let what = get(c, &["what", "content", "description", "scene", "action"]);
+        if what.is_empty() { return None; }
         // who：名字清單（偶爾吐成一個字串「Lin, Ken」）；對不對得上角色卡由呼叫的人篩（panel_who）
         let who: Vec<String> = match c.get("who").or_else(|| c.get("characters")) {
             Some(Value::Array(a)) => a.iter().map(|v| tx(v).trim().to_string()).filter(|s| !s.is_empty()).collect(),
             Some(v) => tx(v).split([',', '、', '，']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             None => vec![],
         };
-        out.push(json!({
+        let mut card = json!({
             "shot": snap_shot(&get(c, &["shot", "framing"])),
             "what": what,
             "who": who,
-            "line": get(c, &["line", "dialogue", "speech"]),
+            "line": lettering(c, &["line", "dialogue", "speech"])?,
             "bubble": snap_bubble(&get(c, &["bubble", "bubble_at", "position"])),
-            "sfx": get(c, &["sfx", "sound", "onomatopoeia"]),
-        }));
+            "sfx": lettering(c, &["sfx", "sound", "onomatopoeia"])?,
+        });
+        for key in ["hard_tags", "soft_phrases"] {
+            let words = artist::suggested(&c[key]);
+            if !words.is_empty() { card[key] = json!(words); }
+        }
+        // 與原稿比對，改寫畫面後可暫停舊建議，手動修改的詞仍沿用。
+        let mut source = json!({});
+        for key in ["who", "hard_tags", "soft_phrases"] {
+            if card.get(key).is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty)) {
+                source[key] = card[key].clone();
+            }
+        }
+        if source.as_object().is_some_and(|v| !v.is_empty()) {
+            source["what"] = card["what"].clone();
+            card["word_source"] = source;
+        }
+        out.push(card);
     }
-    // 至少要有兩格真的有內容，不然就是模型沒照格式寫
-    (out.iter().filter(|c| has_scene(c)).count() >= 2 || (n < 2 && out.first().is_some_and(has_scene))).then_some(out)
+    Some(out)
 }
 
 // ================================================================ 存檔（跟導演台同一套寫法）
@@ -1276,7 +1286,7 @@ mod tests {
         let fill = fill_prompt(&p).unwrap().unwrap();
         assert!(fill.starts_with("在<image1>上加字，畫面其他部分保持不變。對話框寫黑色直排繁體中文："), "{fill}");
         assert!(fill.contains("右邊直長那格左上角的對話框寫「你的精氣，我全都要～」；") && fill.contains("左上那格右上角的對話框寫「等、等一下……！」。"), "{fill}");
-        assert!(fill.contains("在左下那格加上粉紅色手寫風格的大字日文狀聲詞「ズチュッ」。") && fill.ends_with("沒有用到的空白對話框拿掉，補成跟周圍一樣的畫面。"), "{fill}");
+        assert!(fill.contains("在左下那格配合畫風加上狀聲詞「ズチュッ」。") && fill.ends_with("沒有用到的空白對話框拿掉，補成跟周圍一樣的畫面。"), "{fill}");
         let quiet = json!({"layout": "L3", "panels": [{"what": "a girl"}, {"what": "a cat"}, {"what": "rain"}]});
         assert_eq!(fill_prompt(&quiet).unwrap(), None);
         assert!(!page_prompt(&quiet, ANIMA).unwrap().contains("speech bubble"), "整頁沒台詞就不要叫它畫對話框");
@@ -1333,7 +1343,7 @@ mod tests {
         let s = moss_page(&p).unwrap();
         assert!(s.starts_with("jgdxstyle. The image is a vertical full-color anime manga page divided into four horizontal panels"));
         assert!(s.contains("A pink-haired succubus. The first panel at the top shows a full-body view of the succubus riding the man; a white oval speech bubble at the top left of the panel contains the vertical black Traditional Chinese text \"你的精氣，我全都要～\"."));
-        assert!(s.contains("Japanese sound effect \"ズチュッ\""));
+        assert!(s.contains("sound effect \"ズチュッ\""));
         assert!(!s.contains("fourth panel"));
         assert!(s.ends_with("The page has a hot mood with saturated colors and clean anime line art."));
         assert!(moss_page(&json!({"layout": "L9"})).is_err());
@@ -1402,7 +1412,7 @@ mod tests {
             s.contains("The slanted large bottom panel shows a wide shot of she jumps; the character bursts out of the panel border"),
             "{s}"
         );
-        let (_, user) = script_messages(&p, "她跳起來");
+        let (_, user) = script_messages(&p, "她跳起來", crate::families::MOSS);
         assert!(user.contains("2. slanted large bottom panel / 最下面斜切的大格 (the character breaks out of the frame"), "{user}");
         // 只有被斜刀碰到的那幾格是斜的
         let q = free(
@@ -1584,11 +1594,45 @@ mod tests {
     fn custom_layout_feeds_the_script_prompt() {
         let mut p = custom(json!([{"h": 1, "cells": [1, 1]}]));
         p["cast"] = json!("A knight");
-        let (sys, user) = script_messages(&p, "她拔劍。");
+        let (sys, user) = script_messages(&p, "她拔劍。", crate::families::MOSS);
         assert!(sys.contains("Exactly 2 panel objects"), "{sys}");
         assert!(user.contains("two panels side by side"), "{user}");
         assert!(user.contains("1. right panel / 右邊那格"), "{user}");
         assert!(user.contains("她拔劍。"), "{user}");
+    }
+
+    #[test]
+    fn custom_framing_and_non_japanese_sound_work_in_both_page_modes() {
+        assert_eq!(snap_shot("Wide shot"),"a wide shot");
+        assert_eq!(snap_shot("EXTREME CLOSE-UP"),"an extreme close-up");
+        let mut p=blank("framing");
+        let input=json!({"panels":[{"shot":"from behind, through wet glass","what":"Rain falls.",
+            "sfx":"啪","line":["等等","快走"]}]});
+        p["panels"]=json!(parse_script(&input.to_string(),1).unwrap());
+        assert_eq!(p["panels"][0]["line"],"等等 快走");
+        for family in [crate::families::ANIMA,crate::families::MOSS] {
+            let page=page_prompt(&p,family).unwrap();
+            assert!(page.contains("from behind, through wet glass. Rain falls"));
+            assert!(!page.contains("Japanese sound") && !page.contains("pink hearts"));
+        }
+        let fill=fill_prompt(&p).unwrap().unwrap();
+        assert!(fill.contains("狀聲詞「啪」") && !fill.contains("日文"));
+        assert!(parse_script(r#"{"panels":[{"what":"rain","line":[{}]}]}"#,1).is_none());
+    }
+
+    #[test]
+    fn parse_script_requires_an_entire_storyboard() {
+        let raw = r#"[{"what":"one"},{"what":"two"}]"#;
+        assert_eq!(parse_script(raw, 2).unwrap()[1]["what"], "two");
+        let fenced = format!("<think>[1]</think>\n```json\n{raw}\n```");
+        assert_eq!(parse_script(&fenced, 2).unwrap()[0]["what"], "one");
+        let page = format!("{{\"panels\":{raw}}}");
+        for n in [0, 1, 3, MAX_PANELS + 1] { assert!(parse_script(&page, n).is_none()); }
+        for invalid in [json!({}), json!(null), json!(["foo"]), json!("  "), json!(1)] {
+            let partial = json!({"panels":[{"what":"one"},{"what":"two"},{"what":invalid}]});
+            assert!(parse_script(&partial.to_string(), 3).is_none());
+        }
+        assert!(parse_script(&format!("{{\"panels\":{raw}"), 2).is_none());
     }
 
     #[test]
@@ -1603,7 +1647,7 @@ mod tests {
         assert!(s.contains("Lin (lin_v1): A tall woman with long silver hair and red eyes. Ken. A black cat sleeps on the bed."), "{s}");
         assert!(!s.contains("ignored"));
         assert_eq!(char_names(&p), vec!["Lin", "Ken"]);
-        let (sys, user) = script_messages(&p, "她拔劍。");
+        let (sys, user) = script_messages(&p, "她拔劍。", crate::families::MOSS);
         assert!(sys.contains("\"who\""), "{sys}");
         assert!(user.contains("Named characters: Lin, Ken"), "{user}");
         // who 只留角色卡上的名字（大小寫不拘、不重複）；模型吐成字串也讀得懂

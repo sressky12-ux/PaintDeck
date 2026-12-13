@@ -82,6 +82,7 @@
   #page-gen.stage-split #win:has(#gummy:not([hidden])) .boot .tape { display:none; }
 }
 #studioVolume { max-width:14rem; }
-.unit:has(#page-gen.on.stage-split) { max-width:2160px; }
+/* 桌面版沿用 app.css 的全寬外框，只有瀏覽器版限制閱讀寬度。 */
+html:not(.app) .unit:has(#page-gen.on.stage-split) { max-width:2160px; }
 #page-gen.stage-split #strip .new { animation-duration: .32s; }
 #page-gen.stage-split .stage-side-tabs > button:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }

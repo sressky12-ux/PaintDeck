@@ -587,6 +587,13 @@
     "note": "MOSS 快速（8 步 DMD 加速 LoRA，lodestones 的 lora_latest）"
   },
   {
+    "path": "loras/snapref_v3_fp8.safetensors",
+    "size": 391988064,
+    "sha256": "453284ed07ca4ffc3e7f51ab1f141d8f08c8cd5e4341fdc74f65a292c209bec8",
+    "url": "https://huggingface.co/0ppxnhximxr/snapref-v3/resolve/b956e7786a0fe55ce3f02178dcb75015c2369932/snapref_v3_fp8.safetensors",
+    "note": "Anima SnapRef v3 FP8，雙角色與角色／畫風混合。授權見 https://huggingface.co/0ppxnhximxr/snapref-v3"
+  },
+  {
     "path": "snapref_moss/snapref_moss_v1_pre1_fp8.safetensors",
     "size": 188261888,
     "sha256": "b16bf3e9b7770bcb98caa2cfc5b565465b92d30857f518d9071ed923803baf80",

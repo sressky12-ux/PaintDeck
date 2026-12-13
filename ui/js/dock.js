@@ -185,10 +185,10 @@ export function mountDock(page, spec) {
     window.addEventListener("resize", position, { signal: events.signal });
     window.addEventListener("scroll", position, { signal: events.signal, capture: true });
     document.addEventListener("pointerdown", (e) => {
-      if (!pop.contains(e.target) && !button.contains(e.target)) closeCaps();
+      if (!pop.contains(e.target) && !button.contains(e.target) && !e.target.closest?.("#lgDialog")) closeCaps();
     }, { capture: true, signal: events.signal });
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !document.querySelector(".modal:not([hidden])")) {
+      if (e.key === "Escape" && !document.querySelector(".modal:not([hidden]), dialog[open]")) {
         e.preventDefault(); e.stopImmediatePropagation(); closeCaps();
       }
     }, { capture: true, signal: events.signal });

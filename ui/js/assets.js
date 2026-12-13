@@ -26,7 +26,10 @@ const TEXT_KINDS = new Set(["frame", "outfit", "prop", "fx", "sound"]);
 let items = [];        // /api/lib 的全部（含整套設定、片段）
 let kind = "all";      // 目前的分類晶片
 let cur = null;        // 編輯中的那一筆（新的還沒存：id 是 null）
-let loaded = false;
+let loaded = false, loadSeq = 0, fetching;
+function notifyAssets() {
+  document.dispatchEvent?.(new Event("assets-updated"));
+}
 let busy = false;
 
 // 檔案操作也會先存表單；同一段操作完成前固定編輯對象和欄位。
@@ -42,7 +45,9 @@ async function editAction(action) {
   finally {
     // 存表單成功、後續上傳失敗時，也要保留已取得的 id 與伺服器清理後的內容。
     if (cur !== initial) {
+      ++loadSeq;
       fill();
+      notifyAssets();
       if (cur) showUnverified(cur.unverified || []);
     }
     controls.forEach((e, i) => { e.disabled = disabled[i]; });
@@ -55,22 +60,27 @@ const thumbUrl = (it) => (it.has_thumb ? `/api/lib/${it.id}/thumb?v=${Math.round
 const splitList = (s) => s.split(/[,，、\n]/).map((t) => t.trim()).filter(Boolean);
 
 export async function load() {
-  try { items = await api("/api/lib"); loaded = true; } catch (e) { return toast("讀不到資產庫：" + e.message, "err"); }
+  const seq = ++loadSeq;
+  try { const data = await api("/api/lib"); if (seq !== loadSeq) return; items = data; loaded = true; } catch (e) { return toast("讀不到資產庫：" + e.message, "err"); }
   paint();
+  notifyAssets();
 }
 
 /** 給其他頁用（抽屜）：只要資產，不要整套設定 */
 export async function list() {
-  if (!loaded) await load();
+  if (!loaded) {
+    fetching ||= load().finally(()=>{ fetching = null; });
+    await fetching;
+  }
   return items;
 }
 
 export function show() { load(); }
 
 // ---------------------------------------------------------------- 左邊：分類、搜尋、卡片
-function paintKinds() {
+function paintKinds(subset) {
   const box = F("asKinds");
-  const count = (k) => items.filter((x) => k === "all" || x.kind === k).length;
+  const count = (k) => subset.filter((x) => k === "all" || x.kind === k).length;
   box.replaceChildren(...[["all", "全部"], ...KINDS].map(([k, name]) =>
     el("button", { class: "chip" + (kind === k ? " on" : ""), type: "button", role: "tab", "aria-selected": String(kind === k),
       onclick: () => { kind = k; paint(); } }, name, ` ${count(k)}`)));
@@ -79,27 +89,60 @@ function paintKinds() {
 const hay = (it) => [it.name, it.folder, ...(it.tags || []), it.note, it.data?.look_zh, it.data?.look_en, it.data?.text, it.data?.prompt,
   ...(it.data?.tags_anima || [])].join("\n").toLowerCase();
 
+let onlyFav = false, snapshot = "", folderKey = "";
+function updateDirty() {
+  const dirty = !!cur && JSON.stringify(collect()) !== snapshot;
+  F("asDirty").textContent = dirty ? "未儲存" : "";
+  return dirty;
+}
+function leaveEditor() {
+  return !busy && (!updateDirty() || confirm("還有未儲存的修改。要放棄修改並離開嗎？"));
+}
+export function matches(it, term) {
+  return !term || hay(it).includes(term);
+}
+
 function paint() {
-  paintKinds();
+  const folders = [...new Set(items.map(it=>it.folder || ""))].sort((a,b)=>a.localeCompare(b,"zh-TW"));
+  const folder = F("asFolderFilter");
+  const key = JSON.stringify(folders);
+  if (key !== folderKey) {
+    const old = folder.value;
+    folderKey = key;
+    folder.replaceChildren(el("option",{value:""},"全部資料夾"),
+      ...folders.map(name=>el("option",{value:"/"+name},name || "未分類")));
+    folder.value = folders.some(name=>"/"+name === old) ? old : "";
+  }
   const q = F("asQ").value.trim().toLowerCase();
-  const shown = items.filter((x) => (kind === "all" || x.kind === kind) && (!q || hay(x).includes(q)));
-  F("asTotal").textContent = shown.length ? String(shown.length) : "";
+  const subset = items.filter(x=>(!onlyFav || x.fav) && (!folder.value || folder.value === "/"+(x.folder || "")) && matches(x,q));
+  paintKinds(subset);
+  const sort = F("asSort").value;
+  const shown = subset.filter(x=>kind==="all" || x.kind===kind).sort((a,b)=>
+    sort==="name" ? a.name.localeCompare(b.name,"zh-TW",{numeric:true}) :
+    (sort==="fav" && Number(!!b.fav)-Number(!!a.fav)) || (b.updated||0)-(a.updated||0));
+  F("asTotal").textContent = shown.length + " / " + items.length;
   const g = F("asGrid");
-  g.replaceChildren(...shown.map((it) => el("div", { class: "card pick as-card" + (cur?.id === it.id ? " on" : ""), onclick: () => open(it) },
-    el("div", { class: "ph", style: thumbUrl(it) ? `background-image:url("${thumbUrl(it)}")` : undefined }, thumbUrl(it) ? "" : it.kind==="set" ?
+  g.replaceChildren(...shown.map((it) => el("div", { class: "card pick as-card" + (cur?.id === it.id ? " on" : ""), tabindex:"0", onkeydown:e=>{if(e.target===e.currentTarget && (e.key==="Enter"||e.key===" ")){e.preventDefault();open(it);}}, onclick: () => open(it) },
+    el("div", { class: "ph", style: thumbUrl(it) ? `background-image:url("${thumbUrl(it)}")` : undefined }, thumbUrl(it) ? "" : it.data?.images?.[0]?.file ? el("img",{loading:"lazy",alt:"",src:fileUrl(it.data.images[0].file)}) : it.kind==="set" ?
       el("div",{class:"rc-cover"},el("strong",{},it.data?.recipe?"配方 #"+it.id:"整套 #"+it.id),el("span",{},(it.data?.model||it.family||"通用").split(/[\\/]/).pop().replace(/\.safetensors$/i,"")),el("span",{},(it.data?.width||"—")+" × "+(it.data?.height||"—"))) : KIND_NAME[it.kind] || it.kind),
     el("div", { class: "bd" },
       it.kind==="set"?el("button",{class:"akey sm rc-use",type:"button",onclick:e=>{e.stopPropagation();recipes.fromAI(it.id);}},"到生成頁套用"):null,
       el("div", { class: "t" }, (it.fav ? "★ " : "") + it.name),
       el("div", { class: "row wrap as-tags" }, el("span", { class: "badge-s" }, KIND_NAME[it.kind] || it.kind),
         ...(it.tags || []).slice(0, 3).map((t) => el("span", { class: "muted sm" }, "#" + t)))))));
-  if (!shown.length) g.append(el("div", { class: "empty-span muted sm pad" }, items.length ? "沒有符合的資產" : "還沒有資產：按右上「＋ 新增」"));
+  if (!shown.length) g.append(el("div",{class:"empty-span muted sm pad"},items.length ? "沒有符合的資產 " : "按「新增資產」建立第一筆資料",
+    items.length ? el("button",{type:"button",onclick:()=>{
+      kind="all"; F("asQ").value=folder.value="";
+      if (onlyFav) F("asOnlyFav").onclick(); else paint();
+    }},"清除篩選") : null));
 }
 
 // ---------------------------------------------------------------- 右邊：編輯區
 function open(it) {
   if (busy) return;
   if (!MEDIA.has(it.kind)) return library.edit(it);  // 整套設定、片段：沿用提示詞庫的編輯窗
+  if (!leaveEditor()) return;
+  F("asEdit").scrollTop = 0;
   cur = structuredClone(it);
   fill();
 }
@@ -107,13 +150,16 @@ function open(it) {
 function newOne() {
   if (busy) return;
   if (kind === "set" || kind === "snippet") return library.saveDialog({ kind });
+  if (!leaveEditor()) return;
+  F("asEdit").scrollTop = 0;
   cur = { id: null, kind: MEDIA.has(kind) ? kind : "char", name: "", folder: "", tags: [], fav: 0, note: "", data: {} };
   fill();
   F("asName").focus();
 }
 
 function fill() {
-  F("asEmpty").hidden = !!cur;
+  F("asEditBar").hidden = !cur;
+  F("asEdit").closest?.(".as-wrap")?.classList.toggle("editing",!!cur);
   F("asForm").hidden = !cur;
   if (!cur) return paint();
   const d = cur.data || {};
@@ -137,6 +183,9 @@ function fill() {
   paintLoras();
   paintCard();
   byKind();
+  snapshot = JSON.stringify(collect());
+  updateDirty();
+  F("asEditing").textContent = cur.name || "新增資產";
   paint();
 }
 
@@ -151,7 +200,7 @@ function paintLoras() {
     el("input", { type: "number", min: -2, max: 3, step: 0.05, value: l.strength ?? 0.8, "aria-label": "強度",
       onchange: (e) => { l.strength = Math.min(3, Math.max(-2, +e.target.value || 0)); e.target.value = l.strength; } }),
     el("input", { type: "text", value: l.trigger || "", placeholder: "觸發詞（可空）", "aria-label": "觸發詞", oninput: (e) => { l.trigger = e.target.value; } }),
-    el("button", { type: "button", class: "icon", title: "解除綁定", onclick: () => { list.splice(i, 1); paintLoras(); } }, "✕"))));
+    el("button", { type: "button", class: "icon", title: "解除綁定", onclick: () => { list.splice(i, 1); paintLoras(); updateDirty(); } }, "✕"))));
 }
 
 function bindLora(l) {
@@ -161,7 +210,7 @@ function bindLora(l) {
   if (list.some((x) => x.name === l.name)) return toast("這個 LoRA 已經綁了");
   if (list.length >= 4) return toast("一個角色最多綁 4 個 LoRA", "err");
   list.push({ name: l.name, strength: 0.8, trigger: (l.triggers || []).map((t) => String(t).replace(/[,\s]+$/, "")).filter(Boolean).join(", ") });
-  paintLoras();
+  paintLoras(); updateDirty();
   toast("綁好了，記得按「存檔」", "ok");
 }
 
@@ -178,6 +227,7 @@ function byKind() {
 function paintImgs() {
   const box = F("asImgs");
   const imgs = cur.data?.images || [];
+  F("asImageCount").textContent = imgs.length + " 張";
   box.replaceChildren(...imgs.map((im) => el("div", { class: "as-img" },
     el("img", { src: fileUrl(im.file), alt: "", loading: "lazy" }),
     el("select", { "aria-label": "用途", onchange: (e) => { im.role = e.target.value; } },
@@ -357,6 +407,16 @@ export function init() {
   F("asLayout").replaceChildren(...LAYOUT.map(([k, name]) => el("label", {}, el("span", { class: "sub" }, name), el("input", { type: "text", id: "asL_" + k }))));
   F("asKind").onchange = byKind;
   F("asQ").oninput = paint;
+  F("asFolderFilter").onchange = F("asSort").onchange = paint;
+  F("asOnlyFav").onclick = () => {
+    onlyFav = !onlyFav;
+    F("asOnlyFav").setAttribute("aria-pressed",String(onlyFav));
+    F("asOnlyFav").textContent = onlyFav ? "★ 置頂" : "☆ 置頂";
+    paint();
+  };
+  F("asBack").onclick = () => { if (leaveEditor()) { cur = null; fill(); F("asQ").focus(); } };
+  F("asForm").addEventListener("input",updateDirty);
+  F("asForm").addEventListener("change",updateDirty);
   F("asNew").onclick = newOne;
   F("asSave").onclick = () => save();
   F("asDel").onclick = del;
@@ -364,13 +424,21 @@ export function init() {
   F("asImgUp").onclick = async () => {
     if (busy || !cur) return;
     const target = cur, role = F("asRole").value;
-    const f = await pickFile();
-    if (!f || cur !== target) return;
+    const files = await pickFile("image/*",true);
+    if (!files?.length || cur !== target) return;
     await editAction(async () => {
       const it = await saveCurrent(true);
       if (!it) return;
-      const r = await uploadFile(f);
-      await attach(it, { input: r.name, role });
+      let ok = 0;
+      const failed = [];
+      for (const f of files) {
+        try {
+          const r = await uploadFile(f);
+          await attach(it, { input: r.name, role });
+          ok++;
+        } catch (e) { failed.push(f.name + " " + e.message); }
+      }
+      toast("已加入 " + ok + " / " + files.length + " 張" + (failed.length ? "，失敗：" + failed.join("、") : ""),failed.length ? "err" : "ok");
     });
   };
   // 角色設定圖工坊：做完存回這個角色，再重讀這一筆
@@ -396,9 +464,19 @@ export function init() {
 
 /** 圖庫、燈箱、生成結果的「存成資產」：小視窗二選一（新資產／加到現有資產），圖由後端從圖庫複製（只收使用者自己選的這張） */
 export async function saveFromGallery(rec) {
+  if (F("asSaveGo").disabled) return;
   await list();
   const media = items.filter((x) => MEDIA.has(x.kind) && x.kind !== "shot");
-  F("asSaveTarget").replaceChildren(...media.map((x) => el("option", { value: x.id }, KIND_NAME[x.kind], `・${x.name}`)));
+  const search = F("asSaveSearch"), target = F("asSaveTarget");
+  search.value = "";
+  search.oninput = () => {
+    const old = target.value;
+    const filtered = media.filter(it=>matches(it,search.value.trim().toLowerCase()));
+    target.replaceChildren(...filtered.map(x=>el("option",{value:x.id},KIND_NAME[x.kind]," · ",x.folder ? x.folder+" / " : "",x.name)));
+    if (filtered.some(x=>String(x.id)===old)) target.value = old;
+    if (!filtered.length) target.append(el("option",{value:"",disabled:true},"沒有符合的資產"));
+  };
+  search.oninput();
   F("asSaveName").value = "";
   const old = $("input[name=asSaveTo][value=old]");
   old.disabled = !media.length;
@@ -407,23 +485,42 @@ export async function saveFromGallery(rec) {
   openModal("#asSaveModal");
   F("asSaveName").focus();
   F("asSaveGo").onclick = async () => {
-    if (busy) return;
+    if (busy || F("asSaveGo").disabled) return;
     const toOld = old.checked;
+    if (toOld && !target.value) return toast("請先選擇要加入的資產", "err");
     const role = F("asSaveRole").value;
     const name = F("asSaveName").value.trim();
     if (!toOld && !name) { F("asSaveName").focus(); return toast("新資產要有名字", "err"); }
     F("asSaveGo").disabled = true;
     try {
-      const id = toOld ? +F("asSaveTarget").value : (await api("/api/lib", { json: { kind: F("asSaveKind").value, name, data: {} } })).id;
+      let id = +target.value;
+      if (!toOld) {
+        const created = await api("/api/lib", { json: { kind: F("asSaveKind").value, name, data: {} } });
+        id = created.id;
+        // 複製圖片失敗後重試，沿用已建立的資產。
+        media.unshift(created);
+        search.value = "";
+        search.oninput();
+        target.value = String(id);
+        old.disabled = false;
+        old.checked = true;
+        syncSaveTo();
+        if (!items.some(x=>x.id===id)) items.unshift(created);
+        paint();
+        notifyAssets();
+      }
       const r = await api(`/api/assets/${id}/file`, { json: { gallery_id: rec.id, role } });
       closeModal("#asSaveModal");
       await load();
       // 這個小視窗也可能從別頁開啟；只同步檔案，不蓋掉編輯區未儲存的文字／用途。
       if (!busy && cur?.id === r.id) {
+        const dirty = updateDirty();
         const roles = new Map((cur.data.images || []).map((im) => [im.file, im.role]));
         cur.data.images = (r.data.images || []).map((im) => ({ ...im, role: roles.get(im.file) || im.role }));
         cur.data.audio = r.data.audio;
         paintImgs(); paintAudio();
+        if (!dirty) snapshot = JSON.stringify(collect());
+        updateDirty();
       }
       toast(`已存進資產庫：${KIND_NAME[r.kind]}「${r.name}」（${r.data.images?.length || 0} 張圖）`, "ok");
     } catch (e) { toast(e.message, "err"); } finally { F("asSaveGo").disabled = false; }
@@ -434,4 +531,68 @@ function syncSaveTo() {
   const toOld = $("input[name=asSaveTo][value=old]").checked;
   F("asSaveNew").hidden = toOld;
   F("asSaveOld").hidden = !toOld;
+}
+
+// 只挑圖，依點選順序回傳。套用整份設定由 assetdrawer.js 負責。
+export async function pickReferenceAssets(limit, replace = false) {
+  if (limit < 1) return [];
+  const roleNames = Object.fromEntries(ROLES);
+  const all = (await list()).flatMap(it => (it.data?.images || []).filter(im => im.file)
+    .map(im => ({ it, file: im.file, role: roleNames[im.role] || "圖片" })));
+  const selected = new Set();
+  const q = el("input", {type:"search", placeholder:"搜尋名稱、標籤或圖片用途", "aria-label":"搜尋圖片", autofocus:true});
+  const kind = el("select", {"aria-label":"資產分類"}, el("option",{value:""},"所有分類"),
+    ...KINDS.filter(([k])=>all.some(x=>x.it.kind===k)).map(([k,name])=>el("option",{value:k},name)));
+  const grid = el("div",{class:"ap-grid"});
+  const accept = el("button",{type:"button",class:"akey go"});
+  const count = el("span",{"aria-live":"polite"});
+  const clear = el("button",{type:"button",onclick:()=>{selected.clear();refresh();}},"清除選取");
+  const dialog = el("dialog",{class:"asset-picker","aria-label":"從資產庫挑圖"},
+    el("header",{},el("strong",{},"從資產庫挑圖"),el("button",{type:"button","aria-label":"關閉",onclick:()=>dialog.close()},"×")),
+    el("div",{class:"ap-filter"},q,kind),grid,
+    el("footer",{},count,clear,accept));
+  let buttons = [];
+  function refresh() {
+    const order = [...selected];
+    for (const [x,b,mark] of buttons) {
+      const i = order.indexOf(x);
+      b.setAttribute("aria-pressed",String(i >= 0));
+      mark.textContent = i >= 0 ? String(i+1) : "";
+      b.disabled = limit > 1 && i < 0 && order.length >= limit;
+    }
+    count.textContent = "已選 " + selected.size + " / " + limit;
+    accept.textContent = replace ? "換圖" : "只加入圖片";
+    accept.disabled = clear.disabled = !selected.size;
+  }
+  function filter() {
+    const term = q.value.trim().toLowerCase();
+    buttons = [];
+    grid.replaceChildren();
+    for (const x of all) {
+      if (kind.value && x.it.kind !== kind.value || !(hay(x.it)+"\n"+x.role).includes(term)) continue;
+      const mark = el("span",{class:"ap-index"});
+      const b = el("button",{type:"button",title:x.it.name+" · "+x.role,onclick:()=>{
+        if (selected.has(x)) selected.delete(x);
+        else { if (limit === 1) selected.clear(); selected.add(x); }
+        refresh();
+      }},el("img",{loading:"lazy",src:fileUrl(x.file),alt:""}),mark,
+        el("strong",{},x.it.name),el("small",{},(KIND_NAME[x.it.kind] || "")+" · "+x.role));
+      grid.append(b);
+      buttons.push([x,b,mark]);
+    }
+    if (!buttons.length) grid.append(el("p",{},all.length ? "找不到符合的圖片" : "資產庫還沒有圖片"));
+    grid.scrollTop = 0;
+    refresh();
+  }
+  q.oninput = kind.onchange = filter;
+  filter();
+  return new Promise(resolve=>{
+    accept.onclick = () => dialog.close("pick");
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "pick" ? [...selected].map(x=>({id:x.it.id,file:x.file})) : []);
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }

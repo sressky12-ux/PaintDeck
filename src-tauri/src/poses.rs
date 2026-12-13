@@ -437,8 +437,6 @@ impl Pose {
     }
 }
 
-/// 模型拿來代替性行為的委婉字：Anima 的 tag 裡出現就拿掉（助手那邊另外用 logit_bias 擋，見 pe::SOFT_WORDS）
-const SOFT_TAGS: [&str; 7] = ["intimate", "intimacy", "sensual", "suggestive", "tasteful", "implied", "lovemaking"];
 /// 「這是哪一個體位」的 tag：跟使用者要的體位不同就拿掉（9B 把乳交寫成 missionary）。fellatio、handjob 這種動作會跟體位一起出現，不放
 const POSITION_TAGS: [&str; 15] = [
     "missionary", "cowgirl position", "reverse cowgirl position", "doggystyle", "prone bone", "mating press", "piledriver (sex)",
@@ -461,7 +459,7 @@ impl Pose {
     }
 
     /// 助手寫完的 Anima 提示詞照這個體位補正：缺的人數、sex、姿勢 tag 補在品質／評級後面；
-    /// 跟體位打架的人數 tag、別的體位 tag、軟詞拿掉。回傳（新提示詞, 補了什麼, 拿掉什麼）。評級交給 pe::fix_anima_tags
+    /// 只移除和姿勢、人數或地點衝突的 tag。回傳（新提示詞, 補了什麼, 拿掉什麼）。評級交給 pe::fix_anima_tags
     pub fn fix_anima(&self, prompt: &str) -> (String, Vec<String>, Vec<String>) {
         self.fix_anima_at(prompt, false)
     }
@@ -485,7 +483,7 @@ impl Pose {
         }
         let low_want: Vec<String> = want.iter().map(|t| t.to_lowercase()).collect();
         let clash = |k: &str| {
-            if SOFT_TAGS.contains(&k) || (POSITION_TAGS.contains(&k) && !low_want.iter().any(|w| w == k)) {
+            if POSITION_TAGS.contains(&k) && !low_want.iter().any(|w| w == k) {
                 return true;
             }
             // 乳交、口交、手交這種不插入的：sex、vaginal 會讓 Anima 另外畫一根插進去（2026-10-28 AI 改寫的乳交畫出兩根）
@@ -756,6 +754,18 @@ mod tests {
     }
 
     #[test]
+    fn pose_correction_keeps_descriptive_tags() {
+        let poses = Poses::load(&res());
+        let pose = poses.get("paizuri").unwrap();
+        let tags = "intimate, intimacy, sensual, suggestive, tasteful, implied, lovemaking";
+        let (out, _, removed) = pose.fix_anima(tags);
+        for word in tags.split(", ") {
+            assert!(out.split(", ").any(|tag| tag == word), "{out}");
+            assert!(!removed.iter().any(|tag| tag == word), "{removed:?}");
+        }
+    }
+
+    #[test]
     fn fix_anima_puts_the_act_back() {
         let p = Poses::load(&res());
         // 2026-10-28 擂台 huihui9b 把「乳交」寫成這樣（原文節錄）
@@ -763,7 +773,8 @@ mod tests {
         let (s, added, removed) = pz.fix_anima("masterpiece, best quality, score_7, sensitive, 1girl, solo, long hair, 1boy, hetero, sex, missionary, lying, on back, intimate, cock, pussy, Her breasts squeeze his cock.");
         assert!(s.starts_with("masterpiece, best quality, score_7, sensitive, paizuri, "), "{s}");
         assert!(added.contains(&"paizuri".to_string()));
-        for t in ["solo", "missionary", "intimate"] {
+        assert!(s.contains("intimate"), "{s}");
+        for t in ["solo", "missionary"] {
             assert!(removed.contains(&t.to_string()), "{t} 該拿掉：{removed:?}");
         }
         assert!(s.ends_with("Her breasts squeeze his cock."), "句子要留著：{s}");

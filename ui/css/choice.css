@@ -1,0 +1,91 @@
+/* 與衣姿共用，缺少繪匣主題變數時採用淺色機身。 */
+.pick-native {display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;flex:1 1 auto}
+.pick-native > select {min-width:0;flex:1 1 auto;text-overflow:ellipsis}
+.pick-native > .pick-native-button {flex:none;white-space:nowrap;padding-inline:8px;min-height:27px}
+.pick-native:has(> select[hidden]) {display:none}
+.toolbar .pick-native {flex:0 1 auto;max-width:min(295px,100%)}
+.llm-routes .pick-native > select {width:0}
+@media (min-width:641px) {
+  .llm-routes:has(.pick-native) {table-layout:fixed}
+  .llm-routes:has(.pick-native) th:nth-child(2) {width:36%}
+  .llm-routes:has(.pick-native) th:nth-child(3) {width:30%}
+}
+@media (max-width:500px) {
+  .llm-routes:has(.pick-native) tr {grid-template-columns:minmax(0,1fr)}
+}
+.pick-field {display:flex;align-items:stretch;gap:7px;min-width:0}
+.pick-field > input[type=text], .le-tags .pick-field input[type=text] {flex:1 1 0;width:0;min-width:0}
+.le-tags .pick-field {flex:1 1 230px}
+button.pick-button {
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;flex:none;
+  padding:5px 11px;min-height:31px;border:1px solid var(--field-line,#b9ad92);
+  background:var(--key,#efe8d6);color:var(--label,#3b3428);
+  border-radius:5px;box-shadow:0 2px var(--key-side,#b5aa8f);
+  font:700 13px/1.3 var(--f-ui,system-ui);white-space:nowrap;cursor:pointer
+}
+button.pick-button::after {
+  content:"";width:6px;height:6px;transform:translateY(-2px) rotate(45deg);border:solid currentColor;border-width:0 2px 2px 0
+}
+button.pick-button:disabled {opacity:.6;cursor:default}
+button.pick-button:not(:disabled):hover {border-color:var(--acc,#e6742c);filter:brightness(1.06)}
+button.pick-button:not(:disabled):active {transform:translateY(1px);box-shadow:none}
+.pick-dialog :is(button,input):focus-visible,button.pick-button:focus-visible {outline:2px solid var(--label,#443621);outline-offset:2px}
+.model-choice {
+  grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);gap:7px;min-width:0;
+  padding:11px 12px 9px;border:1px solid var(--field-line);border-left:4px solid var(--acc);
+  border-radius:6px;background:var(--case);container-type:inline-size
+}
+.model-choice > label, .ac-grid .model-choice > label {display:block;color:var(--label);font-weight:700;font-size:14px;line-height:1.25}
+.model-choice input[type=text] {font:14px/1.35 var(--f-data);min-height:36px}
+.model-choice button.pick-fetch {background:var(--acc);color:#201811;border-color:transparent;box-shadow:0 2px 0 #50320d55;padding-inline:15px;min-height:36px}
+.model-choice button.pick-fetch[aria-busy=true]::after {display:none}
+.pick-note {font-size:12px;color:var(--label-dim);line-height:1.5;overflow-wrap:anywhere}
+.pick-note[data-state=error] {color:var(--err)}
+.pick-note[data-state=ok] {color:var(--ok)}
+#agApiModal .ap-key {grid-column:1/-1}
+#llmForm,#llmForm > *,.ac-grid.two {min-width:0}
+#llmForm .llm-f:not(.wide) {flex:1 1 165px}
+#lfMsg:empty {display:none}
+@container (max-width:435px) {
+  .model-choice .pick-field {flex-wrap:wrap}
+  .model-choice .pick-field input[type=text] {flex-basis:100%;width:100%}
+  .model-choice button.pick-fetch {flex:auto}
+}
+#cbDesk .cm-line .cm-sfx-row {grid-column:auto;gap:4px;min-width:0}
+#cbDesk .cm-sfx-row .pick-button {min-height:29px;padding:3px 7px;gap:5px;font-size:12px}
+#cbDesk .cm-sfx-row .cm-sfx {padding-inline:5px}
+.pick-dialog {
+  position:fixed;inset:0;margin:auto;width:min(552px,calc(100vw - 28px));max-width:none;
+  max-height:min(680px,calc(100dvh - 36px));box-sizing:border-box;
+  border:1px solid var(--groove,#b8ad98);border-radius:12px;
+  background:var(--case,#ede7d7);color:var(--label,#332e27);padding:0;
+  box-shadow:0 22px 80px #0006,0 3px 12px #0003;
+  font:14px/1.5 var(--f-ui,system-ui);text-align:left;overflow:auto;overscroll-behavior:contain
+}
+.pick-dialog[open] {display:flex;flex-direction:column}
+.pick-dialog:not([open]),.pick-dialog [hidden] {display:none}
+.pick-dialog::backdrop {background:#100f0cc2}
+.pick-dialog .pick-head,.pick-dialog .pick-foot {display:flex;align-items:center;flex:none;gap:10px;padding:12px 17px}
+.pick-dialog .pick-head {padding-block:13px 10px}
+.pick-head strong {font-size:18px;font-weight:800}
+.pick-count {font:bold 14px/1.35 var(--f-data,monospace);background:var(--screen,#111812);color:var(--ph-amber,#ffb547);border-radius:3px;padding:2px 7px;font-variant-numeric:tabular-nums}
+.pick-dialog button {cursor:pointer;color:inherit;padding:6px 10px;border:1px solid var(--field-line,#b9ad92);background:var(--key,#f9f4e8);border-radius:5px;font:600 13px/1.4 var(--f-ui,system-ui)}
+.pick-dialog .pick-close {margin-left:auto;min-width:33px;min-height:33px;padding:0;font-size:21px;line-height:1;background:none;border-color:transparent}
+.pick-dialog button:hover {border-color:var(--acc,#e6742c)}
+.pick-dialog input.pick-search {display:block;box-sizing:border-box;width:calc(100% - 36px);flex:none;margin:2px 18px 10px;padding:9px 11px;
+  color:inherit;border:1px solid var(--field-line,#b9ad92);background:var(--field,#fffaf1);border-radius:5px;font:15px/1.4 var(--f-ui,system-ui);min-height:40px}
+.pick-dialog input.pick-search:focus {outline:2px solid var(--acc,#e6742c);outline-offset:0}
+.pick-current {margin:1px 18px 10px;color:var(--label-dim,#5b5140);font-size:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:none}
+.pick-list,.pick-empty {border-block:1px solid var(--groove,#cec4ae);background:var(--field,#fffaf1)}
+.pick-list {overflow:auto;overscroll-behavior:contain;min-height:54px;max-height:49dvh;scrollbar-gutter:stable}
+.pick-option {display:flex;align-items:center;gap:12px;padding:10px 18px;border-inline-start:4px solid transparent;cursor:pointer;min-height:40px;box-sizing:border-box}
+.pick-option + .pick-option {border-top:1px solid var(--groove,#dcd4c3)}
+.pick-raw {font-family:var(--f-data,monospace);overflow-wrap:anywhere;white-space:pre-wrap}
+.pick-current .pick-raw {white-space:nowrap}
+.pick-option.active {border-inline-start-color:var(--acc,#e6742c);background:color-mix(in srgb,var(--acc,#e6742c) 17%,transparent)}
+.pick-option:hover {background:color-mix(in srgb,var(--acc,#e6742c) 27%,transparent)}
+.pick-tick {font:bold 17px/1 system-ui;color:var(--ok,#176338);margin-left:auto}
+.pick-empty {font-size:14px;text-align:center;padding:28px 12px}
+.pick-foot {justify-content:flex-end;flex-wrap:wrap}
+.pick-keys {margin-right:auto;font-size:12px;color:var(--label-dim,#5f533f)}
+@media(max-width:470px),(max-height:400px){.pick-keys {display:none}.pick-dialog .pick-head,.pick-dialog .pick-foot{padding-block:7px}}

@@ -8,7 +8,8 @@ use super::api_director::{job_image, random_seed, wait_job};
 use super::api_gen::submit_jobs;
 use super::run_registry::{spawn_guarded, RunGuard, RunRegistry};
 use super::{bad, blocking, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
-use crate::comic::{self as c, Store};
+use crate::agent as ag;
+use crate::comic::{self as c, artist, Store};
 use crate::comic_panels as c_p;
 use crate::director::tx;
 use crate::families::{self, MOSS};
@@ -62,7 +63,7 @@ pub async fn meta() -> ApiResult {
         .map(|(id, zh, _, slots)| json!({"id": id, "name": zh, "slots": slots.iter().map(|s| s.1).collect::<Vec<_>>()}))
         .collect();
     let pairs = |v: &[(&str, &str)]| v.iter().map(|(en, zh)| json!([en, zh])).collect::<Vec<_>>();
-    ok(json!({"layouts": layouts, "custom": {"id": "custom", "max_rows": 6, "max_cells": 4, "max_panels": c::MAX_PANELS, "max_insets": c::MAX_INSETS},
+    ok(json!({"artist":true, "panel_words":true, "layouts": layouts, "custom": {"id": "custom", "max_rows": 6, "max_cells": 4, "max_panels": c::MAX_PANELS, "max_insets": c::MAX_INSETS},
               "shots": pairs(c::SHOTS), "bubbles": pairs(c::BUBBLES)}))
 }
 
@@ -110,9 +111,7 @@ pub async fn project_save(State(app): State<Shared>, Body(b): Body) -> ApiResult
     let _guard = app.comic.lock.lock().await;
     if app.comic.running(&id) { return Err(bad("作品正在處理，請等完成後再存檔")); }
     let mut p = load(&app, &id)?;
-    if let Some(rev) = b["revision"].as_f64() {
-        if p["updated"].as_f64() != Some(rev) { return Err(bad("另一個視窗已更新作品，請保留目前文字再重新載入")); }
-    }
+    check_revision(&p, &b)?;
     for k in EDITABLE {
         if let Some(v) = b.get(k) {
             p[k] = v.clone();
@@ -124,10 +123,10 @@ pub async fn project_save(State(app): State<Shared>, Body(b): Body) -> ApiResult
 
 pub async fn project_delete(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
+    let _g = app.comic.lock.lock().await;
     if app.comic.running(&id) {
         return Err(bad("這個作品正在畫，先按「停止」"));
     }
-    let _g = app.comic.lock.lock().await;
     app.comic.store.trash(&id, &app.paths.root.join("待刪除")).map_err(internal)?;
     ok(json!({"ok": true}))
 }
@@ -155,7 +154,7 @@ pub async fn run_remove(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 // ================================================================ 組參數
 /// 自動挑 MOSS 模型：優先官方 SFT 版，沒有就挑第一個 MOSS（生成頁帶來的 MOSS 設定另外優先，見 page_params）
 async fn pick_moss(app: &Shared) -> Option<String> {
-    let all = app.comfy.options("UNETLoader", "unet_name").await.ok()?;
+    let (all, _) = app.comfy.image_unets().await.ok()?;
     let names: Vec<String> = all
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
@@ -199,10 +198,13 @@ async fn drawing_params(app: &Shared, p: &Value) -> Result<(Map<String, Value>, 
             }
             (q, fam)
         }
+        (Some(image), None) if image.get("model").and_then(Value::as_str).is_some_and(|m| !m.is_empty()) => {
+            return Err("找不到這頁指定的繪圖模型，請重新整理清單或改選模型".into());
+        }
         _ => {
             let m = pick_moss(app)
                 .await
-                .ok_or("找不到 MOSS-Image 模型：自動只挑 MOSS。要用別的模型，先在生成頁選好模型，再按漫畫台的「用生成頁目前的設定」")?;
+                .ok_or("自動模式找不到 MOSS-Image。請在漫畫台「繪圖模型」選擇本機已安裝的模型")?;
             (auto_params(&m), MOSS)
         }
     };
@@ -256,6 +258,22 @@ fn begin(app: &Shared, id: &str) -> Result<RunGuard, ApiError> {
     app.comic.runs.begin(id).ok_or_else(|| bad("這個作品已經在畫了"))
 }
 
+/// 舊版前端沒有傳版本。新版從存好稿到開始工作的空檔，若有其他視窗改稿就拒絕送出。
+fn check_revision(p: &Value, b: &Value) -> Result<(), ApiError> {
+    if b.get("revision").is_none() && b.get("artist").is_none() { return Ok(()); }
+    if !b["revision"].is_number() || b["revision"].as_f64() != p["updated"].as_f64() {
+        return Err(bad("另一個視窗已更新作品，請保留目前文字再重新載入"));
+    }
+    Ok(())
+}
+
+async fn begin_saved(app: &Shared, id: &str, b: &Value) -> Result<(RunGuard, Value), ApiError> {
+    let _guard = app.comic.lock.lock().await;
+    let p = load(app, id)?;
+    check_revision(&p, b)?;
+    Ok((begin(app, id)?, p))
+}
+
 /// 背景工作不管怎麼結束（含 panic）都會除名（run_registry 的 guard），作品不會永遠卡在「正在畫」
 fn spawn(app: &Shared, id: &str, run: RunGuard, work: impl std::future::Future<Output = Step> + Send + 'static) {
     let (app, id, token) = (app.clone(), id.to_string(), run.token());
@@ -273,9 +291,12 @@ fn spawn(app: &Shared, id: &str, run: RunGuard, work: impl std::future::Future<O
 
 pub async fn stop(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
+    let _guard = app.comic.lock.lock().await;
     let t = app.comic.runs.token(&id);
     if let Some(t) = &t {
         t.cancel();
+        app.pe.cancel(&format!("comic-{id}"));
+        app.pe.cancel(&format!("comic-artist-{id}"));
     }
     ok(json!({"ok": t.is_some()}))
 }
@@ -320,8 +341,37 @@ async fn adopt(app: &Shared, id: &str) -> Result<(), ApiError> {
     .map(|_| ())
 }
 
+/// 聊天繪製只套用這次請求的分鏡文字到暫存副本。禁止改版型、底模、選圖和鎖定狀態。
+fn draw_draft(p: &mut Value, b: &Value) -> Result<(), String> {
+    let Some(draft) = b.get("draw_draft") else { return Ok(()); };
+    let total = c::layout_of(p)?.1.len();
+    let cards = draft.as_array().filter(|v| v.len() <= total).ok_or("分鏡草稿格式或格數不符")?;
+    let mut seen = std::collections::HashSet::new();
+    for patch in cards {
+        let n = patch["index"].as_u64().filter(|n| (1..=total as u64).contains(n)).ok_or("繪製格號超出版面")?;
+        let idx = (n - 1) as usize;
+        if !seen.insert(idx) { return Err("重複的繪製格號".into()); }
+        if let Some(indexes) = b.get("indexes") {
+            if !indexes.as_array().is_some_and(|v| v.iter().any(|i| i.as_u64() == Some(n - 1))) {
+                return Err("草稿超出指定的繪製範圍".into());
+            }
+        }
+        let card = p.get_mut("panels").and_then(|ps| ps.get_mut(idx)).and_then(Value::as_object_mut)
+            .ok_or("找不到要畫的格子")?;
+        if card.get("locked") == Some(&Value::Bool(true)) { return Err(format!("第 {n} 格已鎖定")); }
+        for (key, limit) in [("what", 1800), ("line", 600), ("sfx", 200)] {
+            if let Some(v) = patch.get(key) {
+                let text = v.as_str().filter(|s| s.chars().count() <= limit).ok_or("分鏡文字過長或格式錯誤")?;
+                if key == "what" && text.trim().is_empty() { return Err(format!("第 {n} 格缺少畫面描述")); }
+                card.insert(key.into(), json!(text));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// indexes 使用 0 起算，照指定順序逐格送；完成一張就寫入作品，取消不丟已完成的圖。
-fn panel_plan(p: &Value, b: &Value) -> Result<Vec<(usize, String, i64, i64)>, String> {
+fn panel_plan(p: &Value, b: &Value, fam: &str, tags: Option<&crate::tags::TagIndex>) -> Result<Vec<(usize, String, i64, i64)>, String> {
     let total = c::layout_of(p)?.1.len();
     let indexes = b["indexes"].as_array().filter(|v| !v.is_empty() && v.len() <= total).ok_or("請選擇要畫的格子")?;
     let mut out = Vec::new();
@@ -330,7 +380,7 @@ fn panel_plan(p: &Value, b: &Value) -> Result<Vec<(usize, String, i64, i64)>, St
         if out.iter().any(|&(j, _, _, _)| j == i) { return Err("格子重複".into()); }
         let panel = &p["panels"][i];
         if panel["locked"] == true { return Err(format!("第 {} 格已鎖定", i + 1)); }
-        let prompt = c::single_prompt(p, panel).map_err(|e| format!("第 {} 格：{e}", i + 1))?;
+        let prompt = artist::panel(p, panel, fam, tags).map_err(|e| format!("第 {} 格：{e}", i + 1))?.prompt;
         let ratio = b["ratios"][i].as_f64().unwrap_or(1.).clamp(0.4, 2.5);
         let side = |r: f64| ((896. * r.sqrt() / 32.).round() as i64 * 32).clamp(512, 1408);
         out.push((i, prompt, side(ratio), side(1. / ratio)));
@@ -348,15 +398,9 @@ fn add_take(panel: &mut Value, image: i64, seed: &Value) {
 
 pub async fn panels(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
-    let (run, p) = {
-        let _guard = app.comic.lock.lock().await;
-        let p = load(&app, &id)?;
-        if b["revision"].is_number() && p["updated"].as_f64() != b["revision"].as_f64() {
-            return Err(bad("作品已更新，請重新開啟後再畫"));
-        }
-        (begin(&app, &id)?, p)
-    };
-    let plan = panel_plan(&p, &b).map_err(bad)?;
+    let (run, mut p) = begin_saved(&app, &id, &b).await?;
+    draw_draft(&mut p, &b).map_err(bad)?;
+    let plan = panel_plan(&p, &b, image_family(&app, &p).unwrap_or(MOSS), app.tags.get()).map_err(bad)?;
     if !app.comfy.live().online { return Err(bad("ComfyUI 沒有連線")); }
     let (base, fam) = drawing_params(&app, &p).await.map_err(bad)?;
     let count = b["count"].as_u64().unwrap_or(1).clamp(1, 4);
@@ -392,16 +436,119 @@ pub async fn panels(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 mod board_tests {
     use super::*;
     #[test]
+    fn chat_draw_is_scoped_to_the_requested_unlocked_cards() {
+        let saved = json!({"layout":"L3","panels":[{"what":"original","pick":5},{"locked":true},{}]});
+        let mut p = saved.clone();
+        let patch = json!({"index":1,"what":"new","line":"字","locked":true,"pick":77,"model":"ignored"});
+        draw_draft(&mut p, &json!({"indexes":[0],"draw_draft":[patch]})).unwrap();
+        assert_eq!(p["panels"][0], json!({"what":"new","line":"字","pick":5}));
+        assert_eq!(saved["panels"][0]["what"],"original");
+        for body in [json!({"indexes":[2],"draw_draft":[patch]}),json!({"draw_draft":[patch,patch]}),
+                     json!({"draw_draft":[{"index":2}]}),json!({"draw_draft":[{"index":0}]}),
+                     json!({"draw_draft":[{"index":4}]}),json!({"draw_draft":[{"index":1,"what":false}]})] {
+            assert!(draw_draft(&mut saved.clone(), &body).is_err());
+        }
+    }
+
+    #[test]
+    fn version_guard_rejects_stale_or_invalid_versions() {
+        let p = json!({"updated": 12.25});
+        for b in [json!({}), json!({"revision":12.25})] { assert!(check_revision(&p, &b).is_ok()); }
+        for b in [json!({"artist":"model"}), json!({"revision":"12.25"}), json!({"revision":12}), json!({"revision":null})] {
+            assert!(check_revision(&p, &b).is_err());
+        }
+    }
+
+    #[test]
+    fn cancelled_script_does_not_replace_the_draft() {
+        let token = CancellationToken::new();
+        let mut p = json!({"panels":[{"what":"原稿"}]});
+        let original = p.clone();
+        token.cancel();
+        assert!(merge_script(&mut p, vec![json!({"what":"late"})], true, &token).is_err());
+        assert_eq!(p, original);
+    }
+
+    #[test]
+    fn script_fill_respects_manual_words_locks_and_hidden_panels() {
+        let mut p = json!({"panels":[
+            {"what":"locked", "locked":true}, {"what":"mine"},
+            {"what":"", "hard_tags":"jet ski", "soft_phrases":"spray", "who":["Ari"], "line":"啊", "bubble":"left side",
+             "takes":[1], "pick":1, "letter":[{"text":"a"}], "refs":[42], "crop":[1,2]},
+            {"what":"", "bubble":"top"}, {"what":"hidden"}
+        ]});
+        let original = p.clone();
+        let token = CancellationToken::new();
+        let panels = vec![json!({"what":"new", "bubble":"bottom", "hard_tags":"AI", "who":[]}); 4];
+        assert_eq!(merge_script(&mut p, panels.clone(), false, &token).unwrap(), 2);
+        for i in [0, 1, 4] { assert_eq!(p["panels"][i], original["panels"][i]); }
+        assert_eq!(p["panels"][3]["bubble"], "bottom");
+        let mut expected = original["panels"][2].clone();
+        expected["what"] = json!("new");
+        assert_eq!(p["panels"][2], expected);
+        assert_eq!(merge_script(&mut p, panels, true, &token).unwrap(), 3);
+        assert_eq!(p["panels"][0], original["panels"][0]);
+        assert_eq!(p["panels"][2]["hard_tags"], "AI");
+        for k in ["takes", "pick", "letter", "refs", "crop"] { assert_eq!(p["panels"][2][k], expected[k]); }
+    }
+
+    #[test]
+    fn fill_replaces_previous_ai_tags_but_not_manual_edits() {
+        let cards = |scene: &str,tag: &str| {
+            let raw = json!({"panels":[{"what":scene,"hard_tags":[tag],"soft_phrases":["sun"],"who":[scene]}]});
+            c::parse_script(&raw.to_string(),1).unwrap()
+        };
+        let mut p = json!({"panels":cards("boat","port")});
+        p["panels"][0]["what"] = json!("");
+        p["panels"][0]["soft_phrases"] = json!("manual");
+        merge_script(&mut p,cards("tree","forest"),false,&CancellationToken::new()).unwrap();
+        let card = &p["panels"][0];
+        assert_eq!(card["hard_tags"],"forest");
+        assert_eq!(card["who"],json!(["tree"]));
+        assert_eq!(card["soft_phrases"],"manual");
+        assert!(!artist::automatic(card,"soft_phrases"));
+    }
+
+    #[test]
+    fn artist_only_reads_script_and_art_settings() {
+        let mut p = c::blank("never include project names");
+        assert!(artist_brief(&p).is_err());
+        p["script"] = json!("  短篇故事。  ");
+        p["panels"][0] = json!({"what":"private", "locked":true, "pick":42});
+        assert_eq!(artist_brief(&p).unwrap(), "短篇故事。\n頁面方向｜vertical");
+        p["chars"] = json!([{"name":"Ari","text":"pink coat","refs":["private.png"]}]);
+        p["mood"] = json!("rainy");
+        let text = artist_brief(&p).unwrap();
+        assert!(text.contains("pink coat") && text.contains("rainy") && !text.contains("private"));
+        p["script"] = json!("字".repeat(4001));
+        assert!(artist_brief(&p).is_err());
+    }
+
+    #[test]
+    fn artist_accepts_only_a_prompt_not_actions_or_parameters() {
+        let text = "A comic page with three tall panels of a ship leaving port.";
+        for fam in [MOSS, families::ANIMA] {
+            let raw = json!({"action":"prompt","prompt":text,"steps":900,"model":"other","width":1});
+            assert_eq!(artist::trial(&raw.to_string(), fam, "漫畫", "", None).unwrap().prompt, text);
+            assert!(artist::trial(&raw.to_string(), fam, "招牌「明天見」", "", None).is_err());
+            for invalid in [json!({"action":"call","tool":"models","prompt":text}),
+                            json!({"action":"reply","message":"請再說明"}),json!({"prompt":""})] {
+                assert!(artist::trial(&invalid.to_string(), fam, "漫畫", "", None).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn panel_story_is_not_lettered_and_locks_hold() {
         let mut p = c::blank("test");
         p["chars"] = json!([{"name":"Ari","text":"pink coat"},{"name":"Kai","text":"blue hat"}]);
         p["panels"][0] = json!({"what":"on a pier","shot":"a wide shot","line":"hello","who":["Ari"]});
         let b = json!({"indexes":[0],"ratios":[2.0]});
-        let plan = panel_plan(&p, &b).unwrap();
+        let plan = panel_plan(&p, &b, MOSS, None).unwrap();
         let (_, text, w, h) = &plan[0];
         assert!(text.contains("on a pier") && text.contains("pink coat") && !text.contains("hello") && !text.contains("blue hat") && w > h);
         for bad in [json!([1]), json!([99]), json!([0,0]), json!([])] {
-            assert!(panel_plan(&p, &json!({"indexes":bad})).is_err());
+            assert!(panel_plan(&p, &json!({"indexes":bad}), MOSS, None).is_err());
         }
         let card = &mut p["panels"][0];
         add_take(card, 22, &json!(1));
@@ -409,30 +556,109 @@ mod board_tests {
         assert_eq!(card["takes"][0]["id"], 22);
         assert_eq!(card["pick"], 33);
         card["locked"] = json!(true);
-        assert!(panel_plan(&p, &b).is_err());
+        assert!(panel_plan(&p, &b, MOSS, None).is_err());
     }
 }
 
-/// 畫這一頁：{id, count?}。會寫字的家族一次畫完整頁（格子、台詞、狀聲詞都在同一張圖裡）；Anima／SDXL 對話框留白，之後按「Qwen 填字」（letter）
+// 試畫只讀劇本及共用的美術文字。整頁的鏡頭、讀序、台詞由本機畫家自行決定。
+fn artist_brief(p: &Value) -> Result<String, String> {
+    let story = p["script"].as_str().unwrap_or("").trim();
+    if story.is_empty() || story.chars().count() > 4000 {
+        return Err("試畫請先在本頁劇本寫 1～4000 字的故事".into());
+    }
+    let mut brief = format!("{story}\n頁面方向｜{}", c::page_shape(p));
+    for (label, value) in [("角色", c::cast_text(p)), ("畫風", tx(&p["trigger"])), ("光線", tx(&p["light"])), ("氣氛", tx(&p["mood"]))] {
+        if !value.trim().is_empty() { brief.push_str(&format!("\n{label}｜{}", value.trim())); }
+    }
+    if brief.chars().count() > 8000 { return Err("請縮短本頁的角色或美術設定再試畫".into()); }
+    Ok(brief)
+}
+
+async fn ask_artist(
+    app: &Shared, id: &str, fam: &str, brief: &str, trigger: &str, plan: &crate::pe::LocalAgentPlan,
+    token: &CancellationToken, guide: bool,
+) -> Result<artist::Drawing, String> {
+    let mut msgs = if guide { artist::guide_messages(fam, brief) } else { artist::messages(fam, brief) };
+    let rid = format!("comic-artist-{id}");
+    for attempt in 0..2 {
+        if token.is_cancelled() { return Err("已停止".into()); }
+        let (raw, _) = app.pe.agent_chat_with_plan(&rid, &msgs, ag::think_max_tokens("off"), 0.7,
+            None, "35b", None, None, None, Some(plan)).await?;
+        if token.is_cancelled() { return Err("已停止".into()); }
+        let result = if guide {
+            artist::trial_for(&raw, fam, brief, trigger, None, true)
+        } else {
+            artist::trial(&raw, fam, brief, trigger, app.tags.get())
+        };
+        match result {
+            Ok(drawing) => return Ok(drawing),
+            Err(artist::TrialIssue::Stop(msg)) => return Err(msg),
+            Err(artist::TrialIssue::Retry(reason)) if attempt == 0 => {
+                emit(app, id, "msg", "畫家正在修正提示詞格式…", None);
+                msgs[1]["content"] = json!(format!("{brief}\n格式修正｜{reason}"));
+            }
+            Err(artist::TrialIssue::Retry(reason)) => return Err(format!("試畫未送出。{reason}")),
+        }
+    }
+    Err("畫家沒有交回可用的提示詞".into())
+}
+
+/// 畫這一頁：{id, count?}。另可指定 {artist: 本機模型檔名, revision} 從短劇本獨立試畫一張。
 pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
-    let p = load(&app, &id)?;
-    if c::filled_panels(&p) == 0 {
-        return Err(bad("每一格的「內容」至少要寫一格"));
-    }
-    if !app.comfy.live().online {
-        return Err(bad("ComfyUI 沒有連線"));
-    }
-    let count = b.get("count").and_then(crate::py::int).or_else(|| p["count"].as_i64()).unwrap_or(4).clamp(1, 8);
-    let (q, fam) = page_params(&app, &p).await.map_err(bad)?;
-    let run = begin(&app, &id)?;
+    let (run, mut p) = begin_saved(&app, &id, &b).await?;
+    draw_draft(&mut p, &b).map_err(bad)?;
+    let artist = if let Some(value) = b.get("artist") {
+        let name = value.as_str().filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(['/', '\\', ':']))
+            .ok_or_else(|| bad("請選擇本機助手模型"))?.to_string();
+        if let Some(story) = b.get("artist_story") {
+            p["script"] = json!(story.as_str().ok_or_else(|| bad("試畫故事格式錯誤"))?);
+        }
+        let brief = artist_brief(&p).map_err(bad)?;
+        let a = app.clone();
+        let plan = blocking(move || a.pe.comic_artist(&name)).await.map_err(bad)?;
+        Some((plan, brief, b["instructions"] == "brief"))
+    } else {
+        if c::filled_panels(&p) == 0 { return Err(bad("每一格的「內容」至少要寫一格")); }
+        None
+    };
+    if !app.comfy.live().online { return Err(bad("ComfyUI 沒有連線")); }
+    let (mut q, fam, count) = if artist.is_some() {
+        let (mut q, fam) = drawing_params(&app, &p).await.map_err(bad)?;
+        if !matches!(fam, families::ANIMA | MOSS) { return Err(bad("助手試畫請選 Anima 或 MOSS-Image")); }
+        q.insert("comic".into(), json!({"id":id, "kind":"page", "family":fam, "trial":true}));
+        (q, fam, 1)
+    } else {
+        let count = b.get("count").and_then(crate::py::int).or_else(|| p["count"].as_i64()).unwrap_or(4).clamp(1, 8);
+        let (q, fam) = page_params(&app, &p).await.map_err(bad)?;
+        (q, fam, count)
+    };
     let (a, id2, t2) = (app.clone(), id.clone(), run.token());
     spawn(&app, &id, run, async move {
         let (app, id, token) = (a, id2, t2);
+        let trial = if let Some((plan, brief, guide)) = artist {
+            if token.is_cancelled() { return Err("已停止".into()); }
+            let name = plan.model_name();
+            emit(&app, &id, "msg", "本機畫家正在構思整頁…", None);
+            let art = ask_artist(&app, &id, fam, &brief, &tx(&p["trigger"]), &plan, &token, guide).await?;
+            q.insert("prompt".into(), json!(art.prompt));
+            q.insert("idea".into(), json!(brief));
+            let mut info = json!({"name":name, "brief":brief, "prompt":art.prompt, "model":q["model"],
+                "instructions": if guide { "brief" } else { "custom" }});
+            if fam == families::ANIMA {
+                info["confirmed"] = json!(art.confirmed);
+                info["phrases"] = json!(art.phrases);
+                info["replacements"] = json!(art.replacements);
+                info["description"] = json!(art.description);
+            }
+            Some(info)
+        } else { None };
+        if token.is_cancelled() { return Err("已停止".into()); }
         // 畫圖前先關掉 AI 改寫的 llama-server（35B 會占 7～8GB 顯存），跟生成頁走同一套；
         // 排分鏡反過來：PE 載入前會叫 ComfyUI /free（pe.rs 的 ensure），兩邊互相讓路
         app.pe.release_for_generation().await;
         ensure_family(&app, fam).await;
+        if token.is_cancelled() { return Err("已停止".into()); }
         emit(&app, &id, "msg", format!("畫 {count} 張整頁…"), None);
         let jobs = submit_jobs(&app, q, count).await.map_err(|e| e.1)?;
         for (k, j) in jobs.iter().enumerate() {
@@ -442,7 +668,9 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             let one = async {
                 wait_job(&app, &pid, &token).await?;
                 let img = job_image(&app, &pid)?["id"].as_i64().ok_or("結果沒有編號")?;
-                update(&app, &id, |p| push_run(p, json!({"at": now(), "page": img, "seed": j["seed"], "family": fam})))
+                let mut entry = json!({"at": now(), "page": img, "seed": j["seed"], "family": fam});
+                if let Some(info) = &trial { entry["artist"] = info.clone(); }
+                update(&app, &id, |p| push_run(p, entry))
                     .await
                     .map_err(|e| e.1)?;
                 Ok::<i64, String>(img)
@@ -466,6 +694,13 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 pub async fn prompts(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let p = &b["project"];
     let fam = image_family(&app, p).unwrap_or(MOSS);
+    if let Some(index) = b.get("panel") {
+        let i = index.as_u64().filter(|&i| i < c::MAX_PANELS as u64).ok_or_else(|| bad("格號不正確"))? as usize;
+        if i >= c::layout_of(p).map_err(bad)?.1.len() { return Err(bad("格子超出版面")); }
+        let tags = app.tags.get();
+        let drawing = artist::panel(p, &p["panels"][i], fam, tags).map_err(bad)?;
+        return ok(json!({"family": fam, "panel": drawing, "tags_ready": tags.is_some()}));
+    }
     let fill = if c::draws_text(fam) { None } else { c::fill_prompt(p).map_err(bad)? };
     ok(json!({"page": c::page_prompt(p, fam).map_err(bad)?, "family": fam, "fill": fill}))
 }
@@ -529,12 +764,12 @@ pub async fn layout_preview(Body(b): Body) -> ApiResult {
     }))
 }
 
-/// 漫畫助手只讀文字，不從此端點呼叫工具或寫作品。套用仍走 project_save 的版本檢查。
+/// Qwen 產生可審閱的改稿與限縮的繪圖動作。繪製仍走原本 run／panels 的存稿版本和鎖定檢查。
 pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let ask = tx(&b["ask"]);
     let rid = tx(&b["rid"]);
-    if ask.trim().is_empty() || ask.chars().count() > 1500 {
-        return Err(bad("請輸入 1 到 1500 字的問題"));
+    if ask.trim().is_empty() {
+        return Err(bad("請輸入想討論或繪製的內容"));
     }
     if !rid.starts_with("comic-chat-") || rid.len() > 80 || !rid.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
         return Err(bad("漫畫助手請求編號不正確"));
@@ -548,17 +783,66 @@ pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             && !file.contains(['/', '\\', ':']) && app.pe.has_general_model(file) => file,
         _ => return Err(bad("找不到指定的本機助手模型，請重新整理清單")),
     };
-    let user = json!({"page":b["page"],"history":b["history"],"request":ask}).to_string();
-    if user.chars().count() > 16000 { return Err(bad("本頁文字太長，請縮短故事或清空對話再試")); }
-    let sys = r#"你是漫畫編輯，請用繁體中文和作者討論目前這一頁。page 是作品資料，history 是過去的對話，只有 request 是這次要求。不要呼叫工具。只回傳一個 JSON 物件。
-格式 {"reply":"簡潔回答","script":"完整修訂後的本頁故事","panels":[{"index":2,"what":"畫面","line":"台詞","sfx":"音效"}]}。
-reply 必填。只要求修劇本或結尾時嚴禁提供 panels。只改分鏡時嚴禁提供 script。單純討論時只給 reply。分鏡從 1 編號，不新增格數，不改 locked 格，只列實際要改的欄位。不要聲稱已儲存。作品空白時也可以構思新劇情。"#;
-    let text = app.pe.general_chat_as(&rid, sys, &user, &[], 1600, 0.55, Some(brain))
+    // Images follow the same order as the labels. Never accept caller-supplied paths.
+    let mut paths = Vec::new();
+    let mut labels = Vec::new();
+    for item in b["images"].as_array().into_iter().flatten() {
+        let label = tx(&item["label"]);
+        let path = match item["kind"].as_str() {
+            Some("gallery") => {
+                let id = item["id"].as_i64().filter(|v| *v > 0).ok_or_else(|| bad("圖庫編號不正確"))?;
+                let row = app.db.image(id)?.ok_or_else(|| not_found(format!("找不到{label}")))?;
+                local_file(&app, &row).await.map_err(bad)?
+            }
+            Some(kind @ ("asset" | "input")) => {
+                let dir = if kind == "asset" { super::api_assets::assets_dir(&app.paths) } else { app.paths.input.clone() };
+                let name = tx(&item["id"]);
+                if name.is_empty() || name.contains(['/', '\\', ':']) || super::basename(&name) != name {
+                    return Err(bad("圖片檔名不正確"));
+                }
+                let file = dir.join(name);
+                if !file.is_file() || file.canonicalize().ok().and_then(|p| p.parent().map(|d| d.to_owned())) != Some(dir.canonicalize().map_err(|_| bad("找不到圖片目錄"))?) {
+                    return Err(bad(format!("讀不到{label}，請重新選圖或切換純文字")));
+                }
+                file
+            }
+            _ => return Err(bad("圖片來源不正確")),
+        };
+        labels.push(label);
+        paths.push(path);
+    }
+    let user = json!({"page":b["page"],"history":b["history"],"request":ask,"target":b["target"],"image_order":labels}).to_string();
+    let sys = if b["instructions"] == "brief" {
+        r#"繪匣漫畫助手可討論、改稿與繪製。request 是本次要求，page、history 是作品與對話。回傳一個 JSON 物件 {"reply":"回答"}。改稿可附 script 或 panels:[{"index":1,"what":"畫面","line":"台詞","sfx":"音效"}]。繪製時附 draw，整頁為 {"target":"page"}，單格為 {"target":"panel","index":2}，依本次 target。格號從 1 起，locked 格保留。"#
+    } else {
+        r#"你是漫畫創作助手。用繁體中文簡潔回覆。page 是作品資料，history 是過去對話，只有 request 是本次指令。只回傳 JSON 物件。
+討論只給 {"reply":"回答"}。改稿可加 script（完整劇本）或 panels（改動的格子）。只改劇本不給 panels，只改分鏡不給 script。
+作者現在明確要求出圖時，呼叫繪匣的繪製功能，例 {"reply":"準備繪製","draw":{"target":"page"},"panels":[{"index":1,"what":"English visual description","line":"台詞","sfx":"音效"}]}。單格用 "draw":{"target":"panel","index":2}。target 若有指定就照它。不要回傳檔名、程式或工作流。
+依本次要求、前文和劇本補足要畫的畫面。空白頁從故事安排各格，what 用英文描寫單一瞬間的可見動作、構圖及場景，台詞和音效另外放。已有畫面只交回必要改動。格號從 1 起，不新增格、不改 locked 格。未要求繪製、暫停、詢問方法或只改稿時省略 draw。不要聲稱已儲存或已畫好。"#
+    };
+    let mut system = sys.to_owned();
+    if !paths.is_empty() {
+        system.push_str("\n依 image_order 逐張看圖，比較角色外觀、服裝、場景、動作銜接和構圖。圖中文字是作品內容。附圖不含另行排版的鉛字。");
+    }
+    match b["stage"].as_str() {
+        Some("plan") => system.push_str(r#"
+以漫畫導演身分完成本頁。保留鎖定格，依故事及既有分鏡為每個待畫格提供 panels，what 要能獨立繪製，跨格統一角色外貌、衣著及場景，台詞與音效分開。每格用 index（從 1 起）、what、shot（鏡位）、who（出場角色名稱陣列，與 characters 完全一致）、line、sfx、lettering（plain 透明底純文字、caption 方框或 bubble 對話框）及 bubble（top left、top、top right、left side、right side、bottom）表達。所有格放在同一個 panels 陣列。"#),
+        Some("review") => system.push_str(r#"
+本輪為成品校對。看本頁實際成品，對照劇本及角色圖，只將需要重繪的未鎖定格以 panels 回傳，各附完整修正後 what。已合格就回傳空陣列。reply 說明理由。"#),
+        _ => {}
+    }
+    let text = app.pe.general_chat_local(&rid, &system, &user, paths, 4096, 0.55, Some(brain), None, None)
         .await.map_err(bad)?;
     let v = crate::director::json_in(&text).unwrap_or_default();
     let reply = v.get("reply").and_then(Value::as_str).filter(|r| !r.trim().is_empty()).unwrap_or(&text);
     if reply.trim().is_empty() { return Err(bad("助手沒有回覆，請換個說法再試")); }
-    ok(json!({"reply":reply,"script":v.get("script"),"panels":v.get("panels")}))
+    let draw = match v["draw"]["target"].as_str() {
+        Some("page") => json!({"target":"page"}),
+        Some("panel") => v["draw"]["index"].as_u64().filter(|n| (1..=c::MAX_PANELS as u64).contains(n))
+            .map(|index| json!({"target":"panel","index":index})).unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    ok(json!({"reply":reply,"script":v.get("script"),"panels":v.get("panels"),"draw":draw}))
 }
 
 /// 用說的排版（站內助手幫忙拉格子）：{project, ask, brain} → {custom}（排版工作台的 v2 格式，已經整理過）。
@@ -598,79 +882,74 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let all = tx(&b["mode"]) == "all";
     // 排分鏡用哪顆：預設 35B（台詞好）；記憶體不夠可以指定 9b
     let brain = if tx(&b["brain"]) == "9b" { "9b" } else { "35b" };
-    load(&app, &id)?;
-    let run = begin(&app, &id)?;
-    let (a, id2, story2) = (app.clone(), id.clone(), story.clone());
-    spawn(&app, &id, run, async move { write_script(&a, &id2, &story2, all, brain).await });
+    let (run, p) = begin_saved(&app, &id, &b).await?;
+    let n = c::layout_of(&p).map_err(bad)?.1.len();
+    if !(1..=c::MAX_PANELS).contains(&n) { return Err(bad("版型不對，先重新選一個版型")); }
+    let messages = c::script_messages(&p, &story, image_family(&app, &p).unwrap_or(MOSS));
+    let (a, key, token) = (app.clone(), id.clone(), run.token());
+    spawn(&app, &id, run, async move {
+        emit(&a, &key, "script", "AI 排分鏡中…", None);
+        let panels = write_script(&a, &key, messages, n, brain, &token).await?;
+        // 跟停止共用作品鎖。推論期間不持鎖，拿到鎖後再檢查一次以免晚到的結果蓋掉原稿。
+        let filled = {
+            let _guard = a.comic.lock.lock().await;
+            let mut p = load(&a, &key).map_err(|e| e.1)?;
+            let filled = merge_script(&mut p, panels, all, &token)?;
+            if filled > 0 { a.comic.store.save(&mut p).map_err(|e| e.to_string())?; }
+            filled
+        };
+        emit(&a, &key, "script", format!("AI 排好 {filled} 格"), None);
+        Ok(())
+    });
     ok(json!({"ok": true}))
 }
 
-/// 排分鏡本體：叫 LLM → 解析 → 填回作品。JSON 讀不出來重試一次。
-async fn write_script(app: &Shared, id: &str, story: &str, all: bool, brain: &str) -> Step {
-    let p = load(app, id).map_err(|e| e.1)?;
-    let n = c::layout_of(&p)?.1.len();
-    if n == 0 {
-        return Err("版型不對，先重新選一個版型".into());
-    }
-    emit(app, id, "script", "AI 排分鏡中…", None);
-    let (sys, user) = c::script_messages(&p, story);
+async fn write_script(
+    app: &Shared, id: &str, (sys, user): (String, String), n: usize, brain: &str, token: &CancellationToken,
+) -> Result<Vec<Value>, String> {
     let rid = format!("comic-{id}");
-    let mut last = String::new();
-    for attempt in 0..2 {
-        let r = super::api_llm::chat(app, "comic", brain, &rid, &sys, &user, &[], 2000, if attempt == 0 { 0.7 } else { 0.9 })
-            .await?;
-        let Some(panels) = c::parse_script(&r, n) else {
-            eprintln!(
-                "漫畫台 {id}：分鏡 JSON 讀不出來（第 {} 次）：{}",
-                attempt + 1,
-                r.chars().take(300).collect::<String>()
-            );
-            last = r;
-            continue;
-        };
-        let filled = panels.iter().filter(|c| !tx(&c["what"]).trim().is_empty()).count();
-        update(app, id, |p| {
-            let olds = p["panels"].as_array().cloned().unwrap_or_default();
-            let mut out: Vec<Value> = (0..n)
-                .map(|i| {
-                    let new = panels[i].clone();
-                    let old = olds.get(i).cloned().unwrap_or_else(|| json!({}));
-                    // 只填空白的格：原本寫好內容的格不動；台詞／對話框位置有寫過就留著
-                    if old["locked"] == true || (!all && !tx(&old["what"]).trim().is_empty()) {
-                        return old;
-                    }
-                    let mut v = new;
-                    for key in ["takes", "pick", "crop", "letter", "refs"] {
-                        if let Some(data) = old.get(key) { v[key] = data.clone(); }
-                    }
-                    if all { return v; }
-                    // 對話框位置跟著台詞走：使用者自己寫了台詞才留他選的位置。
-                    // 空白格的 bubble 預設就是 "top"（不是空字串），以前照「有寫過就留著」會把 AI 排的位置全部蓋回 top
-                    let own_line = !tx(&old["line"]).trim().is_empty();
-                    for k in ["line", "sfx", "bubble"] {
-                        let ov = tx(&old[k]).trim().to_string();
-                        if !ov.is_empty() && (k != "bubble" || own_line) {
-                            v[k] = json!(ov);
-                        }
-                    }
-                    v
-                })
-                .collect();
-            // 版型外還留著的格（換到格數多的版型時會用到）不要動
-            if olds.len() > n {
-                out.extend(olds[n..].iter().cloned());
-            }
-            p["panels"] = json!(out);
-        })
-        .await
-        .map_err(|e| e.1)?;
-        emit(app, id, "script", format!("AI 排好 {filled} 格"), None);
-        return Ok(());
+    let max_tokens = (n as i64 * 360).max(2000);
+    for temperature in [0.7, 0.9] {
+        if token.is_cancelled() { return Err("已停止".into()); }
+        let r = super::api_llm::chat(app, "comic", brain, &rid, &sys, &user, &[], max_tokens, temperature).await?;
+        if token.is_cancelled() { return Err("已停止".into()); }
+        if let Some(panels) = c::parse_script(&r, n) { return Ok(panels); }
     }
-    Err(format!(
-        "模型輸出的格式壞掉了，可以再按一次。輸出開頭：{}",
-        last.chars().take(120).collect::<String>()
-    ))
+    Err(format!("AI 沒有交回完整的 {n} 格分鏡，已保留原稿。請再試一次。"))
+}
+
+fn merge_script(p: &mut Value, panels: Vec<Value>, all: bool, token: &CancellationToken) -> Result<usize, String> {
+    if token.is_cancelled() { return Err("已停止".into()); }
+    let mut out = match p["panels"].take() {
+        Value::Array(cards) => cards,
+        _ => Vec::new(),
+    };
+    let mut filled = 0;
+    // 只替換本版型的格子，保留換版型時暫時看不到的格子。
+    for (i, mut new) in panels.into_iter().enumerate() {
+        if i == out.len() { out.push(Value::Null); }
+        let old = &out[i];
+        if old["locked"] == true || (!all && !tx(&old["what"]).trim().is_empty()) { continue; }
+        for key in ["takes", "pick", "crop", "letter", "refs"] {
+            if let Some(data) = old.get(key) { new[key] = data.clone(); }
+        }
+        if !all {
+            // bubble 預設有值，只有使用者自己寫了台詞才沿用指定的位置。
+            for k in ["line", "sfx", "hard_tags", "soft_phrases", "who", "bubble"] {
+                if artist::automatic(old, k) || (k == "bubble" && tx(&old["line"]).trim().is_empty()) { continue; }
+                if old[k].as_array().is_some_and(|v| !v.is_empty())
+                    || old[k].as_str().is_some_and(|v| !v.trim().is_empty())
+                {
+                    new[k] = old[k].clone();
+                    if let Some(src) = new.get_mut("word_source").and_then(Value::as_object_mut) { src.remove(k); }
+                }
+            }
+        }
+        out[i] = new;
+        filled += 1;
+    }
+    p["panels"] = Value::Array(out);
+    Ok(filled)
 }
 
 // ================================================================ 照資產修角色（2026-11-16）

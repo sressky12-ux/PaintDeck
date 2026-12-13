@@ -13,7 +13,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 /// set、snippet 是提示詞庫原本的兩種；其他是資產庫的資產（可以帶圖、聲音）
-pub const KINDS: &[&str] = &["set", "snippet", "char", "scene", "frame", "outfit", "prop", "fx", "sound", "shot"];
+pub const KINDS: &[&str] = &["set", "snippet", "lora_group", "char", "scene", "frame", "outfit", "prop", "fx", "sound", "shot"];
 pub const MEDIA_KINDS: &[&str] = &["char", "scene", "frame", "outfit", "prop", "fx", "sound", "shot"];
 /// 資產圖片的用途：原圖、正面特寫（2026-10-27 角色卡）、多視圖（穿衣／裸體）、臉部特寫表、細節、姿勢、服裝、其他
 pub const ROLES: &[&str] = &["src", "portrait", "sheet", "face", "sheet_nude", "detail", "pose", "outfit", "other"];

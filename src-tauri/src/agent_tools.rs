@@ -311,7 +311,16 @@ pub fn check_call(tool: &str, args: &Value) -> Result<(Value, Level, String), St
                     out.insert(k.into(), json!(v));
                 }
             }
-            if a.get("fav").is_some_and(|v| crate::py::truthy(Some(v))) {
+            let fav = match a.get("fav") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(v) => match tx(v).trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "yes" => true,
+                    "0" | "false" | "off" | "no" | "" => false,
+                    _ => return Err("gallery fav must be true or false.".into()),
+                },
+            };
+            if fav {
                 out.insert("fav".into(), json!(true));
             }
             out.insert("limit".into(), json!(int_of(a.get("limit")).unwrap_or(10).clamp(1, 20)));
@@ -322,7 +331,8 @@ pub fn check_call(tool: &str, args: &Value) -> Result<(Value, Level, String), St
         }
         "look" => {
             let mut ids = ids_of(a.get("ids").or(a.get("id")));
-            ids.dedup();
+            let mut seen = std::collections::HashSet::new();
+            ids.retain(|id| *id > 0 && seen.insert(*id));
             ids.truncate(4);
             if ids.is_empty() {
                 return Err("look needs \"ids\": 1 to 4 gallery image ids.".into());
@@ -595,6 +605,16 @@ mod tests {
         assert!(!is_always_confirm("api", &api("POST", "/api/train/t1/start", json!({"target": "local"})), "開始訓練"));
         assert!(!is_always_confirm("api", &api("POST", "/api/llm/routes", json!({})), "改對照表"));
         assert!(is_always_confirm("api", &api("POST", "/api/x", json!({})), "會花錢"));
+    }
+
+    #[test]
+    fn gallery_and_look_preserve_user_selection() {
+        let (filter, _, _) = check_call("gallery", &json!({"fav":"false"})).unwrap();
+        assert!(filter.get("fav").is_none());
+        let (filter, _, _) = check_call("gallery", &json!({"fav":true})).unwrap();
+        assert_eq!(filter["fav"], true);
+        let (args, _, _) = check_call("look", &json!({"ids":[9,0,3,9,1,2]})).unwrap();
+        assert_eq!(args["ids"], json!([9,3,1,2]));
     }
 
     #[test]

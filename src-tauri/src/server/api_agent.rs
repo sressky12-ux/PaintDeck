@@ -196,9 +196,6 @@ pub async fn say(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     if text.is_empty() && images.is_empty() {
         return Err(bad("要先說想畫什麼"));
     }
-    if text.chars().count() > 4000 {
-        return Err(bad("太長了（上限四千字）"));
-    }
     let mut id = tx(&b["id"]);
     if id.is_empty() || app.agent.store.session(&id).is_none() {
         let mut s = ag::blank_session(&b["settings"]);
@@ -632,19 +629,16 @@ fn image_part(app: &Shared, path: &Path, blind: bool) -> Result<Value, String> {
     Ok(part)
 }
 
-/// 使用者附的圖裡最新的幾張（給模型看）：(第幾張, image_url)
+/// 依附圖原本的編號帶入整段對話裡可讀取的圖片。
 async fn user_parts(app: &Shared, all: &[Value], blind: bool) -> Vec<(i64, Value)> {
     let pick: Vec<(i64, String)> = all
         .iter()
-        .rev()
-        .take(ag::SHOW_USER_IMAGES)
         .filter_map(|i| Some((i["n"].as_i64()?, tx(&i["name"]))))
         .collect();
     let input = app.paths.input.clone();
     let a = app.clone();
     blocking(move || {
         pick.into_iter()
-            .rev()
             .filter_map(|(n, name)| match image_part(&a, &input.join(&name), blind) {
                 Ok(part) => Some((n, part)),
                 Err(e) => {
@@ -704,23 +698,10 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         let fixed = fixed_loras(&base, &cat);
         let allow = truthy(st.get("loras"));
         let ask = ag::request_text(&events);
-        // 工作說明每一輪重讀：設定頁改了下一輪就生效。這個家族接了外掛寫法：寫法後面接照這次請求挑的段＋目錄
-        let mut guide = app.pe.agent_text(ag::guide_id(family));
-        if let Some(s) = crate::skills::for_guide(&app.paths.data, &app.paths.settings, ag::family_guide(family)) {
-            guide += "\n\n";
-            guide += &app.pe.embed.agent_block(&s, ag::family_guide(family), &ask).await;
-        }
-        let mut system = ag::system_prompt(&app.pe.agent_text("agent"), &guide, family, &ag::loras_text(&cat, &fixed, allow));
-        // 加速狀態（Anima 才有）：接在程式裡，不寫進使用者可以改的工作說明（pe.rs agent_text），存過舊版說明的人也看得到
-        let mut sb = base.clone();
-        sb.insert("family".into(), json!(family));   // 舊對話的 base 可能沒記家族
-        if !words && super::api_agent_tools::speed_ok(&sb) {
-            if let Some(line) = super::api_agent_tools::speed_line(&sb, &speed_loras(app).await) {
-                system = format!("{system}\n\n{line}");
-            }
-        }
+        let brief = st["instructions"] == "brief";
         // 哪顆腦袋、套哪組指令預設：照 API 頁的對照表（「照頁面」＝助手頁上選的）
         let (sel, preset, hint) = app.brains.resolve("agent", &tx(&st["brain"]))?;
+        let preset = if brief { None } else { preset };
         if let Some(h) = hint.filter(|h| !events.iter().any(|e| ag::ev_kind(e) == "note" && tx(&e["text"]) == *h)) {
             note(app, id, h).await;
         }
@@ -746,7 +727,6 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             Brain::Cloud => "cloud".to_string(),
             Brain::Api { .. } => "api".to_string(),
         };
-        let system = if blind { format!("{system}\n\n{}", ag::BLIND_NOTE) } else { system };
         if blind {
             let how = if words {
                 if app.tagger.available() {
@@ -776,7 +756,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         let images = ag::request_images(&events);
         let last = ag::last_generate(&events).cloned();
         let think = ag::think_level(&st["think"]);
-        // 使用者附的圖：模型看得到最新幾張；本機的 Qwen 2.1（多圖參考）／Anima、MOSS（圖生圖一張）還能把圖餵給生圖模型（雲端只畫文字）
+        // 使用者附的圖：本機的 Qwen 2.1（多圖參考）／Anima、MOSS（圖生圖一張）還能把圖餵給生圖模型（雲端只畫文字）
         let uids: Vec<i64> = uall.iter().filter_map(|i| i["n"].as_i64()).collect();
         // 附了圖卻沒用 refs：只在這個請求的第一輪提醒（它說只是參考，之後就不再囉嗦）
         let req_imgs = if ag::rounds_used(&events) == 0 { ag::request_user_images(&events) } else { vec![] };
@@ -785,7 +765,6 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             (false, f) if f == ANIMA || f == MOSS || f == families::KREA2 || f == families::SDXL => "one",
             _ => "",
         };
-        let system = if uall.is_empty() { system } else { ag::with_images(&system, refs_mode) };
         // 用 look 看的圖不是它畫的：不要求逐項打勾、可以直接回話
         let looked_only = ag::latest_result(&events).is_some_and(|e| e["tool"] == "look");
         let uparts = user_parts(app, &uall, blind).await;
@@ -809,21 +788,26 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         if st["mode"] == "prompt" {
             let target = tx(&st["target"]);
             let guide = ag::GUIDES.iter().find(|g| g.0 == target).map(|g| g.0).unwrap_or_else(|| ag::pick_guide(family, uall.len(), &ask));
-            let mut gtext = app.pe.agent_text(ag::guide_text_id(guide).unwrap_or("agent_other"));
-            // 只寫詞不能叫工具：外掛寫法照請求挑段一次給
-            let picked = match crate::skills::for_guide(&app.paths.data, &app.paths.settings, guide) {
-                Some(s) => app.pe.embed.pick_block(&s, &ask, crate::skills::PICK_WRITE).await,
-                None => String::new(),
+            let mut msgs = if brief {
+                let system = ag::guide::prompt(guide, blind && !uall.is_empty());
+                ag::guide_messages(&system, &events, &[], &uparts, None)
+            } else {
+                let mut gtext = app.pe.agent_text(ag::guide_text_id(guide).unwrap_or("agent_other"));
+                // 只寫詞不能叫工具：外掛寫法照請求挑段一次給
+                let picked = match crate::skills::for_guide(&app.paths.data, &app.paths.settings, guide) {
+                    Some(s) => app.pe.embed.pick_block(&s, &ask, crate::skills::PICK_WRITE).await,
+                    None => String::new(),
+                };
+                if !picked.is_empty() {
+                    gtext += "\n\n";
+                    gtext += &picked;
+                }
+                let mut system = ag::prompt_system(&app.pe.agent_text("agent_prompt"), &gtext, guide, family);
+                if blind && !uall.is_empty() {
+                    system.push_str("\n\nNote: This model cannot view images directly; any attached user images have been converted to text tags when available (or omitted if the tagger is unavailable).");
+                }
+                ag::build_prompt_messages(&system, &events, &uparts)
             };
-            if !picked.is_empty() {
-                gtext += "\n\n";
-                gtext += &picked;
-            }
-            let mut system = ag::prompt_system(&app.pe.agent_text("agent_prompt"), &gtext, guide, family);
-            if blind && !uall.is_empty() {
-                system.push_str("\n\nNote: This model cannot view images directly; any attached user images have been converted to text tags when available (or omitted if the tagger is unavailable).");
-            }
-            let mut msgs = ag::build_prompt_messages(&system, &events, &uparts);
             if let Some(a) = msgs.as_array_mut() {
                 a.extend(extra.iter().cloned());
             }
@@ -836,8 +820,8 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 .await?;
             app.agent.cloud.touch();
             let secs = t0.elapsed().as_secs_f64();
-            let parsed = ag::parse_prompt_action(&content, family, guide).and_then(|a| {
-                if a.get("action").and_then(Value::as_str) == Some("prompt") {
+            let parsed = ag::parse_prompt_for(&content, family, guide, brief).and_then(|a| {
+                if !brief && a.get("action").and_then(Value::as_str) == Some("prompt") {
                     let prompt = a.get("prompt").map(tx).unwrap_or_default();
                     let missing = crate::pe::missing_visible_text(&prompt, &ask);
                     if !missing.is_empty() {
@@ -865,7 +849,30 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                 }
             }
         }
-        let mut msgs = ag::build_messages_with(&system, &events, &look, &uparts, left, count);
+        let mut msgs = if brief {
+            let mut system = ag::guide::tools(&model, family, if uall.is_empty() { "" } else { refs_mode }, blind);
+            ag::guide::loras(&mut system, &cat, &fixed, allow);
+            ag::guide_messages(&system, &events, &look, &uparts, Some((left, count)))
+        } else {
+            // 工作說明每一輪重讀：設定頁改了下一輪就生效。這個家族接了外掛寫法：寫法後面接照這次請求挑的段＋目錄
+            let mut guide = app.pe.agent_text(ag::guide_id(family));
+            if let Some(s) = crate::skills::for_guide(&app.paths.data, &app.paths.settings, ag::family_guide(family)) {
+                guide += "\n\n";
+                guide += &app.pe.embed.agent_block(&s, ag::family_guide(family), &ask).await;
+            }
+            let mut system = ag::system_prompt(&app.pe.agent_text("agent"), &guide, family, &ag::loras_text(&cat, &fixed, allow));
+            // 加速狀態（Anima 才有）：接在程式裡，不寫進使用者可以改的工作說明（pe.rs agent_text），存過舊版說明的人也看得到
+            let mut sb = base.clone();
+            sb.insert("family".into(), json!(family));   // 舊對話的 base 可能沒記家族
+            if super::api_agent_tools::speed_ok(&sb) {
+                if let Some(line) = super::api_agent_tools::speed_line(&sb, &speed_loras(app).await) {
+                    system = format!("{system}\n\n{line}");
+                }
+            }
+            let system = if blind { format!("{system}\n\n{}", ag::BLIND_NOTE) } else { system };
+            let system = if uall.is_empty() { system } else { ag::with_images(&system, refs_mode) };
+            ag::build_messages_with(&system, &events, &look, &uparts, left, count)
+        };
         if let Some(a) = msgs.as_array_mut() {
             a.extend(extra.iter().cloned());
         }
@@ -894,7 +901,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             ask: &ask,
             calls_left: at::MAX_CALLS - ag::calls_used(&events),
         };
-        let action = match ag::parse_action(&content, &check) {
+        let action = match ag::parse_action_for(&content, &check, brief) {
             Ok(a) => {
                 if cfg!(debug_assertions) {
                     eprintln!("生圖助手 {id} 原文：{}", content.chars().take(800).collect::<String>());
@@ -919,7 +926,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             }
         };
         // 改圖、影片、Qwen 用附圖畫：這段對話還沒讀過那份寫法 → 先把寫法給它看，讓它照著重寫（這次的動作不算）
-        if let Some(g) = ag::needed_guide(&action, family, refs_mode).filter(|g| !ag::guide_read(&events, g)) {
+        if let Some(g) = ag::needed_guide(&action, family, refs_mode).filter(|g| !brief && !ag::guide_read(&events, g)) {
             note(app, id, format!("先讀「{}」的寫法，照著重寫", ag::guide_zh(g))).await;
             run_tool(app, id, "guide", &json!({"name": g}), token).await?;
             extra.clear();
@@ -933,7 +940,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         match kind.as_str() {
             "generate" => {
                 let round = events.iter().filter(|e| ag::ev_kind(e) == "result").count() as i64 + 1;
-                // 觸發詞、成人內容的安全處理（跟導演台同一套），實際送出的提示詞另外記
+                // 實際送去畫的提示詞和模型回覆分開存，供介面比對。
                 let chosen: Vec<LoraInfo> = action["loras"]
                     .as_array()
                     .into_iter()
@@ -941,8 +948,13 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                     .filter_map(|l| cat.iter().find(|c| c.name == tx(&l["name"])).cloned())
                     .collect();
                 let refs: Vec<&LoraInfo> = fixed.iter().chain(chosen.iter()).collect();
-                // 清理、體位補正、Anima 收尾做完，最後才補觸發詞（前面的步驟不會再把它弄丟）
-                let (used, added, pose_msg) = ag::finalize_prompt(&app.pe.poses, &events, family, &tx(&action["prompt"]), &refs);
+                let prompt = tx(&action["prompt"]);
+                let (used, added, pose_msg) = if brief {
+                    let (used, added) = ag::add_triggers(&prompt, &refs, family);
+                    (used, added, None)
+                } else {
+                    ag::finalize_prompt(&app.pe.poses, &events, family, &prompt, &refs)
+                };
                 push(app, id, json!({"kind": "act", "action": action, "round": round, "secs": secs, "thought": thought, "used_prompt": used})).await?;
                 if !added.is_empty() {
                     note(app, id, format!("自動補上 LoRA 觸發詞：{}", added.join(", "))).await;

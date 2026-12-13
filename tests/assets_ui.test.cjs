@@ -210,3 +210,48 @@ test('H3 的聲音及語言會寫進提示詞（LTX 已退場）', async () => {
     assert.match(d.texts[0], /Alice/); assert.match(d.texts[0], /soft voice/); assert.match(d.texts[0], /Japanese/);
   }
 });
+
+test('上傳多張圖片中途失敗，已存的圖仍保留，重試沿用同一筆', async () => {
+  const ids = [], files = [];
+  let batch = ['one', 'bad', 'three'];
+  const e = editor(async (url, opts) => {
+    if (url === '/api/lib') {
+      ids.push(opts.json.id);
+      return { ...asset(81, '旅人'), data: {images: files.slice()} };
+    }
+    assert.equal(url, '/api/assets/81/file');
+    files.push({file:opts.json.input, role:opts.json.role});
+    return { ...asset(81, '旅人'), data:{images:files.slice()} };
+  }, {
+    pickFile: async () => batch.map(name=>({name})),
+    uploadFile: async f => { if(f.name==='bad') throw Error('failed'); return f; },
+  });
+  e.subject.init();
+  e.subject.newOne(); e.node('asName').value = '旅人';
+  e.node('asRole').value = 'portrait';
+  await e.node('asImgUp').onclick();
+  assert.deepEqual(files.map(x=>x.file), ['one','three']);
+  assert.equal(e.subject.current().data.images.length, 2);
+  assert.match(e.messages.at(-1), /2 \/ 3/);
+  batch=['retry']; await e.node('asImgUp').onclick();
+  assert.deepEqual(ids, [undefined,81]);
+  assert.equal(e.subject.current().data.images.length,3);
+});
+
+test('取消離開保留原草稿，確認放棄才換卡片', () => {
+  let yes=false;
+  const e = editor(async () => { throw Error('unexpected save'); }, {confirm:()=>yes});
+  e.subject.init();e.subject.open(asset(1,'旅人'));e.node('asName').value='尚未儲存';
+  e.subject.open(asset(2,'車站'));e.node('asBack').onclick();
+  assert.equal(e.subject.current().id,1);assert.equal(e.node('asName').value,'尚未儲存');
+  assert.equal(e.node('asDirty').textContent,'未儲存');
+  yes=true;e.subject.open(asset(2,'車站'));
+  assert.equal(e.node('asName').value,'車站');assert.equal(e.node('asDirty').textContent,'');
+});
+
+test('搜尋含提示詞片段、標籤、資料夾與備註', () => {
+  const {matches}=moduleContext('assets.js',{},'matches');
+  const it={name:'旅人', tags:['主角'], data:{text:'落葉',prompt:'Test-01'},folder:'秋日',note:'備用'};
+  for (const term of ['主角','旅人','落葉','test-01','秋日','備用']) assert.equal(matches(it,term),true);
+  assert.equal(matches(it,'雪景'),false);
+});

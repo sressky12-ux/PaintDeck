@@ -1768,6 +1768,7 @@ pub fn sync_bundled(comfy_dir: &Path, res: &Path) -> Vec<String> {
     // 繪匣自己的 MOSS 小節點（4B 文字編碼器）：不管有沒有勾過什麼都放，沒用到也不佔資源
     jobs.push(("MOSS 小節點", extras.join(MOSS_NODES), comfyui.join("custom_nodes").join(MOSS_NODES), backup.join("custom_nodes").join(MOSS_NODES)));
     jobs.push(("H3 小節點", extras.join(H3_NODES), comfyui.join("custom_nodes").join(H3_NODES), backup.join("custom_nodes").join(H3_NODES)));
+    jobs.push(("Anima SnapRef v3 節點", extras.join("snapref"), comfyui.join("custom_nodes").join("snapref"), backup.join("custom_nodes").join("snapref")));
     jobs.push(("SnapRef-Moss 節點", extras.join(SNAPREF_MOSS_NODES), comfyui.join("custom_nodes").join(SNAPREF_MOSS_NODES), backup.join("custom_nodes").join(SNAPREF_MOSS_NODES)));
     jobs.push(("漫畫小節點", extras.join(COMIC_NODES), comfyui.join("custom_nodes").join(COMIC_NODES), backup.join("custom_nodes").join(COMIC_NODES)));
     jobs.push(("工作流程", extras.join("workflows"), comfyui.join("user").join("default").join("workflows"), backup.join("user").join("default").join("workflows")));
@@ -1837,7 +1838,7 @@ pub(crate) fn sha256_file(p: &Path) -> std::io::Result<String> {
 // ---------------------------------------------------------------- 功能包（安裝精靈第三頁打勾自選）
 /// （代號, 名字, 說明, 要先有哪一包）。模型檔照路徑歸包（pack_of）；基本版＝BASIC_PACKS，完整版＝全部
 pub const PACKS: &[(&str, &str, &str, &str)] = &[
-    ("anima", "Anima 動漫", "動漫生圖、圖生圖、局部重繪、構圖控制、放大的基礎，大部分功能都要它", ""),
+    ("anima", "Anima 動漫", "動漫生圖、圖生圖、局部重繪、構圖控制、放大，含 SnapRef v3 FP8 雙角色與畫風參考", ""),
     ("qwen", "Qwen 2.1 編輯", "改圖、多圖參考、四視圖，也能畫寫實照片（官方 Qwen Image 2.1 Turbo）", ""),
     ("qwen_pose", "Qwen 2.1 姿勢參考", "照人偶的姿勢畫（Fun ControlNet）", "qwen"),
     ("moss", "MOSS-Image 文生圖繪圖", "用文字畫圖：海報、招牌、版面框、漫畫台的對白（中英文都能寫）", ""),
@@ -1877,6 +1878,7 @@ pub fn pack_of(rel: &str) -> &'static str {
         "llm" if name.contains("joycaption") => "joy",
         "llm" if name.contains("35b") && !name.contains("qwen4") => "pe_35b",
         "llm" => "pe",
+        "loras" if name == "snapref_v3_fp8.safetensors" => "anima",
         "loras" if name.starts_with("qwen21/") => "qwen_loras",
         "loras" if name.starts_with("anima-turbo-lora") => "anima", // Anima 的官方加速 LoRA：Turbo 選單要用
         "loras" if name.starts_with("moss/moss_speed_dmd") => "moss", // MOSS 快速（gen.js MOSS_FAST）要的加速 LoRA
@@ -5266,6 +5268,7 @@ mod tests {
         // 去色帶在合集包，生成頁 gen.js MOSS_DEBAND 用的就是這個路徑
         assert!(bundle.iter().any(|m| m.rel == "loras/moss/Excellent-Loras/SFT伪影修复/moss_image_sft_banding_fix_L37-41_bf16.safetensors"));
         // 2026-10-30 LTX 退場：影片包（10Eros v1.5、gemma、LTX 放大）整個拿掉，舊網頁送來的 video 安靜略過
+        assert_eq!(pack_of("loras/snapref_v3_fp8.safetensors"), "anima");
         assert_eq!(OPTIONAL_PACKS, ["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
         // MiniMax H3 Image：w4a8＋VAE 在基本包，共用的 nvfp4 文字編碼器兩包都算；H3 影片的檔不能被搶走
         let mm: Vec<&str> = full.iter().map(|m| m.rel.as_str()).filter(|r| in_pack(r, "mmimage")).collect();

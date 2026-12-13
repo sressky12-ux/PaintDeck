@@ -66,14 +66,18 @@ test('只寫詞沒選繪圖模型也能送；動手做仍會提醒', async () =>
   const source = fs.readFileSync(path.join(__dirname, '../ui/js/agent.js'), 'utf8');
   const say = source.slice(source.indexOf('async function say()'), source.indexOf('\nasync function answer('));
   const sent = [], warnings = [];
-  const nodes = { agGo: { disabled: false }, agSay: { value: '幫我寫橘貓' } };
+  const nodes = { agInstructions: { disabled: false }, agGo: { disabled: false }, agSay: { value: '幫我寫橘貓' } };
   const context = vm.createContext({
     prepareLocal: async (feature,brain) => feature === 'agent' && brain === '9b',
-    S: { id: 'test', settings: { mode: 'prompt', brain: '9b' } }, att: [],
+    S: { id: 'test', settings: { mode: 'prompt', brain: '9b' } }, att: [], running: false,
     F: (id) => nodes[id], api: async (url, options) => { sent.push({ url, body: options.json }); return { queued: true }; },
     toast: (text, type) => { if (type === 'err') warnings.push(text); }, paintAtt() {},
   });
   vm.runInContext(say + '\nglobalThis.say = say;', context);
+  nodes.agInstructions.disabled = true;
+  await context.say();
+  assert.equal(sent.length, 0);
+  nodes.agInstructions.disabled = false;
   await context.say();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].url, '/api/agent/say');

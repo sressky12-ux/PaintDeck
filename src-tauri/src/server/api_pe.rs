@@ -57,6 +57,25 @@ pub async fn cancel(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     ok(json!({"ok": app.pe.cancel(&rid)}))
 }
 
+pub async fn compute(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let vision = body["vision"] == true;
+    if body["action"] == "target" {
+        let mut target = app.pe.compute_target(vision).map_err(super::bad)?;
+        let settings = crate::settings::load(&app.paths.settings);
+        let key = target["key"].as_str().unwrap_or_default().to_string();
+        target["cfg"] = settings.get("agent_profiles").and_then(|v|v.get(&key)).or_else(||settings.get("agent_compute")).cloned().unwrap_or(Value::Null);
+        target["mode"] = json!(settings.get("pe_mode"));
+        return ok(target);
+    }
+    if body["action"] != "test" { return Err(super::bad("不支援的測試指令")); }
+    let cfg = crate::settings::AgentCompute::parse(&body["cfg"]).ok_or_else(||super::bad("效能參數有誤"))?;
+    let profile = body["key"].as_str().unwrap_or_default().to_owned();
+    let rid = body["rid"].as_str().filter(|r|r.starts_with("compute-") && r.len()<90).ok_or_else(||super::bad("缺少測試編號"))?.to_owned();
+    // 前端中斷請求時仍須等後端收尾、釋放 busy 與模型。
+    let task = tokio::spawn(async move { app.pe.compute_bench(&rid,vision,&profile,cfg).await });
+    ok(task.await.map_err(internal)?.map_err(super::bad)?)
+}
+
 pub async fn status(State(app): State<Shared>) -> ApiResult {
     ok(app.pe.status())
 }

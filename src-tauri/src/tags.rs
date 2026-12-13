@@ -122,39 +122,60 @@ pub struct TagIndex {
     zh: HashMap<String, String>,
     zh_rows: Vec<(String, String)>,
     zh_fold: Vec<String>, // zh_rows 每一列的中文折成簡體（fold_zh），一列對一列，簡體輸入用
-    count: HashMap<Arc<str>, i64>,
+    by_name: HashMap<Arc<str>, usize>,
+    // 只有唯一指向的別名才可自動替換。重名時保留原字，交給畫面描述。
+    aliases: HashMap<String, Option<usize>>,
 }
 
 impl TagIndex {
     pub fn load(dir: &Path) -> TagIndex {
-        let mut ix = TagIndex::default();
-        if let Ok(mut rd) = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .flexible(true)
-            .from_path(dir.join("danbooru.csv"))
-        {
-            for r in rd.records().flatten() {
-                let f = |i: usize| r.get(i).unwrap_or("");
-                let aliases: Vec<String> = if r.len() > 3 && !f(3).is_empty() {
-                    f(3).split(',').map(str::to_owned).collect()
-                } else {
-                    vec![]
-                };
-                if r.len() < 3 {
-                    continue;
-                }
-                ix.rows
-                    .push((Arc::from(f(0)), int0(f(1)), int0(f(2)), aliases));
-            }
-        }
+        let mut ix = std::fs::File::open(dir.join("danbooru.csv")).map(Self::from_csv).unwrap_or_default();
         ix.add_zh_file(&dir.join("zh_map.json"));
         ix.add_search_pairs(ZH_FIX.iter().map(|&(en, zh)| (zh, en)));
-        ix.count = ix.rows.iter().map(|(t, _, c, _)| (Arc::clone(t), *c)).collect();
+        ix
+    }
+
+    pub(crate) fn from_csv(reader: impl std::io::Read) -> Self {
+        let mut ix = TagIndex::default();
+        let mut rd = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(reader);
+        for r in rd.records().flatten() {
+            let f = |i: usize| r.get(i).unwrap_or("");
+            let aliases: Vec<String> = if r.len() > 3 && !f(3).is_empty() {
+                f(3).split(',').map(str::to_owned).collect()
+            } else {
+                vec![]
+            };
+            if r.len() < 3 {
+                continue;
+            }
+            ix.rows
+                .push((Arc::from(f(0)), int0(f(1)), int0(f(2)), aliases));
+        }
+        for (i, (tag, _, _, aliases)) in ix.rows.iter().enumerate() {
+            ix.by_name.insert(Arc::clone(tag), i);
+            for alias in aliases {
+                let key = alias.trim().replace(' ', "_").to_lowercase();
+                if key.is_empty() { continue; }
+                let slot = ix.aliases.entry(key).or_insert(Some(i));
+                if *slot != Some(i) { *slot = None; }
+            }
+        }
         ix
     }
 
     /// 讀一份中文對照（[["中文", "tag"], ...]）接在現有的後面；同一個 tag 已經有中文就不蓋。
     /// zh_map.json 之外，開站時再接 resources\tags\weilin\zh_extra.json（WeiLin 詞庫的 danbooru 翻譯，MIT，2026-11-17）
+    // 中文查詢只採用整個詞完全相符且唯一的對照，使用搜尋結果的第一筆會混入同音或相似詞。
+    fn index_zh(&mut self, zh: &str, en: &str) {
+        let folded = fold_zh(zh);
+        if !folded.is_ascii() {
+            let target = self.by_name.get(en.to_lowercase().as_str()).copied();
+            let slot = self.aliases.entry(folded.trim().to_lowercase()).or_insert(target);
+            if *slot != target { *slot = None; }
+        }
+        self.zh_fold.push(folded);
+    }
+
     pub fn add_zh_file(&mut self, path: &Path) {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
@@ -170,7 +191,7 @@ impl TagIndex {
             self.zh
                 .entry(en.to_lowercase())
                 .or_insert_with(|| zh.to_string());
-            self.zh_fold.push(fold_zh(zh));
+            self.index_zh(zh, &en);
             self.zh_rows.push((zh.to_string(), en));
         }
     }
@@ -183,7 +204,7 @@ impl TagIndex {
             for alias in zh.split('|').map(str::trim).filter(|s| !s.is_empty()) {
                 let row = (alias.to_owned(), en.clone());
                 if seen.insert(row.clone()) {
-                    self.zh_fold.push(fold_zh(alias));
+                    self.index_zh(alias, &en);
                     self.zh_rows.push(row);
                 }
             }
@@ -264,7 +285,28 @@ impl TagIndex {
     /// 這個 tag 在 danbooru.csv 裡有沒有（空白、底線、大小寫都算同一個）；資產庫存 Anima tag 時檢查用
     pub fn has(&self, tag: &str) -> bool {
         let key = tag.trim().replace(' ', "_").to_lowercase();
-        !key.is_empty() && self.count.contains_key(key.as_str())
+        !key.is_empty() && self.by_name.contains_key(key.as_str())
+    }
+
+    /// 組圖只接受正式名稱或精確別名。自動完成的相似詞不算命中。
+    pub(crate) fn exact_tag(&self, text: &str) -> Option<(&str, i64)> {
+        let key = text.trim().replace(' ', "_").to_lowercase();
+        if key.is_empty() { return None; }
+        if let Some(&i) = self.by_name.get(key.as_str()) {
+            let (name, category, _, _) = &self.rows[i];
+            return Some((name, *category));
+        }
+        // 詞庫的別名不一定是同義詞。例如 rider 會指到特定角色，man 會變成 male_focus。
+        // 只自動採用一般類別的中文精確對照，或單純增減空格、連字號的同一個英文詞。
+        let chinese = key.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+        let key = if chinese { fold_zh(&key) } else { key };
+        let i = self.aliases.get(&key).copied().flatten()?;
+        let (name, category, _, _) = &self.rows[i];
+        let letters = |s: &str| s.replace(['_', '-'], "");
+        if *category != 0 || (!chinese && (letters(&key) != letters(name) || !key.bytes().any(|c| c.is_ascii_alphabetic()))) {
+            return None;
+        }
+        Some((name, *category))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -273,7 +315,7 @@ impl TagIndex {
 
     fn cnt(&self, en: &str) -> i64 {
         let key = en.replace(' ', "_").to_lowercase();
-        self.count.get(key.as_str()).copied().unwrap_or(0)
+        self.by_name.get(key.as_str()).map_or(0, |&i| self.rows[i].2)
     }
 
     pub fn search(&self, q: &str, limit: usize) -> Vec<Value> {
@@ -340,6 +382,35 @@ impl TagIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_tags_prefer_names_and_ignore_ambiguous_aliases() {
+        let ix = TagIndex::from_csv(
+            &b"jet_ski,0,12,\"jetski,craft,boat\"\nboat,0,5,craft\ndraw_me,1,4,alias_name\n"[..]);
+        assert_eq!(ix.exact_tag(" JET SKI "), Some(("jet_ski", 0)));
+        assert_eq!(ix.exact_tag("jetski"), Some(("jet_ski", 0)));
+        assert_eq!(ix.exact_tag("boat"), Some(("boat", 0)));
+        assert_eq!(ix.exact_tag("alias name"), None);
+        assert_eq!(ix.exact_tag("draw me"), Some(("draw_me", 1)));
+        for key in ["craft", "jet", "jetskis", ""] { assert_eq!(ix.exact_tag(key), None); }
+        assert!(!ix.has("jetski"));
+        assert_eq!(ix.cnt("jet ski"), 12);
+    }
+
+    #[test]
+    fn storyboard_rejects_semantic_aliases_and_ambiguous_translations() {
+        let mut ix = index();
+        for word in ["rider", "saber", "man", "club", "animation", "song"] {
+            assert_eq!(ix.exact_tag(word), None, "{word}");
+        }
+        assert_eq!(ix.exact_tag("jetski"), Some(("jet_ski", 0)));
+        assert_eq!(ix.exact_tag("港口"), Some(("harbor", 0)));
+        for term in ["霓虹燈", "霓虹灯"] {
+            assert_eq!(ix.exact_tag(term), Some(("neon_lights", 0)));
+        }
+        ix.add_search_pairs([("港口", "jet_ski")]);
+        assert_eq!(ix.exact_tag("港口"), None);
+    }
 
     fn index() -> TagIndex {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

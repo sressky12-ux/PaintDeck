@@ -202,6 +202,7 @@ pub async fn file_response(path: PathBuf, cache: Option<&'static str>) -> ApiRes
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
         Some("json") => "application/json",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
@@ -504,6 +505,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/scan", get(api_models::scan_status).post(api_models::scan_start))
         .route("/api/models/scan/cancel", post(api_models::scan_cancel))
         .route("/api/models/scan/apply", post(api_models::scan_apply))
+        .route("/api/models/center", get(api_models::center::catalog).post(api_models::center::act))
+        .route("/api/models/center/preview", get(api_models::center::preview))
         .route("/api/models/inventory", get(api_models::inventory))
         .route("/api/models/delete", post(api_models::delete))
         .route("/api/models/other_families", get(api_models::other_families_get))
@@ -680,6 +683,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/pe/rewrite", post(api_pe::rewrite))
         .route("/api/pe/cancel", post(api_pe::cancel))
         .route("/api/pe/translate", post(api_pe::translate))
+        .route("/api/pe/compute", post(api_pe::compute))
         .route("/api/pe/status", get(api_pe::status))
         .route("/api/pe/stop", post(api_pe::stop))
         .route("/api/pe/mmproj", post(api_pe::mmproj))

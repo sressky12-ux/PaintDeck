@@ -52,8 +52,10 @@ function speech(ctx,c,w,h,unit) {
   const x = pad+(w-bw-2*pad)*(c.letter?.x ?? ax);
   const y = pad+(h-bh-2*pad)*(c.letter?.y ?? ay);
   ctx.fillStyle="#fff"; ctx.strokeStyle="#151515"; ctx.lineWidth=Math.max(1,unit*2);
-  ctx.beginPath(); ctx.roundRect(x,y,bw,bh,c.letter?.caption ? 1 : Math.min(bh/2,unit*20));ctx.fill();ctx.stroke();
-  ctx.fillStyle="#111"; ctx.textBaseline="middle"; ctx.textAlign="center";
+  if(!c.letter?.plain){
+    ctx.beginPath(); ctx.roundRect(x,y,bw,bh,c.letter?.caption ? 1 : Math.min(bh/2,unit*20));ctx.fill();ctx.stroke();
+  }
+  ctx.fillStyle=c.letter?.plain && c.letter.white ? "#fff" : "#111"; ctx.textBaseline="middle"; ctx.textAlign="center";
   lines.forEach((s,k)=>ctx.fillText(s,x+bw/2,y+pad+lh*(k+.5)));
   return lines.length*lh>ah || tw>aw;
 }
@@ -129,16 +131,20 @@ export function createPress({ canvas, form, note, project, changed, busy, choose
       return inp;
     };
     const select=el("select",{onchange:e=>render(+e.target.value)},...layout.map((_,k)=>el("option",{value:k,selected:k===index},"第 "+(k+1)+" 格")));
-    form.replaceChildren(select,el("div",{class:"muted sm"},"點畫面選格，拖曳移動對話框。"),
-      field("台詞",c.line||"",v=>c.line=v),field("狀聲詞",c.sfx||"",v=>c.sfx=v),
-      el("label",{},el("input",{type:"checkbox",checked:c.letter?.caption,onchange:e=>edit(()=>(c.letter??={}).caption=e.target.checked)})," 使用方形旁白框"),
+    form.replaceChildren(select,el("div",{class:"muted sm"},"點畫面選格，拖曳移動台詞。"),
+      el("label",{},"台詞",el("textarea",{rows:3,oninput:e=>edit(()=>c.line=e.target.value)},c.line||"")),field("狀聲詞",c.sfx||"",v=>c.sfx=v),
+      el("label",{},"文字樣式",el("select",{onchange:e=>{
+        edit(()=>{c.letter??={};c.letter.plain=e.target.value==="plain";c.letter.caption=e.target.value==="caption";});render();
+      }},...[["bubble","對話框"],["caption","方形旁白框"],["plain","純文字 · 透明底"]].map(([value,title])=>
+        el("option",{value,selected:value===(c.letter?.plain?"plain":c.letter?.caption?"caption":"bubble")},title)))),
+      ...(c.letter?.plain?[el("label",{},el("input",{type:"checkbox",checked:c.letter.white,onchange:e=>edit(()=>c.letter.white=e.target.checked)})," 白字（深色畫面）")]:[]),
       slider("字級","size","letter",23,12,48,1),
       slider("文字左右","x","letter",(anchors[c.bubble]||anchors.top)[0]),
       slider("文字上下","y","letter",(anchors[c.bubble]||anchors.top)[1]),
       slider("放大","zoom","crop",1,1,3),slider("取景左右","x","crop",.5),slider("取景上下","y","crop",.5),
       el("button",{class:"akey sm",onclick:()=>{edit(()=>{delete c.crop; delete c.letter;});render();}},"重設取景和文字位置"),
       el("button",{class:"akey sm",onclick:()=>choose(index)},"回分鏡改這一格"));
-    form.querySelectorAll("input, button").forEach(e=>e.disabled=busy());
+    form.querySelectorAll("input, button, select, textarea").forEach(e=>e.disabled=busy());
     redraw();
   }
   function point(e) { const r=canvas.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]; }

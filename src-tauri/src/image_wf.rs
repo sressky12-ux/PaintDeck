@@ -1363,6 +1363,17 @@ pub fn build(p: &Value, set_: &Value, mode: &str, input_dir: &Path, seed_offset:
             )));
         };
         if let Some(model) = str_of(p.get("model")).filter(|m| !m.starts_with(PREFIX)) {
+            // 僅處理「從生成頁帶入主模型」的標準單輸出節點。保持同格式原設置及自訂工作流原樣。
+            let old = class(g.get(&m.node));
+            if m.key == "unet_name" && matches!(old, "UNETLoader" | "UnetLoaderGGUF") {
+                let (loader, inputs) = graphs::unet_loader(model);
+                if loader != old {
+                    g[&m.node]["class_type"] = json!(loader);
+                    g[&m.node]["inputs"] = inputs;
+                }
+            } else if m.key == "ckpt_name" && crate::families::is_gguf(model) {
+                return Err(GraphError(format!("工作流「{name}」需要整包 checkpoint，請改用支援 GGUF 主模型的工作流")));
+            }
             set(&mut g, &m.node, &m.key, json!(model));
         }
     }
@@ -2669,6 +2680,10 @@ mod tests {
             "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512, "batch_size": 1}},
             "6": {"class_type": "SaveImage", "inputs": {"images": ["4", 0], "filename_prefix": "x"}}
         });
+        let (replaced, _) = build(&json!({"prompt":"y","wf_model_from_page":true,"model":"a.gguf"}), &wf(g.clone()), "txt2img", Path::new("."), 0).unwrap();
+        assert_eq!(replaced["1"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(replaced["1"]["inputs"], json!({"unet_name":"a.gguf"}));
+        assert_eq!(replaced["4"]["inputs"]["model"], json!(["1", 0]));
         let (n, _) = build(&json!({"prompt": "y", "loras": [{"name": "a", "strength": 0.7}, {"name": "b", "strength": 1}]}), &wf(g), "txt2img", Path::new("."), 0).unwrap();
         assert_eq!(n["anima_lora_1"]["class_type"], "LoraLoaderModelOnly");
         assert_eq!(n["anima_lora_1"]["inputs"], json!({"model": ["1", 0], "lora_name": "a", "strength_model": 0.7}));

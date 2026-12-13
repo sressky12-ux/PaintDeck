@@ -3,6 +3,7 @@ import { $, el, api, toast, openModal, closeModal, debounce, store, pickFile, ma
 import { app } from "./state.js";
 
 let list = [], pickCb = null, pickFam = null, pickAll = false, shown = 0, pickShown = 0, pickOpts = {};
+let byFile = new Map();
 const pickSel = new Set();   // 多選時勾了哪些（l.name）
 // 卡片／列表兩種排法（2026-11-17 網友：「或者是列表化选择」）：LoRA 庫和挑選視窗各記各的
 const view = { page: store.get("lora_view", "grid"), pick: store.get("lora_pick_view", "grid") };
@@ -56,6 +57,18 @@ function syncViewBtn(btn, mode, box) {
 
 export function onState(st) {
   list = sortLoras(st.models?.loras || []);
+  const previous = byFile;
+  byFile = new Map(list.map(l => [l.name, l]));
+  for (const l of list) {
+    if (!coverAsked.has(l.name)) continue;
+    const old = previous.get(l.name);
+    if (l.preview && !l.preview_custom && old?.brokenPreview === l.preview) l.brokenPreview = l.preview;
+    if (!coverAsked.get(l.name)) {
+      if (l.preview && !l.brokenPreview) coverAsked.delete(l.name);
+      else l.coverFailed = true;
+    }
+  }
+  for (const name of coverAsked.keys()) if (!byFile.has(name)) coverAsked.delete(name);
   if (app.page === "loras") { fillFilters(); renderPage(true); }
   if ($("#loraPicker")?.hidden === false) { pickShown = 0; renderPicker(); }
 }
@@ -109,6 +122,33 @@ const previewUrl = (l) => l.preview ? `/lora_preview/${encodeURIComponent(l.prev
 // 模糊成人預覽圖：LoRA 標成人的，或封面那張圖 C 站的尺度等級大於 1（同下載中心的 cover_nsfw）
 const blurOf = (l) => !!app.state?.settings?.blur_nsfw && (!!l.nsfw || (l.preview_nsfw ?? l.cover_nsfw ?? 1) > 1);
 
+// 保留原本的短片，不用假 .jpg 或把整頁影片一起播放。大圖視窗另提供播放控制。
+export function previewVideo(url, attrs={}, controls=false) {
+  const v = el("video", {
+    class:"ph-img", muted:true, loop:true, playsinline:true, preload:"metadata", loading:"lazy",
+    controls, ...attrs, src:url
+  });
+  v.muted = true;
+  if (!controls) {
+    v.onmouseenter = () => v.play().catch(()=>{});
+    v.onmouseleave = () => v.pause();
+  }
+  return v;
+}
+
+function isVideo(l) {
+  return l.preview ? /\.(mp4|webm)$/i.test(l.preview) : !!(l.local_preview && l.local_video);
+}
+
+// 助手的清單也可能比下載完成的廣播早一步開啟。
+export function miniPreview(l) {
+  const item = byFile.get(l.name) || l;
+  const url = previewUrl(item);
+  const box = el("div",{class:"ph", "data-lora":item.name});
+  if (url) fillPh(box, item);
+  return box;
+}
+
 // 生成頁 LoRA 卡匣：滑過名稱，旁邊浮出預覽圖（2026-12-02 Discord 使用者要的，比較好認 LoRA）
 let tip = null;
 // 卡匣重畫時滑鼠還停在舊的那顆上，收不到 mouseleave：重畫前先收掉
@@ -123,10 +163,11 @@ export function hoverPreview(target, l) {
     const W = 200, H = 280, r = target.getBoundingClientRect();
     const left = r.left - W - 12 >= 8 ? r.left - W - 12 : Math.min(r.right + 12, innerWidth - W - 8);
     const top = Math.max(8, Math.min(r.top, innerHeight - H - 8));
-    const img = el("img", { src: url, alt: "" });
+    const img = isVideo(l) ? previewVideo(url) : el("img", { src: url, alt: "" });
     const box = el("div", { class: "lora-tip", style: `left:${left}px;top:${top}px;max-width:${W}px;max-height:${H}px` }, img);
     img.onerror = () => box.remove();
     document.body.append((tip = box));
+    if (isVideo(l)) img.play().catch(()=>{});
   });
 }
 
@@ -138,37 +179,75 @@ function ph(l, attrs = {}) {
 }
 function fillPh(box, l) {
   const url = previewUrl(l);
-  const noImg = (waiting) => [el("div", { class: "ph-name" }, title(l)), el("div", { class: "ph-note" }, waiting ? "正在抓封面…" : "沒有預覽圖")];
+  const empty = waiting => {
+    box.classList.toggle("has-clip",false);
+    box.replaceChildren(
+      el("div", { class: "ph-name" }, title(l)),
+      el("div", { class: "ph-note" }, waiting ? "正在抓封面…" : "沒有預覽圖"));
+    if (!waiting && box.dataset?.repair && !l.preview_custom && canRepair(l)) {
+      box.append(el("button", {class:"btn sm", type:"button", onclick:()=>retryCover(l)}, "補抓預覽"));
+    }
+  };
   box.classList.toggle("blur", blurOf(l));
-  if (!url) return box.replaceChildren(...noImg(l.cover && !l.coverFailed));
-  const img = el("img", { class: "ph-img", src: url, loading: "lazy", alt: "" });
-  img.onerror = () => box.replaceChildren(...noImg(false));
-  box.replaceChildren(img);
+  box.classList.toggle("has-clip", !!url && isVideo(l));
+  if (!url || (l.preview && l.brokenPreview===l.preview)) {
+    return empty(!!coverAsked.get(l.name) || (l.cover && !l.coverFailed && !coverAsked.has(l.name)));
+  }
+  const media = isVideo(l) ? previewVideo(url, {title:"滑過靜音播放"}, box.id==="lpvPh")
+    : el("img", { class:"ph-img", src:url, loading:"lazy", alt:"" });
+  media.onerror = () => {
+    if (box.firstElementChild !== media || previewUrl(l)!==url) return;
+    // 舊版有時把 200 的錯誤頁存成 .jpg。只為同一個壞檔補一次，不能覆蓋自訂圖。
+    if (l.preview && !l.preview_custom && canRepair(l)) {
+      l.brokenPreview = l.preview;
+      if (!coverAsked.has(l.name)) requestCovers([l.name], {broken:l.preview});
+      empty(!!coverAsked.get(l.name));
+      if (prevLora?.name===l.name) updateRetry(l);
+    } else empty(false);
+  };
+  box.replaceChildren(media);
+}
+function canRepair(l) {
+  return !!(l.cover || l.versionId || (l.source==="modelscope" && l.modelId));
 }
 // 沒預覽圖、抓得到封面的（/api/state 的 cover）：後端在背景抓，抓完廣播 lora_cover（main.js 轉給 onCover）
-const coverAsked = new Set();
+// 排隊中存本次請求的識別物件，已完成存 null。先前的逾時計時器不能把新一次補抓標成失敗。
+const coverAsked = new Map();
 const COVER_WAIT = 120000;
 function askCovers(items) {
-  const names = items.filter((l) => l.cover && !l.preview && !coverAsked.has(l.name)).map((l) => l.name);
-  if (!names.length) return;
-  for (const n of names) coverAsked.add(n);
-  api("/api/loras/covers", { json: { names } }).catch(() => { for (const n of names) coverAsked.delete(n); });
-  // 連不上（例如大陸連 C 站）又一直沒消息：兩分鐘後改寫「沒有預覽圖」，不要永遠停在「正在抓封面…」
-  setTimeout(() => {
-    for (const n of names) {
-      const l = list.find((x) => x.name === n);
-      if (l && !l.preview && !l.coverFailed) onCover({ name: n, failed: true });
+  const names = items.filter(l => l.cover && !l.preview && !l.preview_custom && !coverAsked.has(l.name)).map(l=>l.name);
+  if (names.length) requestCovers(names);
+}
+function requestCovers(names, extra={}) {
+  const ticket = {};
+  for (const name of names) coverAsked.set(name,ticket);
+  const fail = () => {
+    for (const name of names) {
+      if (coverAsked.get(name)===ticket) onCover({name,failed:true});
     }
-  }, COVER_WAIT);
+  };
+  api("/api/loras/covers", {json:{names,...extra}}).then(r=>{
+    if (r?.queued===0) {
+      fail();
+      if (extra.retry) toast("目前沒有可排入的預覽，請重新整理清單。");
+    }
+  }).catch(fail);
+  setTimeout(fail, COVER_WAIT);
 }
 export function onCover(m) {
-  for (const l of [list.find((x) => x.name === m.name), app.state?.models?.loras?.find((x) => x.name === m.name)]) {
-    if (!l) continue;
+  coverAsked.set(m.name,null);
+  for (const l of [byFile.get(m.name), app.state?.models?.loras?.find(x=>x.name===m.name), prevLora]) {
+    if (!l || l.name!==m.name || l.preview_custom) continue;
     if (m.failed) l.coverFailed = true;
-    else Object.assign(l, { preview: m.preview, preview_nsfw: m.nsfw });
+    else {
+      Object.assign(l, {preview:m.preview, preview_nsfw:m.nsfw});
+      delete l.coverFailed;
+      delete l.brokenPreview;
+    }
   }
-  const l = list.find((x) => x.name === m.name);
-  if (l) for (const box of document.querySelectorAll(".ph[data-lora]")) if (box.dataset.lora === m.name) fillPh(box, l);
+  const l = byFile.get(m.name);
+  if (l) for (const box of document.querySelectorAll(".ph[data-lora]")) if (box.dataset.lora===m.name) fillPh(box,l);
+  if (prevLora?.name===m.name) updateRetry(prevLora);
 }
 
 function fillFilters() {
@@ -215,7 +294,7 @@ function renderPage(reset = true) {
 
 // 預覽圖可以直接拖一張圖上去換掉
 function dropPh(l, attrs) {
-  const box = ph(l, { title: "把圖拖到這裡就能換成這個 LoRA 的預覽圖", ...attrs });
+  const box = ph(l, { "data-repair":"1", title: "把圖拖到這裡就能換成這個 LoRA 的預覽圖", ...attrs });
   makeDrop(box, (f) => setPreview(l, f, isAdult(l)));
   return box;
 }
@@ -318,7 +397,21 @@ async function editAgentDesc(l) {
 // ---------------------------------------------------------------- 換預覽圖（2026-11-17）
 // 後端縮成長邊 640 的 JPEG 存進 previews\custom_<雜湊>.jpg；原本的預覽圖（C 站抓的）記著，按「還原」換回去
 let prevLora = null;
+function updateRetry(l) {
+  const b = $("#lpvRetry");
+  b.hidden = !!l.preview_custom || !canRepair(l) || (!!l.preview && l.preview!==l.brokenPreview);
+  b.disabled = !!coverAsked.get(l.name);
+  b.textContent = b.disabled ? "正在補抓…" : "補抓預覽";
+}
+function retryCover(l) {
+  if (!l || l.preview_custom || coverAsked.get(l.name)) return;
+  delete l.coverFailed;
+  requestCovers([l.name], {retry:true, broken:l.brokenPreview});
+  for (const box of document.querySelectorAll(".ph[data-lora]")) if (box.dataset.lora===l.name) fillPh(box,l);
+  if (prevLora?.name===l.name) updateRetry(l);
+}
 function initPreviewDialog() {
+  $("#lpvRetry").onclick = () => retryCover(prevLora);
   makeDrop($("#lpvDrop"), (f) => prevLora && setPreview(prevLora, f, $("#lpvNsfw").checked));
   $("#lpvPick").onclick = async () => { const f = await pickFile("image/png,image/jpeg,image/webp"); if (f && prevLora) setPreview(prevLora, f, $("#lpvNsfw").checked); };
   $("#lpvReset").onclick = async () => {
@@ -356,12 +449,13 @@ function fillPreviewDialog() {
   box.dataset.lora = l.name;
   fillPh(box, l);
   $("#lpvReset").hidden = !l.preview_custom;
+  updateRetry(l);
 }
 // 後端回的 LoRA 資訊蓋回清單（還原後沒有 preview 的欄位也要拿掉），重畫畫面上這個 LoRA 的所有預覽圖
 function applyMeta(l, meta) {
   for (const x of [l, list.find((y) => y.name === l.name), app.state?.models?.loras?.find((y) => y.name === l.name)]) {
     if (!x) continue;
-    for (const k of ["preview", "preview_nsfw", "preview_custom", "preview_t", "preview_orig", "preview_orig_nsfw"]) delete x[k];
+    for (const k of ["brokenPreview", "coverFailed", "preview", "preview_nsfw", "preview_custom", "preview_t", "preview_orig", "preview_orig_nsfw"]) delete x[k];
     Object.assign(x, meta, { name: l.name });
   }
   for (const box of document.querySelectorAll(".ph[data-lora]")) if (box.dataset.lora === l.name) fillPh(box, l);

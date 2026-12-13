@@ -66,7 +66,7 @@ async fn image_models(app: &Shared) -> Result<Vec<(String, String)>, ApiError> {
     if !app.comfy.live().online {
         return Err(bad("ComfyUI 沒有連線。解法：重新開啟「繪匣 PaintDeck」。"));
     }
-    let list = app.comfy.options("UNETLoader", "unet_name").await.map_err(|e| bad(e.0))?;
+    let (list, _) = app.comfy.image_unets().await.map_err(|e| bad(crate::comfy::ComfyError::from(e).0))?;
     let roots = app.paths.unet_roots();
     Ok(names(list)
         .into_iter()
@@ -74,7 +74,7 @@ async fn image_models(app: &Shared) -> Result<Vec<(String, String)>, ApiError> {
             let f = families::family_of(&roots, &n).to_string();
             (n, f)
         })
-        .filter(|(_, f)| families::is_builtin(f))
+        .filter(|(n, f)| families::is_builtin(f) && (!families::is_gguf(n) || families::supports_image_gguf(f)))
         .collect())
 }
 

@@ -34,7 +34,15 @@ pub(crate) async fn query_node_models(
             ("vaes", "VAELoader", "vae_name"),
         ];
         for (k, node, field) in wanted {
-            match c.options_checked(node, field).await {
+            let choices = if k == "unets" {
+                c.image_unets().await.map(|(names, available)| {
+                    models.insert("gguf_loader".into(), json!(available));
+                    names
+                })
+            } else {
+                c.options_checked(node, field).await
+            };
+            match choices {
                 Ok(v) => {
                     models.insert(k.into(), Value::Array(v));
                 }
@@ -80,7 +88,7 @@ pub(crate) async fn query_node_models(
     // SDXL 是整包 checkpoint（CheckpointLoaderSimple 的清單）：判得出 SDXL 的併進主模型清單，生成頁選單才列得到。
     // 其他 checkpoint（SAM3、SDPose、LTX 整包檔…）不列；外部資料夾同時算主模型資料夾的，同名只列一次
     for n in names("ckpts") {
-        if !unets.contains(&n) && ufam(&n) == families::SDXL {
+        if !families::is_gguf(&n) && !unets.contains(&n) && ufam(&n) == families::SDXL {
             unets.push(n);
         }
     }
@@ -89,7 +97,12 @@ pub(crate) async fn query_node_models(
         models.insert("unets".into(), json!(unets));
     }
     let lfam: HashMap<&str, &str> = loras_all.iter().map(|n| (n.as_str(), lfam_of(n))).collect();
-    let unet_family: Map<String, Value> = unets.iter().map(|n| (n.clone(), json!(ufam(n)))).collect();
+    let unet_family: Map<String, Value> = unets.iter().map(|n| {
+        let family = ufam(n);
+        // SDXL 的單獨 UNet 不能放進內建的整包 checkpoint 選單。
+        let family = if family == families::SDXL && families::is_gguf(n) { families::OTHER } else { family };
+        (n.clone(), json!(family))
+    }).collect();
     let turbo = |n: &str| graphs::is_turbo_lora(n) && lfam[n] == ANIMA;
     let covers = crate::lora_cover::load(&p.res);
     let loras: Vec<Value> = loras_all
@@ -107,12 +120,15 @@ pub(crate) async fn query_node_models(
                 .is_some_and(|name| app.paths.previews.join(super::basename(name)).is_file())
             {
                 m.remove("preview");
-                if super::api_misc::local_lora_preview(&lora_roots, n).is_some() {
+                if let Some(sidecar) = super::api_misc::local_lora_preview(&lora_roots, n) {
                     m.insert("local_preview".into(), json!(true));
-                } else if let Some((file, nsfw)) = covers.bundled(&p.res, n) {
+                    if crate::lora_cover::media::is_clip(&sidecar.to_string_lossy(), "") {
+                        m.insert("local_video".into(), json!(true));
+                    }
+                } else if let Some((file, nsfw)) = covers.bundled(&p.res, n).filter(|_| covers.matches_manifest(n, meta.get(n))) {
                     m.insert("cover_file".into(), json!(file));
                     m.insert("cover_nsfw".into(), json!(nsfw));
-                } else if !covers.sources(n, meta.get(n)).is_empty() {
+                } else if !crate::lora_cover::media::custom(&m) && !covers.sources(n, meta.get(n)).is_empty() {
                     m.insert("cover".into(), json!(true));
                     m.insert("cover_nsfw".into(), json!(covers.nsfw(n)));
                 }
@@ -315,6 +331,18 @@ pub async fn set_settings(State(app): State<Shared>, Body(body): Body) -> ApiRes
         }
     }
     let fmt = || bad("設定值格式不對");
+    if let Some(v) = body.get("agent_compute") {
+        let cfg = settings::AgentCompute::parse(v)
+            .ok_or_else(|| bad("請檢查分配模式、預留量、層數及執行緒，關閉 Flash Attention 要用 F16 快取"))?;
+        if let Some(id) = body.get("agent_profile") {
+            let key = id.as_str().filter(|s| s.len() <= 1024 && !s.contains(['/', '\\']) &&
+                (s.starts_with("adult@35b:") || s.starts_with("adult_vision@35b:"))).ok_or_else(fmt)?;
+            let map = s.entry("agent_profiles").or_insert_with(||json!({})).as_object_mut().ok_or_else(fmt)?;
+            map.insert(key.into(),json!(cfg));
+        } else {
+            s.insert("agent_compute".into(), json!(cfg));
+        }
+    }
     if let Some(m) = body.get("pe_mode") {
         if !matches!(m.as_str(), Some("gpu" | "partial" | "cpu")) {
             return Err(bad("改寫執行方式只能是 gpu／partial／cpu"));
@@ -423,6 +451,14 @@ async fn snapref_capabilities(comfy: &crate::comfy::Comfy, fam: &str) -> Result<
         Err(e) if e.0.contains(&format!("沒有 {class} 節點")) => Value::Null,
         Err(e) => return Err(bad(format!("無法讀取 SnapRef 節點資訊：{e}"))),
     };
+    let mut node = node;
+    if fam == ANIMA && node["input"]["required"]["adapter"].is_array() {
+        let spec = &mut node["input"]["required"]["adapter"];
+        let list = if spec[0].is_array() { spec.get_mut(0) } else { spec.get_mut(1).and_then(|v|v.get_mut("options")) };
+        if let Some(names) = list.and_then(Value::as_array_mut) {
+            names.retain(|n| !n.as_str().unwrap_or("").to_lowercase().contains("moss"));
+        }
+    }
     let mut options = graphs::snapref_options(&node);
     if fam == MOSS {
         options["family"] = json!(MOSS);
@@ -631,7 +667,7 @@ fn ignored_notes(p: &Map<String, Value>, fam: &str, mode: &str) -> Vec<String> {
 
 /// 從 ComfyUI 目前可用的 UNET 清單挑一顆 MiniMax H3 Image 模型（優先 w4a8 量化版，8GB 友善）
 pub(super) async fn pick_mmimage_model(app: &Shared) -> Option<String> {
-    let all = app.comfy.options("UNETLoader", "unet_name").await.ok()?;
+    let (all, _) = app.comfy.image_unets().await.ok()?;
     let roots = app.paths.unet_roots();
     let names: Vec<String> = all
         .iter()
@@ -755,7 +791,7 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
                 let needs_snapref = fam == ANIMA && mode == "multiref" && p.contains_key("snapref");
                 match image_wf::load(&image_wf::dir(&paths.data), id) {
                     Ok(set) if image_wf::has_mode(&set, &mode) => {
-                        if needs_snapref && !image_wf::has_multiref_snapref(&set) {
+                        if needs_snapref && (!image_wf::has_multiref_snapref(&set) || p["snapref"]["two_characters"] == true || p["snapref"]["mode"] == "mix" || p["snapref"]["adapter"].is_string()) {
                             eprintln!("取代內建功能：工作流組「{id}」的多圖參考沒有可用的受管 SnapRef 槽位，改用內建的");
                         } else {
                             p.insert("image_workflow".into(), json!(id));
@@ -776,6 +812,9 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
             "「{model}」是{}的模型，內建流程不會畫。到「設定 → 模型與工作流」匯入它用的 ComfyUI 工作流，再從模型選單選「⚙ 工作流」那一項",
             families::label(&fam)
         )));
+    }
+    if !video && flow.is_none() && families::is_gguf(&model) && !families::supports_image_gguf(&fam) {
+        return Err(bad(format!("「{model}」無法用內建生圖流程載入。GGUF 需符合支援的繪圖架構，SDXL 需整包 checkpoint。請匯入模型作者提供的 ComfyUI 工作流。")));
     }
     let notes = if flow.is_none() && !video { ignored_notes(&p, &fam, &mode) } else { vec![] };
     p.insert("family".into(), json!(fam));
@@ -897,6 +936,20 @@ pub async fn submit_jobs(
     let mut p = p;
     resolve_mm_edit_model(app, &mut p).await?;
     let mut prep = prepare(app, p)?;
+    // 舊配方或 API 可繞過選單直送。只查實際要使用的節點，不用主機的檔案清單限制自動分派。
+    if !prep.video && prep.flow.is_none() {
+        if let Some(name) = prep.p.get("model").and_then(Value::as_str).filter(|s| families::is_gguf(s)) {
+            let target = prep.p.get("node").and_then(Value::as_str).and_then(|id| app.pool.get(id))
+                .or_else(|| app.pool.single().then(|| app.comfy.clone()));
+            if let Some(c) = target {
+                let list = c.options("UnetLoaderGGUF", "unet_name").await
+                    .map_err(|e| bad(format!("讀不到 UnetLoaderGGUF。請確認目前的 ComfyUI 已啟用 ComfyUI-GGUF。{}", e.0)))?;
+                if !list.iter().any(|v| v.as_str() == Some(name)) {
+                    return Err(bad(format!("UnetLoaderGGUF 找不到「{name}」。請確認檔案在這台 ComfyUI 的 models/diffusion_models 或 models/unet，再重新整理模型清單。")));
+                }
+            }
+        }
+    }
     prepare_snapref(app, &mut prep).await?;
     let Prepared { p, video, flow, fam, skipped, notes } = prep;
     // AI 改寫的 llama-server 在 GPU 上會占掉 5～6GB，ComfyUI 會爆顯存：先關掉（正在改寫就等它寫完）

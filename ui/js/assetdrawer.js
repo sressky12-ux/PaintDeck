@@ -12,60 +12,55 @@ const HINT = {
   anima: "Anima：插 tag＋一句外觀英文；有圖可以選當圖生圖底圖或構圖控制（各 1 張）",
   qwen21: "Qwen 2.1：外觀文字＋參考圖最多 10 張（4 張以內細節最好），提示詞會自動寫上第幾張圖",
   mmimage: "MiniMax H3 Image：外觀文字＋參考圖最多 16 張（6 張以內細節最好），提示詞會自動寫上 <Picture N>",
-  moss: "MOSS：只吃文字，圖不會送",
+  moss: "MOSS：套用文字。要參考角色，請從「圖片參考」選圖。",
   h3: "H3：圖放進素材板（同一個角色的圖算同一個人）、音檔放聲音格，外觀和聲音寫進點子",
   agent: "助手：圖放進附圖，外觀文字寫進句子",
   comic: "漫畫：角色變成角色卡（外貌、參考圖、綁的 LoRA）；其他資產插外觀文字",
 };
 const KINDS = ["char", "scene", "frame", "outfit", "prop", "fx", "sound", "snippet"];
 
-const drawers = [];
-const isOpen = () => store.get("assetDrawer", false);
-
 export function mount(box, ctx) {
-  const d = { box, ctx, kind: "char", q: "", menu: null };
-  drawers.push(d);
+  const key = "assetDrawer." + box.id;
+  const d = { box, ctx, key, kind:"all", q:"", menu:null, seq:0, open:store.get(key,store.get("assetDrawer",false)) };
   box.classList.add("adr");
+  document.addEventListener("assets-updated", () => {
+    if (d.open) { d.menu = null; paint(d); }
+  });
   paint(d);
-  return { refresh: () => paint(d) };
-}
-
-/** 收起／打開：每一頁的抽屜一起 */
-function toggle() {
-  store.set("assetDrawer", !isOpen());
-  for (const d of drawers) paint(d);
+  return { refresh: () => { d.menu = null; paint(d); } };
 }
 
 async function paint(d) {
-  const open = isOpen();
+  const open = d.open, seq = ++d.seq;
+  const editing = d.box.querySelector(".adr-q") === document.activeElement;
   const fam = d.ctx.family();
   const head = el("div", { class: "row adr-head" },
-    el("button", { class: "akey sm", type: "button", "aria-expanded": String(open), onclick: toggle }, open ? "▾ " : "▸ ", "資產"),
+    el("button", { class: "akey sm", type: "button", "aria-expanded": String(open), onclick: () => { d.open = !d.open; store.set(d.key,d.open); paint(d); } }, open ? "▾ " : "▸ ", "資產"),
     el("span", { class: "muted sm adr-hint" }, HINT[fam] || "這個模型只插文字"));
   if (!open) return d.box.replaceChildren(head);
   let items = [];
   try { items = await assets.list(); } catch { /* list() 自己會報錯 */ }
-  const q = d.q.trim().toLowerCase();
-  const shown = items.filter((x) => x.kind === d.kind && (!q || [x.name, ...(x.tags || []), x.data?.look_zh, x.data?.look_en, x.data?.text].join("\n").toLowerCase().includes(q)));
+  if (seq !== d.seq) return;
   const search = el("input", { type: "search", class: "adr-q", placeholder: "搜尋…", value: d.q, "aria-label": "搜尋資產" });
   search.oninput = () => { d.q = search.value; paintCards(d, cards, items); };
   const cards = el("div", { class: "adr-cards" });
   d.box.replaceChildren(head,
     el("div", { class: "row wrap adr-kinds" },
-      ...KINDS.map((k) => el("button", { class: "chip" + (d.kind === k ? " on" : ""), type: "button", onclick: () => { d.kind = k; paint(d); } }, assets.KIND_NAME[k])),
+      ...["all",...KINDS].map((k) => el("button", { class: "chip" + (d.kind === k ? " on" : ""), type: "button", onclick: () => { d.kind = k; paint(d); } }, k === "all" ? "全部" : assets.KIND_NAME[k])),
       search,
       el("button", { class: "akey sm", type: "button", title: "重新讀資產庫", onclick: async () => { await assets.load(); paint(d); } }, "↻")),
     cards, d.menu || "");
-  paintCards(d, cards, items, shown);
+  paintCards(d, cards, items);
+  if (editing) { search.focus({preventScroll:true}); search.setSelectionRange(d.q.length,d.q.length); }
 }
 
-function paintCards(d, box, items, shown) {
+function paintCards(d, box, items) {
   const q = d.q.trim().toLowerCase();
-  shown = shown || items.filter((x) => x.kind === d.kind && (!q || [x.name, ...(x.tags || []), x.data?.look_zh, x.data?.look_en].join("\n").toLowerCase().includes(q)));
+  const shown = items.filter(x=>(d.kind==="all" ? KINDS.includes(x.kind) : x.kind===d.kind) && assets.matches(x,q));
   box.replaceChildren(...shown.map((it) => el("button", { class: "adr-card", type: "button", title: it.data?.look_zh || it.data?.look_en || it.data?.text || "", onclick: () => use(d, it) },
-    it.has_thumb ? el("img", { src: `/api/lib/${it.id}/thumb?v=${Math.round(it.updated || 0)}`, alt: "", loading: "lazy" }) : el("span", { class: "adr-ph" }, assets.KIND_NAME[it.kind]),
+    it.has_thumb ? el("img", { src: `/api/lib/${it.id}/thumb?v=${Math.round(it.updated || 0)}`, alt: "", loading: "lazy" }) : it.data?.images?.[0]?.file ? el("img",{loading:"lazy",src:assets.fileUrl(it.data.images[0].file),alt:""}) : el("span", { class: "adr-ph" }, assets.KIND_NAME[it.kind]),
     el("span", { class: "adr-name" }, it.name))));
-  if (!shown.length) box.append(el("span", { class: "muted sm" }, "這一類還沒有資產：到左邊「03 資產庫」新增"));
+  if (!shown.length) box.append(el("span", { class: "muted sm" }, q ? "沒有符合的資產" : "這一類還沒有資產"));
 }
 
 const toInput = (it, file) => api(`/api/assets/${it.id}/to_input`, { json: { file } });

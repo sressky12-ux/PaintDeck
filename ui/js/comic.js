@@ -1,3 +1,4 @@
+import { choiceButton } from "./choice.js";
 import { PAGE_FAMS, identify, modelList, drawingModel } from "./comicmodels.js";
 import { mountAssistant } from "./comicchat.js";
 let comicChat;
@@ -302,7 +303,7 @@ function commitCustom(next, { byOrder = false } = {}) {
     const old = CL.readingIds(freeCustom()), ids = CL.readingIds(next);
     const removed = old.flatMap((id,i)=>ids.includes(id)?[]:[P.panels[i]]).filter(Boolean);
     if (removed.some(c=>c.locked)) return toast("請先解除要移除的格子的鎖定","err");
-    if (removed.some(c=>taken(c)||c.what||c.line||c.sfx) && !confirm("新版面會移除有內容的格子，確定繼續？")) return;
+    if (removed.some(c=>taken(c)||cardHasText(c)) && !confirm("新版面會移除有內容的格子，確定繼續？")) return;
     P.panels = CL.remap(old, ids, P.panels, blankPanel);
   }
   P.custom = next;
@@ -335,6 +336,92 @@ function openBench() {
   bench = CL.openWorkbench(benchHost());
 }
 
+// 與實際送件共用後端組詞。收合的分鏡不額外查詞。
+const openWordCards = new WeakSet();
+const wordFields = ["hard_tags", "soft_phrases"];
+const staleWords = c => !!c.word_source && c.word_source.what !== c.what &&
+  wordFields.some(k => c[k] && c.word_source[k] === c[k]);
+const cardHasText = c => !!(c?.what?.trim() || c?.line || c?.sfx || c?.hard_tags || c?.soft_phrases);
+
+function panelWords(c, i, inp) {
+  const verified = el("div", {class:"sm cm-checked"});
+  const text = el("p", {class:"cm-final", "aria-live":"polite"});
+  const copy = el("button", {type:"button",class:"akey sm",disabled:true,
+    onclick:()=>copyText(text.textContent).then(()=>toast("已複製逐格提示詞","ok"))}, "複製提示詞");
+  const input = (name, key, hint) => el("label",{},name,inp("input",c[key],{
+    type:"text",placeholder:hint,spellcheck:"false",autocomplete:"off"
+  }, v=>{c[key]=v;delete c.word_source?.[key];}));
+  const title = el("summary");
+  const keep = el("button", {class:"akey sm", type:"button", disabled:running, onclick:()=>{
+    if(running)return;
+    for(const key of wordFields) delete c.word_source?.[key];
+    changed();
+  }}, "沿用這組詞");
+  function label() {
+    const stale = pageFam()==="anima" && staleWords(c);
+    title.textContent = stale ? "逐格提示詞 · 畫面已改，舊建議暫停" : "逐格提示詞";
+    title.classList.toggle("warn",stale);
+    keep.hidden = !stale;
+  }
+  label();
+  const editor = el("div",{class:"cm-anima-words"},
+    input("標籤", "hard_tags", "逗號分隔，可寫 (詞:1.2)"),
+    input("畫面短語", "soft_phrases", "動感、光影或氣氛"),
+    el("div",{class:"muted sm"},"只用於逐格繪製。未確認的詞按原文保留。"),keep);
+  const box = el("details",{class:"cm-words"},
+    title,editor,verified,text,copy);
+  let sequence=0, waits=0;
+  async function check() {
+    const ticket=++sequence, doc=P, version=serial;
+    copy.disabled=true;
+    verified.textContent="";
+    if (!box.open || !box.isConnected || doc?.panels?.[i]!==c) return;
+    text.textContent="正在組合提示詞…";
+    const current=()=>ticket===sequence && box.isConnected && box.open && doc===P && serial===version;
+    try {
+      const r=await api("/api/comic/prompts",{json:{project:payload(),panel:i}});
+      if (!current()) return;
+      if (!r.panel?.prompt) throw new Error("請更新繪匣主程式以預覽逐格提示詞");
+      if (r.family==="anima") {
+        if(r.tags_ready===false){
+          text.textContent="詞庫載入中，請稍候…";
+          if(++waits<=10) setTimeout(()=>{if(current())check();},800);
+          else text.textContent="詞庫尚未就緒，請稍後收合再展開。";
+          return;
+        }
+        verified.textContent=[
+          r.panel.confirmed.length ? "詞庫確認　"+r.panel.confirmed.join("、") : "目前沒有詞庫確認的標籤",
+          r.panel.replacements?.length ? "校正　"+r.panel.replacements.join("、") : "",
+          r.panel.phrases?.length ? "保留短語　"+r.panel.phrases.join("、") : ""
+        ].filter(Boolean).join("\n");
+      }
+      text.textContent=r.panel.prompt;
+      copy.disabled=false;
+    } catch(e) { if(current()) text.textContent=e.message; }
+  }
+  box.ontoggle=()=>{
+    if(box.open)openWordCards.add(c);else openWordCards.delete(c);
+    waits=0;check();
+  };
+  box.open=openWordCards.has(c);
+  box.addEventListener("words-change",()=>{
+    label();
+    if(!box.open)return;
+    waits=0;
+    ++sequence;
+    verified.textContent="";
+    copy.disabled=true;
+    text.textContent="正在組合提示詞…";
+    delayed();
+  });
+  const delayed=debounce(check,300);
+  return box;
+}
+
+function updateWords() {
+  F("cmPanels").querySelectorAll(".cm-words").forEach(box=>box.dispatchEvent(new Event("words-change")));
+}
+
 function renderPanels() {
   const box = F("cmPanels");
   box.innerHTML = "";
@@ -343,7 +430,9 @@ function renderPanels() {
     const c = P.panels[i] || (P.panels[i] = blankPanel());
     const sel = (opts, val, on) => {
       const s = el("select", {}, ...opts.map(([v, t]) => el("option", { value: v }, t)));
-      s.value = val; s.disabled = running; s.onchange = () => { on(s.value); changed(); };
+      if (val && !opts.some(([v])=>v===val)) s.append(new Option(val, val));
+      s.value = val; s.title = s.selectedOptions[0]?.text || val || ""; s.disabled = running;
+      s.onchange = () => { s.title = s.selectedOptions[0]?.text || s.value; on(s.value); changed(); };
       return s;
     };
     const inp = (tag, val, attrs, on) => {
@@ -351,15 +440,17 @@ function renderPanels() {
       t.value = val || ""; t.oninput = () => { on(t.value); changed(); };
       return t;
     };
+    const sfx = inp("input", c.sfx, { type:"text", list:"cmSfxList", placeholder:"狀聲詞", class:"cm-sfx", "aria-label":"狀聲詞（可空）" }, v=>{c.sfx=v;});
     box.append(el("article", { class: "cm-panel" },
       el("div", { class: "cm-panel-hd" }, el("span", { class: "vfd amb dir-no" }, String(i + 1).padStart(2, "0")), el("b", {}, slot),
         sel(META.shots, c.shot || "a medium shot", (v) => (c.shot = v))),
       inp("textarea", c.what, { rows: 3, spellcheck: "false", placeholder: "描述畫面、人物動作或提示詞…" }, (v) => (c.what = v)),
       whoRow(c),
+      META.panel_words ? panelWords(c, i, inp) : null,
       el("div", { class: "cm-line" },
         inp("input", c.line, { type: "text", placeholder: "台詞（中文，可空）" }, (v) => (c.line = v)),
         sel(META.bubbles.map(([en, zh]) => [en, `框在${zh}`]), c.bubble || "top", (v) => { c.bubble = v; delete c.letter?.x; delete c.letter?.y; }),
-        inp("input", c.sfx, { type: "text", list: "cmSfxList", placeholder: "狀聲詞（可空）", class: "cm-sfx" }, (v) => (c.sfx = v)))));
+        el("div",{class:"pick-field cm-sfx-row"},sfx,choiceButton(sfx,"選擇狀聲詞",{caption:"選詞"})))));
     decorate(box.lastElementChild,c,i);
   });
   updateCounter();
@@ -374,6 +465,7 @@ function whoRow(c) {
   return el("div", { class: "row wrap gap cm-who" }, el("span", { class: "muted sm" }, "這格有誰"),
     ...names.map((nm) => el("button", { type: "button", class: "chip" + (c.who.includes(nm) ? " on" : ""), disabled: running, "aria-pressed": String(c.who.includes(nm)),
       onclick: (e) => {
+        delete c.word_source?.who;
         c.who = c.who.includes(nm) ? c.who.filter((w) => w !== nm) : [...c.who, nm];
         e.currentTarget.classList.toggle("on", c.who.includes(nm));
         e.currentTarget.setAttribute("aria-pressed", String(c.who.includes(nm)));
@@ -480,41 +572,66 @@ function addLora(l, withTriggers) {
 const drawsText = (f) => ["moss", "qwen21", "krea2", "mmimage"].includes(f);
 const cmFamily = () => identify(P?.image,app.state?.models);
 const pageFam = () => cmFamily()?.family || "moss";
-function fillModels() {
-  const select=F("cmModel"), choices=modelList(app.state?.models);
-  const found=cmFamily();
-  const picked=found?.model||P.image?.model||"";
-  const options=[new Option("自動選擇 MOSS-Image","")];
-  for(const [family,label] of Object.entries(PAGE_FAMS)){
-    const group=el("optgroup",{label});
-    for(const m of choices.filter(m=>m.family===family)){
-      const opt=new Option(m.name.replace(/\.safetensors$/i,""),m.name);
-      opt.title=m.name;
-      group.append(opt);
+// 上方與「繪製」側欄都編輯本頁的 P.image。清單沒變時保留 option，避免搜尋視窗尚未選完就失效。
+const modelSelectIds = ["cmModel", "cmSideModel"];
+let lastModelMenu = "";
+function fillModels(found, choices) {
+  const picked = found?.model || P.image?.model || "";
+  const missing = picked && !choices.some(m => m.name === picked) ? picked : "";
+  const menu = JSON.stringify([choices, missing]);
+  if (menu !== lastModelMenu) {
+    const options = [new Option("自動選擇 MOSS-Image", "")];
+    for (const [family, label] of Object.entries(PAGE_FAMS)) {
+      const group = el("optgroup", { label });
+      for (const m of choices.filter(m => m.family === family)) {
+        const opt = new Option(m.name.replace(/\.safetensors$/i, ""), m.name);
+        opt.title = m.name;
+        group.append(opt);
+      }
+      if (group.children.length) options.push(group);
     }
-    if(group.children.length)options.push(group);
+    if (missing) {
+      const unavailable = new Option("待確認 · " + missing, missing);
+      unavailable.disabled = true;
+      options.push(unavailable);
+    }
+    for (const id of modelSelectIds) F(id).replaceChildren(...options.map(o => o.cloneNode(true)));
+    lastModelMenu = menu;
   }
-  if(picked&&!choices.some(m=>m.name===picked))options.push(new Option("待確認 · "+picked,picked));
-  select.replaceChildren(...options);
-  select.value=picked;
-  select.title=picked||"未指定時，繪製前自動挑選本機 MOSS-Image";
-  F("cmFamilyTag").textContent=P.image?(PAGE_FAMS[found?.family]||"待確認"):"自動";
-  F("cmFamilyTag").classList.toggle("warn",!!picked&&!choices.some(m=>m.name===picked));
+  for (const id of modelSelectIds) {
+    F(id).value = picked;
+    F(id).title = picked || "逐格繪製與整頁直出共用，未指定時自動挑選本機 MOSS-Image";
+  }
+  F("cmFamilyTag").textContent = P.image ? (PAGE_FAMS[found?.family] || "待確認") : "自動";
+  F("cmFamilyTag").classList.toggle("warn", !!missing);
+  return missing;
 }
 function imgInfo() {
-  const im=P.image, found=cmFamily();
-  fillModels();
-  let t="自動選 MOSS · 25 步 · CFG 3";
-  if(im){
-    const available=modelList(app.state?.models).some(m=>m.name===found?.model);
-    t=found ? [PAGE_FAMS[found.family],im.steps && im.steps+" 步",im.cfg!=null && "CFG "+im.cfg,im.loras?.length&&"沿用 "+im.loras.length+" 張 LoRA"].filter(Boolean).join(" · ") : "無法辨識此模型，請在上方重新選擇。";
-    if(found&&!available)t+="。本機清單尚未找到檔案。";
-    if(found&&!drawsText(found.family))t+="。整頁直出會留白對話框，可用 Qwen 填字。";
+  const im = P.image, found = cmFamily(), choices = modelList(app.state?.models);
+  const missing = fillModels(found, choices);
+  const noMoss = !im && !choices.some(m => m.family === "moss");
+  let t = "自動選 MOSS · 25 步 · CFG 3";
+  if (im) {
+    t = found ? [PAGE_FAMS[found.family], im.steps && im.steps+" 步", im.cfg!=null && "CFG "+im.cfg, im.loras?.length && "沿用 "+im.loras.length+" 張 LoRA"].filter(Boolean).join(" · ") : "無法辨識此模型，請重新選擇。";
+    if (found && !drawsText(found.family)) t += "。整頁直出會留白對話框，可用 Qwen 填字。";
   }
-  F("cmImgInfo").textContent=t;
+  if (!app.state) t = "正在讀取模型清單…";
+  else if (app.state.online === false) t = "ComfyUI 尚未連線，連線後請按「重新整理」。";
+  else if (missing) t = "本機清單找不到「" + missing + "」。已保留原設定，請重新整理或改選模型。";
+  else if (!choices.length) t = "尚未讀到相容的繪圖模型，請確認模型資料夾後按「重新整理」。";
+  else if (noMoss) t = "自動模式需要 MOSS。請從清單選擇其他繪圖模型。";
+  F("cmImgInfo").textContent = t;
+  F("cmImgInfo").classList.toggle("warn", !!app.state && (!!missing || noMoss || app.state.online === false));
+  const family=found?.family || "moss";
+  if (F("cmPanels").dataset.family!==family) {
+    F("cmPanels").dataset.family=family;
+    updateWords();
+  }
+  artistInfo();
 }
 function selectModel(name) {
-  if(!P || running)return;
+  if (!P || running) return;
+  if (name === (cmFamily()?.model || P.image?.model || "")) return imgInfo();
   const item=modelList(app.state?.models).find(m=>m.name===name);
   if(name&&!item){imgInfo();return toast("模型清單已變更，請重新選擇","err");}
   if(P.image?.loras?.length&&!confirm("更換底模會移除從生成頁帶來的 LoRA。漫畫台另外加入的卡片會保留。繼續嗎？")){
@@ -562,6 +679,7 @@ function changed() {
   if (!P || running) return;
   dirty = true;
   serial++;
+  updateWords();
   F("cbSaved").textContent = "待儲存";
   updateCounter();
   if (step === "press") press.redraw();
@@ -622,7 +740,7 @@ function renderRuns() {
   box.innerHTML = "";
   const runs = P?.runs || [];
   if (!runs.length) {
-    box.append(el("div", { class: "empty-span muted pad" }, "尚無整頁作品。先到「分鏡」寫好每格，再按「直接畫整頁」。逐格出圖請到「繪製」。"));
+    box.append(el("div", { class: "empty-span muted pad" }, "尚無整頁作品。在「劇本」讓畫家試畫，或寫好分鏡後按「直接畫整頁」。"));
     return;
   }
   for (const r of runs) {
@@ -630,13 +748,13 @@ function renderRuns() {
     // r.family 是不會寫字的家族（Anima、SDXL）＝page 只有空白對話框，fill 是 Qwen 填好字的；其他＝一次畫完（字在整頁裡）
     const pic = (id, label) => el("button", { type: "button", class: "cm-pic", title: `${label}（點一下看大圖）`, onclick: () => openRec(id) },
       el("img", { src: galleryThumbUrl(id), alt: "", loading: "lazy", onerror: (e) => { e.target.replaceWith(el("span", { class: "cm-gone" }, "這張圖已不在圖庫（刪掉或在回收區）")); } }), el("span", { class: "cm-tag" }, label));
-    const canFix = r.flow !== "a" && (P.chars || []).some((c) => c.refs?.length);
-    const blank = r.flow !== "a" && !!r.family && !drawsText(r.family);
+    const canFix = r.flow !== "a" && !r.artist && (P.chars || []).some((c) => c.refs?.length);
+    const blank = !r.artist && r.flow !== "a" && !!r.family && !drawsText(r.family);
     box.append(el("article", { class: "cm-run" },
-      el("div", { class: "cm-pics" }, pic(r.page, r.flow === "a" ? "整頁" : blank ? "整頁（對話框留白）" : "整頁（含字）"), r.fix ? pic(r.fix, "修好角色") : null, r.fill ? pic(r.fill, "填好字") : null),
+      el("div", { class: "cm-pics" }, pic(r.page, r.artist ? "畫家試畫" : r.flow === "a" ? "整頁" : blank ? "整頁（對話框留白）" : "整頁（含字）"), r.fix ? pic(r.fix, "修好角色") : null, r.fill ? pic(r.fill, "填好字") : null),
       el("div", { class: "row gap wrap" },
         el("span", { class: "muted sm grow" }, r.seed != null ? `種子 ${r.seed}` : ""),
-        r.flow !== "a" ? el("button", { type: "button", class: "akey sm", disabled: running || !canFix,
+        !r.artist && r.flow !== "a" ? el("button", { type: "button", class: "akey sm", disabled: running || !canFix,
           title: canFix ? "照角色卡的參考圖把每一格的角色修得更像，再把表情改回原本的樣子（上方可選 Qwen 2.1 或 MiniMax H3 Image；找不齊格子就整頁一次修）。原圖留著，修好的另存一張"
             : "先在「這頁的角色」用資產抽屜加角色（資產要有正面特寫或多視圖）",
           onclick: () => fixRun(r.page) }, r.fix ? "再修一次" : "照資產修角色") : null,
@@ -644,7 +762,16 @@ function renderRuns() {
           title: "用 Qwen 2.1 照每一格的台詞、狀聲詞把字寫進空白對話框（有修好角色的版本就填那張）。原圖留著，填好的另存一張",
           onclick: () => letterRun(r.page) }, r.fill ? "再填一次" : "Qwen 填字") : null,
         el("button", { type: "button", class: "minikey", title: "從這個清單拿掉（圖還在圖庫）", "aria-label": "從清單拿掉",
-          onclick: () => removeRun(r.page) }, "✕"))));
+          onclick: () => removeRun(r.page) }, "✕")),
+      r.artist ? el("details",{class:"cm-artist-info"},
+        el("summary",{}, "試畫原稿 · "+(PAGE_FAMS[r.family]||r.family)),
+        el("p",{},r.artist.name+" → "+r.artist.model),
+        el("strong",{},"當時的劇本與設定"),el("p",{},r.artist.brief),
+        r.artist.confirmed?.length ? el("div",{},el("strong",{},"詞庫確認"),el("p",{},r.artist.confirmed.join("、"))) : null,
+        r.artist.replacements?.length ? el("div",{},el("strong",{},"校正"),el("p",{},r.artist.replacements.join("、"))) : null,
+        r.artist.phrases?.length ? el("div",{},el("strong",{},"畫面短語"),el("p",{},r.artist.phrases.join("、"))) : null,
+        el("strong",{},"送出提示詞"),el("p",{},r.artist.prompt),
+        el("button",{type:"button",class:"akey sm",onclick:()=>copyText(r.artist.prompt).then(()=>toast("已複製畫家提示詞","ok"))},"複製提示詞")) : null));
   }
 }
 
@@ -686,7 +813,7 @@ function setRunning(on) {
   for (const id of ["cbNewPage","cbChapter","cbPage","cbLines","cbBatch","cbExport"]) F(id).disabled=on;
   F("cmStop").hidden = !on;
   F("cmModel").closest("label").title=on?"作業中，完成或停止後可換模型":"逐格繪製與整頁直出共用";
-  for (const id of ["cmRun", "cmNew", "cmDel", "cmRename", "cmProj", "cmExample", "cmModel", "cmScriptBrain", "cmImgUse", "cmImgAuto", "cmLoraAdd"]) F(id).disabled = on;
+  for (const id of ["cmRun", "cmNew", "cmDel", "cmRename", "cmProj", "cmExample", ...modelSelectIds, "cmModelsRefresh", "cmScriptBrain", "cmImgUse", "cmImgAuto", "cmLoraAdd"]) F(id).disabled = on;
   // 畫的時候改了也不會影響這一輪（提示詞已經組好送出），乾脆鎖住免得以為有生效
   for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript", "cmScriptGo", "cmCount", "cmSize", "cmW", "cmH"]) F(id).disabled = on;
   for (const box of ["cmPanels", "cmLayouts", "cmChars", "cmLoras"]) F(box).querySelectorAll("input, textarea, select, button").forEach((x) => (x.disabled = on));
@@ -706,20 +833,99 @@ function status(msg, cls = "g") {
 }
 
 async function run() {
-  if (!P) return;
-  if (!(await save())) return;  // 存檔失敗就不送，草稿留在畫面上
-  // 狀態先寫：後端的進度事件可能比這個請求的回應先到，寫在後面會把它蓋掉
-  status("開始畫…", "amb");
+  if (!P || running) return;
+  return startSaved("run", {count: +F("cmCount").value}, "開始畫…");
+}
+
+// 直接開 #comic 時，作品與 /api/state 的模型清單可能以任一順序回來。
+export function onState(){
+  if(!P||!META)return;
+  comicChat?.refreshBrains();
+  imgInfo();
+}
+
+function artistInfo(){
+  const brain=F("cmChatBrain"), btn=F("cmArtistGo"), pick=F("cmArtistPick");
+  const fam=P?.image ? cmFamily()?.family : "moss";
+  const supported=["anima","moss"].includes(fam);
+  pick.textContent=brain.selectedOptions[0]?.textContent||"本機助手";
+  pick.disabled=running||brain.disabled;
+  const ready=brain.value&&brain.value!=="35b"&&brain.value!=="9b";
+  pick.title="到漫畫助手選本機模型和指引";
+  btn.disabled=running||brain.disabled||!ready||!supported||!META?.artist||!F("cmScript").value.trim();
+  F("cmArtistNote").textContent=!META?.artist ? "請更新繪匣主程式以使用試畫。" :
+    !supported ? "試畫請在「繪圖模型」選 Anima 或 MOSS-Image。" :
+    !ready ? "等候本機畫家清單。若未安裝，請到「安裝與修復」選生圖助手。" :
+    "由本機助手自由分鏡，交給 "+PAGE_FAMS[fam]+" 畫一張。沿用本頁劇本、角色文字與美術設定，原有分鏡和選圖都會保留。";
+}
+
+// 存稿、送出和停止都綁同一份作品。確認後端已接受請求，才送出排隊中的停止，避免誤停另一個視窗的工作。
+let starting = null;
+async function startSaved(path, body, message, view) {
+  if (!P || running || starting) return;
+  const project = P, request = {project, cancel:false};
+  starting = request;
+  setRunning(true);
+  status(message, "amb");
   try {
-    await api("/api/comic/run", { json: { id: P.id, count: +F("cmCount").value } });
-    setRunning(true);
-    reload(); // 萬一一開始就失敗、end 事件已經先到了，照後端的狀態解除
-  } catch (e) { status("待機"); toast(e.message, "err"); }
+    const saved = await save(true);
+    if (P !== project) return;
+    if (!saved || request.cancel) {
+      setRunning(false);
+      status(saved ? "已停止" : "請確認儲存狀態", saved ? "g" : "r");
+      return;
+    }
+    await api("/api/comic/" + path, {json:{id:project.id, revision:project.updated, ...body}});
+  } catch (e) {
+    if (P === project) { setRunning(false); status("未送出", "r"); toast(e.message, "err"); }
+    return;
+  } finally {
+    starting = null;
+  }
+  if (P !== project) return;
+  if (request.cancel) return stopCurrent();
+  if (view) go(view);
+  reload(); // 進度事件可能比 POST 回應早到
+  return true;
+}
+
+async function stopCurrent() {
+  if (!P || !running) return;
+  const project = P;
+  status("停止中…", "amb");
+  if (starting?.project === project) { starting.cancel = true; return; }
+  try {
+    await api("/api/comic/stop", {json:{id:project.id}});
+  } catch (e) {
+    if (P === project) toast("停止失敗，請重試。" + e.message, "err");
+  }
+  if (P === project && running) reload();
+}
+
+async function tryArtist(){
+  const artist=F("cmChatBrain").value;
+  if(!P||running||F("cmArtistGo").disabled||!artist)return;
+  P.script=F("cmScript").value;
+  return startSaved("run", {artist, count:1,instructions:F("cmInstructions").value}, "準備試畫…", "quick");
+}
+
+async function splitScript() {
+  if (!P || running) return;
+  const story = F("cmScript").value.trim();
+  if (!story) return toast("先在上面寫這段劇情（中文就好）", "err");
+  const fillOnly = F("cmScriptFill").checked;
+  const editable = visibleCards().filter(c => !c.locked);
+  if (!editable.length) return toast("這一頁都鎖定了，先解除要改的格子", "err");
+  if (fillOnly && editable.every(c => c.what?.trim())) return toast("沒有可填寫的空白格", "err");
+  if (!fillOnly && editable.some(cardHasText)
+      && !confirm("會蓋掉這一頁未鎖定格子的分鏡、台詞和提示詞。繼續？")) return;
+  P.script = F("cmScript").value;
+  return startSaved("script", {story, mode:fillOnly ? "fill" : "all", brain:F("cmScriptBrain").value}, "排分鏡中…", "board");
 }
 
 /** websocket：main.js 收到 type=comic 轉給這裡 */
 export function onEvent(m) {
-  if (!P || m.id !== P.id) return;
+  if (!P || m.id !== P.id || starting?.project === P) return;
   if (m.phase === "end") { status(m.msg || "完成", "g"); toast(`漫畫台：${m.msg || "完成"}`, "ok"); if (running) reload(); return; }
   if (m.phase === "error") { status("失敗", "r"); toast(`漫畫台：${m.msg}`, "err"); if (running) reload(); return; }
   status(m.msg || m.phase, "amb");
@@ -735,16 +941,64 @@ export function init() {
   initBoard();
   const layout=()=>F("cbSettings").setAttribute("aria-expanded",String(!!F("cbSide").offsetWidth));
   new ResizeObserver(layout).observe(F("cbSide"));
+  const instructions=F("cmInstructions");
+  instructions.value=store.get("comicInstructions","brief")==="custom"?"custom":"brief";
+  instructions.onchange=()=>{store.set("comicInstructions",instructions.value); artistInfo();};
   comicChat=mountAssistant({
-    models:()=>app.state?.pe?.general_models,layout,
-    project:()=>P?payload():null,busy:()=>running,
+    models:()=>app.state?.pe?.general_models,layout,artistInfo,
+    project:()=>P?payload():null,busy:()=>running,stop:stopCurrent,
+    finish:async()=>{
+      go("press");
+      const result=await press.redraw();
+      if(!result)return "請在預覽確認文字與取景。";
+      return [result.missing.length?"缺圖："+result.missing.join("、"):"",
+        result.overflow.length?"台詞超出："+result.overflow.join("、"):""].filter(Boolean).join(" · ")||"本頁圖文齊全，可匯出 PNG。";
+    },
+    paint:async(next,indexes,check)=>{
+      check();
+      if(running||starting)throw Error("另一項繪製正在進行。");
+      const id=P.id;
+      for(const i of indexes)P.panels[i]=next[i];
+      drawing=indexes.slice();
+      undoBoard=null;
+      changed();renderPanels();
+      if(!await startSaved("panels",{indexes,ratios:Board.ratios(P),count:1},"助手正在逐格繪製…","draw"))
+        throw Error("沒有送出，請確認作品儲存狀態。");
+      while(running&&P?.id===id){
+        check();
+        await new Promise(resolve=>setTimeout(resolve,400));
+      }
+      check();
+    },
+    draw:plan=>{
+      if(!P||running||starting)return false;
+      if(plan.target==="panel"){
+        const index=plan.index-1;
+        if(!visibleCards()[index]||P.panels[index].locked)return false;
+        drawing=[index];undoBoard=null;
+        return startSaved("panels",{indexes:[index],ratios:Board.ratios(P),count:1,draw_draft:plan.draft},"準備繪製第 "+plan.index+" 格…","draw");
+      }
+      const body=plan.artist?{artist:plan.artist,artist_story:plan.story,instructions:plan.instructions}:{draw_draft:plan.draft};
+      return startSaved("run",{count:1,...body},"準備繪製本頁…","quick");
+    },
     sync:p=>{
       P.script=F("cmScript").value=p.script||"";
+      artistInfo();
       renderPanels(); mapPage(); changed();
       if(step==="press")press.render();
     }
   });
-  F("cmModel").onchange=e=>selectModel(e.target.value);
+  F("cmArtistGo").onclick=tryArtist;
+  F("cmArtistPick").onclick=()=>{comicChat.toggle(true);F("cmChatBrain").focus();};
+  for (const id of modelSelectIds) F(id).onchange = e => selectModel(e.target.value);
+  F("cmModelsRefresh").onclick = async e => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    button.textContent = "讀取中…";
+    try { await app.refreshState(); }
+    catch (err) { toast(err.message, "err"); }
+    finally { button.textContent = "重新整理"; button.disabled = running; }
+  };
   const fixEng = F("cmFixEngine");
   if (fixEng) {
     fixEng.value = store.get("editEngine", "qwen21");
@@ -781,7 +1035,7 @@ export function init() {
     F("cmExample").value = "";
     if (!x || running) return;
     if (P.panels.some(c=>c.locked)) return toast("請先解除鎖定或新增下一頁","err");
-    if (P.panels.some((c) => c.what?.trim() || taken(c)) && !confirm(`套用範例「${x.name}」會蓋掉現在寫的內容。繼續？`)) return;
+    if (P.panels.some(c => cardHasText(c) || taken(c)) && !confirm(`套用範例「${x.name}」會蓋掉現在寫的內容。繼續？`)) return;
     checkpoint();
     Object.assign(P, { layout: x.layout, cast: x.cast || "", light: x.light || "", mood: x.mood || "", panels: x.panels.map((c) => ({ ...c })) });
     await fillForm();
@@ -789,6 +1043,7 @@ export function init() {
   };
   // cmScript（劇情）也要聽：2026-11-10 以前漏了，只打劇情不動別的欄位就不會存，重開作品劇情是空的
   for (const id of ["cmTrigger", "cmCast", "cmLight", "cmMood", "cmScript"]) F(id).addEventListener("input", readForm);
+  F("cmScript").addEventListener("input",artistInfo);
   F("cmCount").addEventListener("change", readForm);
   F("cmSize").addEventListener("change", () => {
     // 選「自訂…」先打開寬高欄，從目前的尺寸開始改
@@ -800,37 +1055,20 @@ export function init() {
     const b = gen.familyParams();
     if (!b.model) return toast("生成頁還沒選模型", "err");
     if (b.family === "custom") return toast("生圖工作流只能在生成頁用：先在生成頁換成一般模型", "err");
-    if(!Object.hasOwn(PAGE_FAMS,b.family)) return toast("請在漫畫台上方選擇支援的模型","err");
+    if(!Object.hasOwn(PAGE_FAMS,b.family)) return toast("請在漫畫台的「繪圖模型」選擇支援的模型","err");
     P.image = JSON.parse(JSON.stringify(b));  // 沒設的欄位（undefined）不存進作品
     // 觸發詞空著就帶生成頁掛的 LoRA 的觸發詞（jgdx 之類的畫風 LoRA 要有觸發詞才穩）
     if (!F("cmTrigger").value.trim()) { const t = gen.triggerWords(); if (t.length) F("cmTrigger").value = t.join(", "); }
     readForm();
     renderLoras();  // LoRA 合不合用要照新的家族重新標
-    toast("畫整頁會用：" + b.model, "ok");
+    toast("本頁逐格繪製與整頁直出會用「" + b.model + "」", "ok");
   };
   F("cmImgAuto").onclick = () => selectModel("");
   // AI 排分鏡：35B 照劇情把每格寫好（背景跑，回來走 type=comic 的 script／end 事件）
-  F("cmScriptGo").onclick = async () => {
-    if (!P || running) return;
-    const story = F("cmScript").value.trim();
-    if (!story) return toast("先在上面寫這段劇情（中文就好）", "err");
-    const fillOnly = F("cmScriptFill").checked;
-    const vis = (P.panels || []).slice(0, Math.max(n(), 1));
-    if (fillOnly && !vis.some((c) => !c.what?.trim())) return toast("這一頁的格子都寫好了，沒有空白格可以填", "err");
-    if (!fillOnly && vis.some((c) => c.what?.trim()) && !confirm("會蓋掉這一頁已經寫好的格子。繼續？")) return;
-    P.script = F("cmScript").value;
-    if (!(await save())) return;
-    status("排分鏡中…", "amb");
-    try {
-      await api("/api/comic/script", { json: { id: P.id, story, mode: fillOnly ? "fill" : "all", brain: F("cmScriptBrain").value } });
-      setRunning(true);
-      go("board");
-      reload(); // 跟 run() 一樣：一開始就失敗時 error 事件可能比這個回應先到，照後端的狀態解除，不然會一直卡在執行中
-    } catch (e) { status("待機"); toast(e.message, "err"); }
-  };
+  F("cmScriptGo").onclick = splitScript;
   F("cmCopyPage").onclick = () => copyText(F("cmPrPage").value).then(() => toast("已複製整頁提示詞", "ok"));
   F("cmRun").onclick = () => run();
-  F("cmStop").onclick = async () => { await api("/api/comic/stop", { json: { id: P.id } }); status("停止中…", "amb"); };
+  F("cmStop").onclick = ()=>{comicChat.stopDrawing();return stopCurrent();};
 }
 
 export const isShown = () => shown;
@@ -909,16 +1147,9 @@ async function drawCards(indexes,bulk=false){
   if(!list.length)return toast("先填寫畫面，或解除這一格的鎖定","err");
   const count=step==="draw"?+F("cbBatch").value:1;
   if((bulk||count*list.length>1)&&!confirm("這次會畫 "+list.length+" 格，共 "+count*list.length+" 張。原有候選圖會保留。繼續？"))return;
-  const project=P;
   drawing=list;
-  setRunning(true);
-  status("準備逐格繪製…","amb");
-  try{
-    if(!await save(true)||P!==project){setRunning(false);status("請確認儲存狀態","r");return;}
-    undoBoard=null;
-    await api("/api/comic/panels",{json:{id:P.id,indexes:list,ratios:Board.ratios(P),count,revision:P.updated}});
-    if(P===project)reload();
-  }catch(e){setRunning(false);status("送出失敗","r");toast(e.message,"err");}
+  undoBoard=null;
+  return startSaved("panels", {indexes:list, ratios:Board.ratios(P), count}, "準備逐格繪製…");
 }
 function pickTake(c,id){
   if(running||c.locked)return;
@@ -985,11 +1216,13 @@ function decorate(card,c,i){
   command("併下格",()=>{
     v.splice(i,2,{...c,what:[c.what,next.what].filter(Boolean).join(" "),line:[c.line,next.line].filter(Boolean).join(" "),
       sfx:[c.sfx,next.sfx].filter(Boolean).join(" "),who:[...new Set([...(c.who||[]),...(next.who||[])])],
+      hard_tags:[c.hard_tags,next.hard_tags].filter(Boolean).join(", "),
+      soft_phrases:[c.soft_phrases,next.soft_phrases].filter(Boolean).join(", "),
       takes:[...(c.takes||[]),...(next.takes||[])],pick:c.pick||next.pick});
     arrange(v,true);
   },!next||c.locked||next?.locked);
   command("移除",()=>{
-    if((taken(c)||c.what||c.line||c.sfx)&&!confirm("移除第 "+(i+1)+" 格？不會刪圖檔。"))return;
+    if((taken(c)||cardHasText(c))&&!confirm("移除第 "+(i+1)+" 格？不會刪圖檔。"))return;
     v.splice(i,1);arrange(v,true);
   },c.locked||v.length===1);
   card.append(actions);
@@ -1026,7 +1259,7 @@ function initBoard(){
     if(!lines.length||lines.length>CL.MAX_PANELS)return toast("請輸入 1～8 行；長篇可用 AI 拆分鏡或新增下一頁","err");
     const v=visibleCards();
     if(v.some(c=>c.locked))return toast("先解除鎖定或另開下一頁，避免覆寫鎖定格","err");
-    if(v.some(c=>c.what||c.line||c.sfx||taken(c))&&!confirm("重新拆格會替換本頁分鏡，圖庫原圖仍保留。繼續？"))return;
+    if(v.some(c=>cardHasText(c)||taken(c))&&!confirm("重新拆格會替換本頁分鏡，圖庫原圖仍保留。繼續？"))return;
     await arrange(lines.map(l=>({...blankPanel(),...l})),lines.length!==n());go("board");
   };
   F("cbAdd").onclick=()=>arrange([...visibleCards(),blankPanel()],true);

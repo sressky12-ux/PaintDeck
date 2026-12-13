@@ -127,7 +127,12 @@ export function init() {
 
   // 自訂 AI 改寫的系統提示詞（存到 data\pe_prompts，空白或跟預設一樣＝還原預設）
   $("#setPrSel").onchange = showPrompt;
-  $("#setPrText").oninput = countPrompt;
+  $("#setPrText").oninput = () => {
+    const id = $("#setPrSel").value, text = $("#setPrText").value;
+    if (text === PROMPTS.find(x=>x.id===id)?.text) promptDrafts.delete(id);
+    else if (id) promptDrafts.set(id,text);
+    countPrompt();
+  };
   $("#setPrSave").onclick = () => savePrompt($("#setPrText").value);
   $("#setPrReset").onclick = () => { if (confirm("還原成預設的系統提示詞？自訂的內容會刪掉。")) savePrompt(""); };
   loadPrompts();
@@ -255,9 +260,16 @@ async function importVideo() {
 // ---------------------------------------------------------------- 恢復原廠
 let resetInfo = null;
 
-let PROMPTS = [];
+let PROMPTS = [], promptSeq = 0;
+const promptDrafts = new Map();
+const savingPrompts = new Set();
 async function loadPrompts(keep) {
-  try { PROMPTS = (await api("/api/pe/prompts")).prompts || []; } catch (e) { $("#setPrDesc").textContent = "讀不到：" + e.message; return; }
+  const seq = ++promptSeq;
+  try {
+    const data = await api("/api/pe/prompts");
+    if (seq !== promptSeq) return;
+    PROMPTS = data.prompts || [];
+  } catch (e) { if (seq !== promptSeq) return; $("#setPrDesc").textContent = "讀不到：" + e.message; return; }
   const sel = $("#setPrSel"), want = keep || sel.value;
   sel.innerHTML = "";
   for (const p of PROMPTS) sel.append(el("option", { value: p.id }, (p.custom ? "✎ " : "") + p.name));
@@ -273,10 +285,11 @@ function showPrompt() {
   const p = PROMPTS.find((x) => x.id === $("#setPrSel").value);
   if (!p) return;
   $("#setPrDesc").textContent = p.desc;
-  $("#setPrText").value = p.text;
+  $("#setPrText").value = promptDrafts.get(p.id) ?? p.text;
+  $("#setPrSave").disabled = savingPrompts.has(p.id);
   $("#setPrState").textContent = p.custom ? "已自訂" : "預設";
   $("#setPrState").classList.toggle("ok", p.custom);
-  $("#setPrReset").disabled = !p.custom;
+  $("#setPrReset").disabled = !p.custom || savingPrompts.has(p.id);
   countPrompt();
 }
 function countPrompt() {
@@ -287,11 +300,23 @@ function countPrompt() {
 }
 async function savePrompt(text) {
   const id = $("#setPrSel").value;
+  if (!id || savingPrompts.has(id)) return;
+  const before = $("#setPrText").value;
+  savingPrompts.add(id);
+  $("#setPrSave").disabled = $("#setPrReset").disabled = true;
   try {
     const r = await api("/api/pe/prompts", { json: { id, text } });
     toast(r.custom ? "已儲存，下次改寫就用新的（快取會分開，不會拿到舊結果）" : "已還原預設", "ok");
-    await loadPrompts(id);
+    if (promptDrafts.get(id) === before) promptDrafts.delete(id);
+    await loadPrompts();
   } catch (e) { toast(e.message, "err"); }
+  finally {
+    savingPrompts.delete(id);
+    if ($("#setPrSel").value === id) {
+      $("#setPrSave").disabled = false;
+      $("#setPrReset").disabled = !PROMPTS.find(x=>x.id===id)?.custom;
+    }
+  }
 }
 
 async function loadReset() {

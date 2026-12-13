@@ -59,9 +59,9 @@ test('底框六個動作照使用順序，最後接更多', () => {
   assert.match(actions, /id="viewMore"[^>]*>更多 ▾</);
 });
 
-test('更多選單十三項照順序，移到回收區固定最後', () => {
+test('更多選單十四項照順序，移到回收區固定最後', () => {
   const menu = actions.split('id="viewMoreMenu"')[1];
   assert.match(menu, /role="menu"/);
-  assert.deepEqual(items(menu), ['multiref', 'charsheet', 'play', 'strip', 'tagger', 'download', 'lib', 'asset',
+  assert.deepEqual(items(menu), ['multiref', 'charsheet', 'play', 'strip', 'tagger', 'download', 'loragroup', 'lib', 'asset',
     'studio', 'lorapreview', 'video', 'frames', 'delete']);
 });

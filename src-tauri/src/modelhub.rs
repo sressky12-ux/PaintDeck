@@ -185,7 +185,9 @@ fn civitai_item_at(m: &Value, kind: &str, fam: &str, now: chrono::DateTime<chron
         .map(|v| {
             let base = v["baseModel"].as_str().unwrap_or("");
             let f = family_of_civitai(base);
+            let (cover, images) = crate::lora_cover::media::civitai_gallery(v);
             json!({
+                "cover": cover["url"], "cover_nsfw": cover["nsfw"].as_i64().unwrap_or(1), "images":images,
                 "id": v["id"], "name": v["name"], "base": base, "family": f, "usable": usable(f), "paid": civitai_paid(v, now),
                 "published": v["publishedAt"].as_str().map(|s| s.chars().take(10).collect::<String>()),
                 "triggers": v.get("trainedWords").cloned().unwrap_or(json!([])),
@@ -194,28 +196,12 @@ fn civitai_item_at(m: &Value, kind: &str, fam: &str, now: chrono::DateTime<chron
         })
         .collect();
     let first = versions.first()?.clone();
-    let raw_first = m["modelVersions"].as_array()?.iter().find(|v| v["id"] == first["id"])?;
-    let cover = raw_first["images"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|i| i.get("type").and_then(Value::as_str).unwrap_or("image") == "image")
-        .min_by_key(|i| i["nsfwLevel"].as_i64().unwrap_or(1));
-    let images: Vec<Value> = raw_first["images"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|i| i.get("type").and_then(Value::as_str).unwrap_or("image") == "image")
-        .filter_map(|i| i["url"].as_str().map(|u| json!({"url": crate::civitai::img_small(u, 450), "nsfw": i["nsfwLevel"].as_i64().unwrap_or(1)})))
-        .take(6)
-        .collect();
     let size = first["files"].as_array().and_then(|fs| fs.iter().find(|f| f["primary"] == true).or(fs.first())).map(|f| f["size"].clone());
     let fam_id = first["family"].as_str();
     Some(json!({
         "source": "civitai", "id": m["id"].to_string(), "kind": kind, "name": m["name"], "author": m["creator"]["username"],
         "family": first["family"], "family_label": label(fam_id), "usable": first["usable"], "base": first["base"],
-        "cover": cover.and_then(|i| i["url"].as_str()).map(|u| crate::civitai::img_small(u, 450)),
-        "cover_nsfw": cover.map(|i| i["nsfwLevel"].clone()).unwrap_or(json!(1)), "images": images,
+        "cover": first["cover"], "cover_nsfw": first["cover_nsfw"], "images": first["images"],
         "downloads": m["stats"]["downloadCount"].as_u64().unwrap_or(0), "likes": m["stats"]["thumbsUpCount"].as_u64().unwrap_or(0),
         "size": size.unwrap_or(Value::Null), "nsfw": m["nsfw"].as_bool().unwrap_or(false),
         "tags": m["tags"].as_array().map(|t| t.iter().take(8).cloned().collect::<Vec<_>>()).unwrap_or_default(),
@@ -332,12 +318,12 @@ pub fn ms_body(kind: &str, fam: &str, q: &str, page: u32, size: u32, sort: &str,
 }
 
 /// 魔塔圖片加縮圖參數（跟網頁版一樣寬 500；動圖不轉 webp），只動 resources.modelscope.cn 的
-fn ms_thumb(u: &str) -> String {
+pub(crate) fn ms_thumb(u: &str) -> String {
+    if crate::lora_cover::media::is_clip(u, "") || crate::lora_cover::media::maybe_animated(u) { return u.to_string(); }
     if !u.starts_with("https://resources.modelscope.cn/") || u.contains('?') {
         return u.to_string();
     }
-    let fmt = if u.to_lowercase().ends_with(".gif") { "" } else { "/format,webp" };
-    format!("{u}?x-oss-process=image/resize,w_500{fmt}/quality,Q_60")
+    format!("{u}?x-oss-process=image/resize,w_500/format,webp/quality,Q_60")
 }
 
 /// 觸發詞：最外層 TriggerWords（陣列），沒有就看 MuseInfo 每個版本的 triggerWords（是一段 JSON 字串，例如 "[\"xxx\"]"）
@@ -415,8 +401,14 @@ fn ms_item(m: &Value, kind: &str, by_keyword: bool) -> Value {
         .flatten()
         .flat_map(|v| v["coverImages"].as_array().into_iter().flatten())
         .chain(m["CoverImages"].as_array().into_iter().flatten())
-        .filter_map(|c| c.as_str().or_else(|| c["url"].as_str()).or_else(|| c["Url"].as_str()))
-        .map(|u| json!({"url": ms_thumb(u), "nsfw": 1}))
+        .filter_map(|c| {
+            let u = c.as_str().or_else(|| c["url"].as_str()).or_else(|| c["Url"].as_str())?.trim();
+            if !u.starts_with("https://") { return None; }
+            let kind = c["type"].as_str().or_else(|| c["Type"].as_str()).unwrap_or("");
+            let video = crate::lora_cover::media::is_clip(u, kind);
+            let url = if video { u.to_owned() } else { ms_thumb(u) };
+            Some(crate::lora_cover::media::sample(&url, 1, video))
+        })
         .take(6)
         .collect();
     let likes = muse["model"]["favoriteCount"].as_u64().or(m["Stars"].as_u64()).unwrap_or(0);
@@ -582,7 +574,7 @@ mod tests {
                 {"id": 1, "name": "sdxl v1", "baseModel": "SDXL 1.0", "files": [], "images": []},
                 {"id": 2, "name": "v2", "baseModel": "Anima", "publishedAt": "2026-10-01T00:00:00Z", "trainedWords": ["cute"],
                  "files": [{"name": "cute.safetensors", "sizeKB": 1024.0, "primary": true, "downloadUrl": "https://civitai.com/api/download/models/2", "hashes": {"SHA256": "ABCD"}}],
-                 "images": [{"url": "https://image.civitai.com/x/original=true/a.jpeg", "nsfwLevel": 4}, {"url": "https://image.civitai.com/x/width=800/b.jpeg", "nsfwLevel": 1}, {"url": "v.mp4", "type": "video"}]}
+                 "images": [{"url": "https://image.civitai.com/x/original=true/a.jpeg", "nsfwLevel": 4}, {"url": "https://image.civitai.com/x/width=800/b.jpeg", "nsfwLevel": 1}, {"url": "https://image.civitai.com/x/v.mp4", "type": "video"}]}
             ]});
         let it = civitai_item(&m, "lora", "anima").unwrap();
         assert_eq!((it["id"].as_str(), it["family"].as_str(), it["usable"].as_bool()), (Some("77"), Some("anima"), Some(true)));
@@ -590,7 +582,8 @@ mod tests {
         assert_eq!(it["versions"][0]["files"][0]["sha256"], "abcd");
         assert_eq!(it["size"], 1048576);
         assert_eq!(it["cover"], "https://image.civitai.com/x/width=450/b.jpeg"); // 尺度最低的那張、縮小
-        assert_eq!(it["images"], json!([{"url": "https://image.civitai.com/x/width=450/a.jpeg", "nsfw": 4}, {"url": "https://image.civitai.com/x/width=450/b.jpeg", "nsfw": 1}])); // 影片不算
+        assert_eq!(it["images"], json!([{"url": "https://image.civitai.com/x/width=450/a.jpeg", "nsfw": 4}, {"url": "https://image.civitai.com/x/width=450/b.jpeg", "nsfw": 1},
+            {"url":"https://image.civitai.com/x/v.mp4","nsfw":1,"type":"video"}]));
         // 不限底模：兩個版本都在，第一個是 SDXL（2026-11-06 起內建流程畫得了）
         let all = civitai_item(&m, "lora", "").unwrap();
         assert_eq!((all["versions"].as_array().unwrap().len(), all["usable"].as_bool()), (2, Some(true)));
@@ -659,7 +652,7 @@ mod tests {
         let (items, _) = ms_items(&json!({"Code": 200, "Success": true, "Data": {"Model": {"TotalCount": 1, "Models": [m]}}}), "lora", "moss").unwrap();
         let it = &items[0];
         assert_eq!(it["cover"], "https://resources.modelscope.cn/cover-images/a.png?x-oss-process=image/resize,w_500/format,webp/quality,Q_60");
-        assert_eq!(it["images"][1]["url"], "https://resources.modelscope.cn/cover-images/b.gif?x-oss-process=image/resize,w_500/quality,Q_60"); // 動圖不轉 webp
+        assert_eq!(it["images"][1]["url"], "https://resources.modelscope.cn/cover-images/b.gif"); // 動圖不轉 webp
         assert_eq!(it["images"].as_array().unwrap().len(), 3);
         assert_eq!((it["gens"].as_u64(), it["likes"].as_u64()), (Some(20), Some(3)));
         assert_eq!(it["triggers"], json!(["moss style"]));

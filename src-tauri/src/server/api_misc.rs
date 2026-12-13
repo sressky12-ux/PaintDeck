@@ -222,22 +222,13 @@ pub async fn lora_meta(State(app): State<Shared>, Body(body): Body) -> ApiResult
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| bad("缺少 name"))?;
-    let mut meta = app
-        .db
-        .lora_meta()?
-        .get(name)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for k in [
-        "triggers", "strength", "note", "category", "tags", "fav", "title", "min", "max", "slider", "agent",
-    ] {
-        if let Some(v) = body.get(k) {
-            meta.insert(k.into(), v.clone());
+    let meta = app.db.update_lora_meta(name, |meta| {
+        for k in [
+            "triggers", "strength", "note", "category", "tags", "fav", "title", "min", "max", "slider", "agent",
+        ] {
+            if let Some(v) = body.get(k) { meta.insert(k.into(), v.clone()); }
         }
-    }
-    let meta = Value::Object(meta);
-    app.db.set_lora_meta(name, &meta)?;
+    })?;
     ok(meta)
 }
 
@@ -269,22 +260,33 @@ fn lora_file(roots: &[PathBuf], name: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("找不到這個 LoRA 檔（可能已經搬走了）：{name}。按「重新整理」更新清單"))
 }
 
-/// 匯入或手動放入的 LoRA 常把預覽圖放在模型旁邊；只接受同名圖片，且路徑必須落在 LoRA 根目錄內。
+/// 匯入或手動放入的 LoRA 常把預覽圖放在模型旁邊；只接受同名圖片或影片，且路徑必須落在 LoRA 根目錄內。
 pub(super) fn local_lora_preview(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
     let model = lora_file(roots, name).ok()?;
     let stem = model.file_stem()?.to_str()?;
     let parent = model.parent()?;
-    for suffix in [".preview.png", ".preview.jpg", ".preview.jpeg", ".preview.webp", ".png", ".jpg", ".jpeg", ".webp"] {
+    for suffix in [".preview.png", ".preview.jpg", ".preview.jpeg", ".preview.webp", ".preview.gif", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+        ".preview.mp4", ".preview.webm", ".mp4", ".webm"] {
         let path = parent.join(format!("{stem}{suffix}"));
         if path.is_file() { return Some(path); }
     }
     None
 }
 
-pub async fn lora_local_preview(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
+// 影片交給支援 Range 的檔案服務，瀏覽器只需讀取顯示首格或跳轉需要的部分。
+pub(super) async fn serve_preview(path: PathBuf, req: axum::extract::Request) -> ApiResult {
+    if crate::lora_cover::media::is_clip(&path.to_string_lossy(), "") {
+        use tower::ServiceExt;
+        let r = tower_http::services::ServeFile::new(path).oneshot(req).await.map_err(internal)?;
+        return Ok(r.map(axum::body::Body::new));
+    }
+    file_response(path, Some("max-age=86400")).await
+}
+
+pub async fn lora_local_preview(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>, req: axum::extract::Request) -> ApiResult {
     let name = q.get("name").ok_or_else(|| bad("缺少 LoRA 名稱"))?;
     let path = local_lora_preview(&app.paths.lora_roots(), name).ok_or_else(|| not_found("找不到預覽圖"))?;
-    file_response(path, Some("max-age=86400")).await
+    serve_preview(path, req).await
 }
 
 #[cfg(test)]
@@ -315,6 +317,12 @@ mod local_preview_tests {
         assert_eq!(local_lora_preview(std::slice::from_ref(&root), "krea2\\sample.safetensors"), Some(image.clone()));
         assert!(local_lora_preview(std::slice::from_ref(&root), "..\\outside.safetensors").is_none());
         std::fs::remove_file(image).unwrap();
+        for suffix in [".preview.mp4", ".webm", ".preview.gif", ".webp"] {
+            let path = group.join(format!("sample{suffix}"));
+            std::fs::write(&path, b"preview").unwrap();
+            assert_eq!(local_lora_preview(std::slice::from_ref(&root), "krea2\\sample.safetensors"), Some(path.clone()));
+            std::fs::remove_file(path).unwrap();
+        }
         std::fs::remove_file(model).unwrap();
         std::fs::remove_dir(group).unwrap();
         std::fs::remove_dir(root).unwrap();
@@ -349,12 +357,8 @@ pub async fn lora_delete(State(app): State<Shared>, Body(body): Body) -> ApiResu
     ok(json!({"ok": true, "moved_to": dir.display().to_string()}))
 }
 
-pub async fn lora_preview(State(app): State<Shared>, UrlPath(file): UrlPath<String>) -> ApiResult {
-    file_response(
-        app.paths.previews.join(basename(&file)),
-        Some("max-age=86400"),
-    )
-    .await
+pub async fn lora_preview(State(app): State<Shared>, UrlPath(file): UrlPath<String>, req: axum::extract::Request) -> ApiResult {
+    serve_preview(app.paths.previews.join(basename(&file)), req).await
 }
 
 // ---------------------------------------------------------------- 換預覽圖（2026-11-17，純邏輯在 crate::lora_cover 的 custom_*）
@@ -371,10 +375,9 @@ async fn set_custom_preview(app: &Shared, name: &str, raw: Vec<u8>, nsfw: bool) 
     })
     .await
     .map_err(internal)?;
-    let mut meta = app.db.lora_meta()?.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
-    crate::lora_cover::with_custom_preview(&mut meta, &file, if nsfw { 4 } else { 1 }, now());
-    let meta = Value::Object(meta);
-    app.db.set_lora_meta(name, &meta)?;
+    let meta = app.db.update_lora_meta(name, |meta| {
+        crate::lora_cover::with_custom_preview(meta, &file, if nsfw { 4 } else { 1 }, now());
+    })?;
     ok(meta)
 }
 
@@ -390,13 +393,18 @@ pub async fn lora_preview_upload(State(app): State<Shared>, Query(q): Query<Hash
 pub async fn lora_preview_set(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     if body.get("reset").and_then(Value::as_bool) == Some(true) {
-        let mut meta = app.db.lora_meta()?.get(&name).and_then(Value::as_object).cloned().ok_or_else(|| not_found("這個 LoRA 沒有換過預覽圖"))?;
-        if let Some(f) = crate::lora_cover::without_custom_preview(&mut meta) {
-            // 換上去的那張是站上自己縮出來的副本，刪掉不影響原圖
+        lora_file(&app.paths.lora_roots(), &name).map_err(not_found)?;
+        if !app.db.lora_meta()?.get(&name).and_then(Value::as_object).is_some_and(crate::lora_cover::media::custom) {
+            return Err(not_found("這個 LoRA 沒有換過預覽圖"));
+        }
+        let mut old_file = None;
+        let meta = app.db.update_lora_meta(&name, |m| {
+            old_file = crate::lora_cover::without_custom_preview(m);
+        })?;
+        if let Some(f) = old_file {
+            // 資料庫成功還原後再移除自訂縮圖，原圖保留。
             let _ = std::fs::remove_file(app.paths.previews.join(basename(&f)));
         }
-        let meta = Value::Object(meta);
-        app.db.set_lora_meta(&name, &meta)?;
         return ok(meta);
     }
     let id = body.get("id").and_then(Value::as_i64).ok_or_else(|| bad("缺少圖片 id"))?;
@@ -418,82 +426,28 @@ static COVER_BUSY: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new
 static COVER_FAILED: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
 const COVER_RETRY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-fn cover_http() -> &'static reqwest::Client {
-    static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        reqwest::Client::builder()
-            .proxy(crate::net::proxy())
-            .user_agent("Mozilla/5.0 (anima-app lora-cover)")
-            // 連不上的來源（例如大陸連 C 站）8 秒就換下一個
-            .connect_timeout(std::time::Duration::from_secs(8))
-            .timeout(std::time::Duration::from_secs(40))
-            .build()
-            .expect("建立 HTTP client")
-    })
-}
-
-/// 抓一張圖：要是真的圖、不超過 15MB。回傳錯誤時第二個值＝連不上這台主機（這一批後面的就跳過它）
-async fn cover_get(url: &str) -> Result<Vec<u8>, (String, bool)> {
-    let r = cover_http().get(url).send().await.map_err(|e| (crate::net::explain(&e, url), e.is_connect() || e.is_timeout()))?;
-    if !r.status().is_success() {
-        return Err((format!("HTTP {}", r.status().as_u16()), false));
-    }
-    if r.content_length().is_some_and(|n| n > 15 << 20) {
-        return Err(("圖太大".into(), false));
-    }
-    let b = r.bytes().await.map_err(|e| (crate::net::explain(&e, url), e.is_timeout()))?;
-    if b.len() > 15 << 20 || !crate::lora_cover::is_image(&b) {
-        return Err(("不是圖片".into(), false));
-    }
-    Ok(b.to_vec())
-}
-
-fn host_of(url: &str) -> String {
-    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("").to_lowercase()
-}
-
-/// 照來源順序試，第一個抓得到的 → (圖, 尺度等級)
-async fn cover_fetch(app: &Shared, sources: &[crate::lora_cover::Source], down: &Mutex<std::collections::HashSet<String>>) -> Option<(Vec<u8>, Option<i64>)> {
-    use crate::lora_cover::{pick_civitai, Source, CIVITAI_API};
-    let is_down = |h: &str| down.lock().map(|d| d.contains(h)).unwrap_or(false);
-    let mark = |h: String| {
-        if let Ok(mut d) = down.lock() {
-            d.insert(h);
-        }
-    };
+/// 補抓和初次下載共用檔案驗證、備選順序、格式和大小限制。
+async fn cover_fetch(app: &Shared, name: &str, sources: &[crate::lora_cover::Source], down: &crate::lora_cover::media::Down, broken: Option<&str>) -> Option<crate::lora_cover::media::Saved> {
+    use crate::lora_cover::{media, Source, CIVITAI_API};
     for s in sources {
-        let (url, nsfw) = match s {
-            Source::Img { url, nsfw } => (url.clone(), *nsfw),
+        let candidates = match s {
+            Source::Img { .. } => vec![s.clone()],
+            Source::ModelScope(id) => super::api_hub::ms_cover_sources(id).await,
             Source::CivitaiVersion(id) => {
-                if is_down("civitai.com") {
-                    continue;
-                }
-                // 走 civitai.rs（有填金鑰就帶，跟下載中心看到的一樣）
+                if down.lock().ok()?.contains("civitai.com") { continue; }
                 match app.civitai.get_json(&format!("{CIVITAI_API}/model-versions/{id}"), &[]).await {
-                    Ok(v) => match pick_civitai(&v) {
-                        Some((u, n)) => (u, Some(n)),
-                        None => continue,
-                    },
+                    Ok(v) => media::civitai_sources(&v),
                     Err(e) => {
                         if !e.starts_with("Civitai 回應") {
-                            mark("civitai.com".into());
+                            down.lock().ok()?.insert("civitai.com".into());
                         }
                         continue;
                     }
                 }
             }
         };
-        let host = host_of(&url);
-        if is_down(&host) {
-            continue;
-        }
-        match cover_get(&url).await {
-            Ok(b) => return Some((b, nsfw)),
-            Err((_, unreachable)) => {
-                if unreachable {
-                    mark(host);
-                }
-            }
+        if let Some(saved) = media::fetch(&app.paths.previews, name, &candidates, down, broken).await {
+            return Some(saved);
         }
     }
     None
@@ -504,11 +458,13 @@ async fn cover_fetch(app: &Shared, sources: &[crate::lora_cover::Source], down: 
 /// 每抓完一個廣播 {type:"lora_cover", name, preview, nsfw}（抓不到是 failed: true）。回 {queued}：這次真的排進去幾個
 pub async fn lora_covers(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let names: Vec<String> = body["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(2000).collect();
+    let retry = names.len()==1 && body["retry"]==true;
+    let broken = (names.len()==1).then(|| body["broken"].as_str()).flatten().map(str::to_owned);
     let covers = crate::lora_cover::load(&app.paths.res);
     let meta = app.db.lora_meta()?;
     let roots = app.paths.lora_roots();
     let previews = app.paths.previews.clone();
-    let mut todo: Vec<(String, Vec<crate::lora_cover::Source>)> = vec![];
+    let mut todo = vec![];
     {
         let mut busy = COVER_BUSY.lock().unwrap_or_else(|e| e.into_inner());
         let busy = busy.get_or_insert_with(Default::default);
@@ -516,17 +472,24 @@ pub async fn lora_covers(State(app): State<Shared>, Body(body): Body) -> ApiResu
         let failed = failed.get_or_insert_with(Default::default);
         failed.retain(|_, at| at.elapsed() < COVER_RETRY);
         for n in names {
+            if retry { failed.remove(&n); }
             if busy.contains(&n) || failed.contains_key(&n) || lora_file(&roots, &n).is_err() {
                 continue;
             }
             let m = meta.get(&n);
-            if m.and_then(|m| m["preview"].as_str()).is_some_and(|p| previews.join(basename(p)).is_file()) || covers.bundled(&app.paths.res, &n).is_some() {
+            // 舊版可能把 HTTP 200 的錯誤頁存成 .jpg。只有瀏覽器解碼失敗的同一個檔才補抓。
+            let current = m.and_then(|m| m["preview"].as_str());
+            if m.and_then(Value::as_object).is_some_and(crate::lora_cover::media::custom)
+                || (current != broken.as_deref() && current.is_some_and(|p| previews.join(basename(p)).is_file()))
+                || local_lora_preview(&roots, &n).is_some()
+                || (covers.matches_manifest(&n, m) && covers.bundled(&app.paths.res, &n).is_some()) {
                 continue;
             }
             let s = covers.sources(&n, m);
             if !s.is_empty() {
                 busy.insert(n.clone());
-                todo.push((n, s));
+                let before = crate::lora_cover::media::identity(m.and_then(Value::as_object));
+                todo.push((n, s, before));
             }
         }
     }
@@ -534,25 +497,20 @@ pub async fn lora_covers(State(app): State<Shared>, Body(body): Body) -> ApiResu
     if queued > 0 {
         tokio::spawn(async move {
             use futures_util::StreamExt;
-            let _ = tokio::fs::create_dir_all(&previews).await;
-            let down = Mutex::new(std::collections::HashSet::new());
-            let (app, down, previews) = (&app, &down, &previews);
+            let down = crate::lora_cover::media::Down::default();
+            let (app, down, broken) = (&app, &down, broken.as_deref());
             futures_util::stream::iter(todo)
-                .for_each_concurrent(4, |(name, sources)| async move {
-                    let got = cover_fetch(app, &sources, down).await;
-                    let saved = match got {
-                        Some((bytes, nsfw)) => {
-                            // 寫回前重讀一次（使用者可能剛改了觸發詞），只動 preview／preview_nsfw
-                            let cur = app.db.lora_meta().ok().and_then(|m| m.get(&name).cloned());
-                            let file = crate::lora_cover::file_name(&name, cur.as_ref(), previews);
-                            let mut m = cur.and_then(|v| v.as_object().cloned()).unwrap_or_default();
-                            if tokio::fs::write(previews.join(&file), &bytes).await.is_ok() {
-                                m.insert("preview".into(), json!(file));
-                                m.insert("preview_nsfw".into(), json!(nsfw.unwrap_or(1)));
-                                app.db.set_lora_meta(&name, &Value::Object(m)).ok().map(|_| (file, nsfw.unwrap_or(1)))
-                            } else {
-                                None
-                            }
+                .for_each_concurrent(4, |(name, sources, before)| async move {
+                    // 同一個模型的所有候選和查詢共用上限，避免離線時卡住整批。
+                    let fetch = cover_fetch(app, &name, &sources, down, broken);
+                    let saved = match tokio::time::timeout(std::time::Duration::from_secs(75), fetch).await.ok().flatten() {
+                        Some(got) => {
+                            // 下載期間換過自訂封面時，交易內讀到的新值優先，廣播也使用實際寫回的值。
+                            app.db.update_lora_meta(&name, |m| {
+                                if crate::lora_cover::media::identity(Some(m)) == before { got.apply(m); }
+                            }).ok().and_then(|m| {
+                                Some((m["preview"].as_str()?.to_owned(), m["preview_nsfw"].as_i64().unwrap_or(1)))
+                            })
                         }
                         None => None,
                     };

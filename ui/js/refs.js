@@ -36,8 +36,9 @@ const tag = (i) => ctx?.family?.() === "mmimage" ? `<Picture ${i + 1}>` : `<imag
 
 export function init(c) {
   ctx = c; // { prompt: textarea, save(), onChange() }
-  $("#refPick").onclick = pickMany;
-  $("#refFromGallery").onclick = () => pickFromGallery(async (rec) => add(await api("/api/to_input", { json: { id: rec.id } })));
+  $("#refPick").onclick = () => pickMany();
+  $("#refFromGallery").onclick = () => gallery();
+  $("#refAssets").onclick = () => fromAssets();
   $("#refCompose").onclick = () => compose(true);
   const tpl = $("#refTemplates");
   for (const [name, roles, hint] of TEMPLATES) {
@@ -66,8 +67,7 @@ export function init(c) {
       const match = url?.origin === location.origin && url.pathname.match(/^\/thumb\/(\d+)$/);
       if (match) {
         if (refs.length >= maxRefs()) return toast(`參考圖最多 ${maxRefs()} 張`, "err");
-        try { add(await api("/api/to_input", { json: { id: +match[1] } })); }
-        catch (err) { toast(err.message, "err"); }
+        await enqueue(sourceContext(), [() => api("/api/to_input", { json: { id: +match[1] } })]);
       } else if (e.dataTransfer.files.length) await addFiles(e.dataTransfer.files);
     });
   }
@@ -85,19 +85,31 @@ export function setPrimary(r, keepRest = false) {
   render(); ctx?.save?.();
 }
 
-export async function addFiles(files) {
-  const imgs = [...files].filter((f) => f.type.startsWith("image/"));
-  const cap = maxRefs();
-  for (const f of imgs) {
-    if (cap === 1 && refs.length >= 1) {
-      try { setPrimary(await uploadFile(f), true); } catch (e) { toast(e.message, "err"); }
-      if (imgs.length > 1) toast("目前模型只吃第 1 張圖；要放多張請換成 Qwen 2.1 或 MiniMax H3 Image");
-      return;
+// 同一個參考清單的匯入依操作順序執行。讀取另一份草稿後，舊請求不得寫回。
+let pending = Promise.resolve();
+function sourceContext() {
+  const list = refs, family = ctx.family();
+  return () => list === refs && family === ctx.family() && (ctx.active?.() ?? true);
+}
+function enqueue(valid, sources, target = null) {
+  const work = async () => {
+    for (const source of sources) {
+      if (!valid()) return toast("參考區已切換，取消剩餘匯入");
+      if (!target && refs.length >= maxRefs()) return toast("參考圖已滿，可按「換圖」替換", "err");
+      try {
+        const image = await source();
+        if (!valid()) return toast("參考區已切換，取消剩餘匯入");
+        receive(target, image);
+      } catch (e) { toast(e.message, "err"); }
     }
-    if (refs.length >= cap) { toast(`參考圖最多 ${cap} 張`, "err"); break; }  // 已經加進去的照樣要畫出來、存起來
-    try { add(await uploadFile(f), false); } catch (e) { toast(e.message, "err"); }
-  }
-  render(); ctx.save();
+  };
+  pending = pending.then(work, work);
+  return pending;
+}
+
+export function addFiles(files) {
+  const imgs = [...files].filter(f => f.type.startsWith("image/"));
+  return enqueue(sourceContext(), imgs.map(f => () => uploadFile(f)));
 }
 
 /** role 不給＝第一張底圖、其他人物；衣姿抽屜（posewear.js）會給 "outfit"／"pose" */
@@ -112,17 +124,33 @@ export function add(r, rerender = true, role = null) {
   return refs.length;
 }
 
-function pickMany(replace = false) {
-  const inp = el("input", { type: "file", accept: "image/*", multiple: replace !== true });
-  inp.onchange = async () => {
-    if (replace !== true) return addFiles(inp.files);
-    if (!inp.files.length) return;
-    try {
-      const r = await uploadFile(inp.files[0]);
-      setPrimary({ ...r, strength: refs[0]?.strength }, true);
-    } catch (e) { toast(e.message, "err"); }
-  };
+function receive(target, image) {
+  if (!target) return add(image);
+  const i = refs.indexOf(target);
+  if (i < 0) return toast("原圖已移除，已取消換圖");
+  refs[i] = { ...image, role: target.role, snap_role: target.snap_role, strength: target.strength };
+  render(); ctx.save();
+}
+
+function pickMany(target = null) {
+  const valid = sourceContext();
+  const inp = el("input", { type:"file", accept:"image/*", multiple:!target && maxRefs() > 1 });
+  inp.onchange = () => enqueue(valid, Array.from(inp.files, file => () => uploadFile(file)), target);
   inp.click();
+}
+
+function gallery(target = null) {
+  const valid = sourceContext();
+  pickFromGallery(rec => enqueue(valid, [() => api("/api/to_input", { json: { id: rec.id } })], target));
+}
+
+async function fromAssets(target = null) {
+  const valid = sourceContext();
+  try {
+    const { pickReferenceAssets } = await import("./assets.js");
+    const picked = await pickReferenceAssets(target ? 1 : maxRefs() - refs.length, !!target);
+    await enqueue(valid, picked.map(({id,file}) => () => api("/api/assets/" + id + "/to_input", { json:{ file } })), target);
+  } catch (e) { toast(e.message, "err"); }
 }
 
 // 把 <imageN> 的編號照 map（舊索引 → 新索引，null＝被刪掉）改掉
@@ -139,14 +167,14 @@ function remapPrompt(map) {
 }
 
 function move(from, to) {
-  if (from === to) return;
+  if (from === to || !refs[from] || !refs[to]) return;
   const order = refs.map((_, i) => i);
   const [it] = refs.splice(from, 1); refs.splice(to, 0, it);
   const [o] = order.splice(from, 1); order.splice(to, 0, o);
   const map = []; order.forEach((old, now) => (map[old] = now));
-  remapPrompt(map);
+  if (!ctx.snapMode?.()) remapPrompt(map);
   render(); ctx.save();
-  if (refs.some((r, k) => k > 0 && r.role === "base")) toast("底圖不在第 1 張：輸出尺寸會照第 1 張。要換底圖，在那張的角色選「底圖」就會自動移到第 1 張");
+  if (!ctx.snapMode?.() && refs.some((r, k) => k > 0 && r.role === "base")) toast("底圖不在第 1 張：輸出尺寸會照第 1 張。要換底圖，在那張的角色選「底圖」就會自動移到第 1 張");
 }
 
 function remove(i) {
@@ -176,57 +204,67 @@ function insertTag(i) {
   ctx.save();
 }
 
-export function render() {
+// 同一次更新決定卡片內容與位置，避免切換模式時把舊的強度控制帶回原生多圖區。
+let renderedFamily, renderedSnap;
+export function syncView() {
+  if (!ctx) return;
+  const snap = ctx.snapMode?.() || "";
+  if (renderedFamily !== ctx.family() || renderedSnap !== snap) render(false);
+}
+
+export function render(notify = true) {
   const tray = $("#refTray");
-  const previousCount = tray.querySelectorAll(".ref-card").length;
-  const previousTop = tray.scrollTop;
-  tray.innerHTML = "";
-  const snapMode = ctx?.snapMode?.();
-  const cap = maxRefs(), multi = isMultiFamily() && !["anima", "moss"].includes(ctx?.family?.());
+  if (!tray || !ctx) return;
+  tray.replaceChildren();
+  dragFrom = -1;
+  renderedFamily = ctx.family();
+  renderedSnap = ctx.snapMode?.() || "";
+  const cap = maxRefs(), native = isMultiFamily() && !["anima","moss"].includes(renderedFamily);
+  const roles = renderedSnap === "mix" ? { char:"角色", style:"畫風", cs:"角色＋畫風" } : native ? ROLES : null;
+  const button = (label, title, onclick, disabled = false) =>
+    el("button", { type:"button", title, "aria-label":title, onclick, disabled }, label);
   refs.forEach((r, i) => {
-    if (snapMode) {
-      const label = (snapMode === "style" ? "畫風" : "角色") + (i ? " " + (i + 1) : "");
-      const value = el("output", {}, String(r.strength ?? 1));
-      tray.append(el("div", { class: "ref-card" },
-        el("img", { src: "/input/" + encodeURIComponent(r.name), alt: label }),
-        el("span", { class: "ref-num" }, label),
-        el("button", { class: "icon ref-del", title: i ? "移除" : "換圖", onclick: () => i ? remove(i) : pickMany(true) }, i ? "×" : "↻"),
-        el("label", {}, "Strength", el("input", { type: "range", min: 0, max: 2, step: 0.05, value: r.strength ?? 1,
-          oninput: e => { r.strength = +e.target.value; value.textContent = e.target.value; ctx.save(); } }), value)));
-      return;
-    }
-    const over = i >= cap;
-    const card = el("div", { class: "ref-card" + (i === 0 && r.role === "base" ? " first" : "") + (over ? " over-limit" : ""),
-      title: over ? "目前模型只吃第 1 張圖（切換回 Qwen 2.1 或 MiniMax H3 Image 可用全部）" : "",
-      style: over ? "opacity:0.45;filter:grayscale(0.7)" : "",
-      draggable: "true",
-      ondragstart: (e) => { dragFrom = i; e.dataTransfer.effectAllowed = "move"; card.classList.add("dragging"); },
-      ondragend: () => { dragFrom = -1; card.classList.remove("dragging"); },
-      ondragover: (e) => { if (dragFrom >= 0) { e.preventDefault(); card.classList.add("over"); } },
-      ondragleave: () => card.classList.remove("over"),
-      ondrop: (e) => { if (dragFrom >= 0) { e.preventDefault(); e.stopPropagation(); const f = dragFrom; dragFrom = -1; move(f, i); } } },
-      el("img", { src: `/input/${encodeURIComponent(r.name)}`, alt: "", draggable: "false" }),
-      multi
-        ? el("button", { class: "ref-num", title: `把 ${tag(i)} 插進提示詞（游標的位置）`, onclick: () => insertTag(i) }, tag(i))
-        : el("span", { class: "ref-num" }, i === 0 ? "主圖" : `#${i + 1} 略過`),
-      el("button", { class: "icon ref-del", type: "button", "aria-label": `移除第 ${i+1} 張參考圖`, title: "移除這張", onclick: () => remove(i) }, "✕"),
-      multi ? el("select", { class: "ref-role", "aria-label": `第 ${i+1} 張參考圖的用途`, title: "這張圖要拿來做什麼（自動寫提示詞時用）",
-        onchange: (e) => setRole(i, e.target.value) },
-        ...Object.entries(ROLES).map(([k, v]) => el("option", { value: k, selected: r.role === k }, v))) : null);
+    const slot = "第 " + (i + 1) + " 張", over = i >= cap;
+    const purpose = renderedSnap === "style" ? "畫風" : renderedSnap === "cs" ? "角色＋畫風" : renderedSnap ? "角色" : "原圖";
+    if (renderedSnap === "mix" && !r.snap_role) r.snap_role = i ? "style" : "char";
+    const role = roles && !over ? el("select", { "aria-label":slot+"用途", onchange:e=>{
+      if (native) setRole(i, e.target.value);
+      else { r.snap_role = e.target.value; ctx.onAdjust?.(); ctx.save(); }
+    } }, ...Object.entries(roles).map(([v,t])=>el("option",{value:v,selected:(native?r.role:r.snap_role)===v},t)))
+      : el("strong", {}, over ? (cap === 1 ? "保留中" : "超出上限") : purpose);
+    const tools = el("div", { class:"pic-swap", hidden:true },
+      button("上傳",slot+"換成上傳圖片",()=>pickMany(r)),
+      button("圖庫",slot+"從圖庫換圖",()=>gallery(r)),
+      button("資產庫",slot+"從資產庫換圖",()=>fromAssets(r)));
+    const swap = button("換圖","替換"+slot,()=>{
+      tools.hidden = !tools.hidden;
+      swap.textContent = tools.hidden ? "換圖" : "收起";
+      swap.setAttribute("aria-expanded",String(!tools.hidden));
+    });
+    swap.setAttribute("aria-expanded","false");
+    const out = el("output",{},String(r.strength ?? 1));
+    const slider = !over && (renderedSnap || renderedFamily === "custom" && refs.length > 1)
+      ? el("label",{class:"pic-strength"},"強度",el("input",{ type:"range", min:0, max:2, step:0.05, value:r.strength ?? 1,
+          "aria-label":slot+"強度", oninput:e=>{r.strength = +e.target.value; out.textContent = e.target.value; ctx.onAdjust?.(); ctx.save();} }),out) : null;
+    const card = el("div",{class:"pic-row"+(over?" excess":""),draggable:"true",
+      ondragstart:e=>{dragFrom=i;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",slot);},
+      ondragend:()=>{dragFrom=-1;},
+      ondragover:e=>{if(dragFrom>=0){e.preventDefault();card.classList.add("over");}},
+      ondragleave:()=>card.classList.remove("over"),
+      ondrop:e=>{if(dragFrom>=0){e.preventDefault();e.stopPropagation();const from=dragFrom;dragFrom=-1;card.classList.remove("over");move(from,i);}}},
+      el("img",{src:"/input/"+encodeURIComponent(r.name),alt:slot,title:r.name,draggable:"false"}),
+      el("div",{class:"pic-controls"},
+        el("div",{class:"pic-head"},native ? button(tag(i), "插入 "+tag(i),()=>insertTag(i)) : el("span",{},String(i+1).padStart(2,"0")),
+          button("×","移除"+slot,()=>remove(i))),
+        role,
+        el("div",{class:"pic-actions"},swap,button("↑",slot+"上移",()=>move(i,i-1),i===0),button("↓",slot+"下移",()=>move(i,i+1),i===refs.length-1))),
+      slider, tools);
     tray.append(card);
   });
-  if (refs.length < cap) {
-    const zone = el("button", { type: "button", class: "ref-add", "aria-label": "加入參考圖", title: multi ? "拖曳圖片到這裡（可一次多張），或點一下選檔案" : "拖曳圖片到這裡，或點一下選檔案", onclick: pickMany },
-      el("span", {}, "＋"), el("span", { class: "sm" }, refs.length ? "再加一張" : multi ? "拖曳或點此加入輸入／參考圖（可多選）" : "拖曳或點此放入圖片"));
-    tray.append(zone);
-  }
-  const addButton = $("#stageAddRef");
-  if (refs.length && cap > 1 && !snapMode) addButton.dataset.total = refs.length + "/" + cap;
-  else delete addButton.dataset.total;
-  $("#refCount").textContent = `${refs.length} / ${cap}` + (!isMultiFamily() && refs.length > 1 ? "・目前模型只吃第 1 張" : "");
-  $("#refCount").title = refs.length > 4 ? "張數多會比較慢" : "";
-  ctx?.onChange?.();
-  if (tray.closest(".stage-refs")) tray.scrollTop = refs.length > previousCount ? tray.scrollHeight : previousTop;
+  if (!refs.length) tray.append(el("button",{type:"button",class:"pic-empty",onclick:()=>pickMany()},"拖曳、貼上或點此選圖"));
+  for (const id of ["refPick","refFromGallery","refAssets"]) $("#"+id).disabled = refs.length >= cap;
+  $("#refCount").textContent = refs.length + " / " + cap;
+  if (notify) ctx.onChange?.();
 }
 
 function applyTemplate(roles, name) {
@@ -283,7 +321,7 @@ export function check(prompt) {
   if (!refs.length) return "請先加入至少一張圖片";
   if (!isMultiFamily()) return null;
   if (refs.length > maxRefs()) return `目前有 ${refs.length} 張參考圖，這個家族最多 ${maxRefs()} 張，請先移除多出的圖。`;
-  if (ctx?.family?.() === "anima") return null;
+  if (["anima","moss"].includes(ctx?.family?.())) return null;
   const used = [...prompt.matchAll(/<(?:image|Picture )(\d+)>/g)].map((m) => +m[1]);
   const bad = used.filter((k) => k < 1 || k > refs.length);
   if (bad.length) return `提示詞裡的 ${tag(bad[0] - 1)} 沒有對應的參考圖（目前只有 ${refs.length} 張）`;

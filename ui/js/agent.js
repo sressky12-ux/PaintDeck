@@ -1,8 +1,9 @@
 import { prepareLocal } from "./health.js";
+import { modelChoice } from "./modelchoice.js";
 // 生圖助手：用中文說想要什麼 → 助手寫提示詞、畫、看圖、挑毛病、再畫 → 交卷。
 // 後端在 src-tauri\src\server\api_agent.rs（對話、背景工作）、api_cloud.rs（雲端：RunPod／任何雲端主機 SSH／網址）；規則在 src-tauri\src\agent.rs。
 // websocket：type=agent（對話事件、進度）、agent_llm（模型載入／字數）、agent_lora（認識 LoRA）、agent_cloud（雲端狀態）
-import { api, el, toast, store, uploadFile, openModal, copyText, galleryThumbUrl } from "./util.js";
+import { api, el, toast, store, uploadFile, openModal, closeModal, copyText, galleryThumbUrl } from "./util.js";
 import { openLightbox, pickFromGallery } from "./gallery.js";
 import * as gen from "./gen.js";
 import { mmprojFix } from "./pe.js";
@@ -145,12 +146,182 @@ async function reload() {
 const familyOf = () => S?.settings?.base?.family || "moss";
 
 // ---------------------------------------------------------------- 設定（腦袋、輪數、張數、開關、生圖設定）
+function validCompute(c) {
+  const number=(v,min,max)=>v==null || (Number.isInteger(v)&&v>=min&&v<=max);
+  return !!c && typeof c==="object" && !Array.isArray(c) &&
+    Object.keys(c).every(k=>["cpu_moe","gpu_layers","fit_mib","ctx","kv","flash","threads","batch_threads"].includes(k)) &&
+    [c.cpu_moe,c.gpu_layers,c.fit_mib].filter(v=>v!=null).length<=1 &&
+    number(c.cpu_moe,0,99) && number(c.gpu_layers,0,99) &&
+    (c.fit_mib==null || (number(c.fit_mib,512,4096)&&c.fit_mib%256===0)) &&
+    (c.ctx==null || [8192,16384,32768,65536].includes(c.ctx)) &&
+    (c.kv==null || [4,8,16].includes(c.kv)) &&
+    (c.flash==null || typeof c.flash==="boolean") && (c.flash!==false || c.kv===16) &&
+    number(c.threads,1,128) && number(c.batch_threads,1,128);
+}
+function computePolicy(c) {
+  return c.cpu_moe===99?"eco":c.fit_mib===2048?"balanced":c.fit_mib===1280?"fast":"manual";
+}
+function bindCompute() {
+  const $=id=>F("ag"+id), form=$("ComputeForm"), modal=$("ComputeModal"), method=$("Method");
+  let target=null, seq=0, testing=false, cancel=false, rid="", peak=0, timer, pending=false;
+  const log=$("BenchLog"), vision=()=>$("Purpose").value==="vision";
+  const val=id=>$(id).value===""?null:Number($(id).value);
+  const fmt=n=>(n/1073741824).toFixed(2);
+  const presets={eco:{cpu_moe:99},balanced:{fit_mib:2048},fast:{fit_mib:1280}};
+  const status=msg=>{log.textContent=msg;};
+  async function meter(){
+    if(pending||modal.hidden)return;
+    pending=true;
+    try{
+      const {vram:v,ram}=await api("/api/system",{timeout:6000});
+      $("Ram").textContent=ram?.total?"可用 RAM "+fmt(ram.free)+" GiB":"";
+      if(!v?.total || v.free==null)throw Error();
+      const used=v.total-v.free;
+      if(testing)peak=Math.max(peak,used);
+      $("Card").textContent=v.name;
+      $("Usage").value=100*used/v.total;
+      $("Memory").textContent=fmt(used)+" / "+fmt(v.total)+" GiB";
+      $("MeterInfo").textContent="整張卡 · "+Math.round(100*used/v.total)+"%";
+    }catch{$("Card").textContent="暫時讀不到顯存";$("Usage").value=0;$("Memory").textContent=$("MeterInfo").textContent="";}
+    finally{pending=false;}
+  }
+  function busy(b){
+    $("Config").disabled=$("ComputeReset").disabled=$("ComputeSave").disabled=b;
+    $("Purpose").disabled=testing;
+    $("CancelTest").hidden=!testing;
+  }
+  function sync(policy){
+    const fit=method.value==="fit", manual=method.value==="manual";
+    $("MarginBox").hidden=$("Fit").disabled=!fit;
+    $("Moe").disabled=!manual;$("Moe").required=manual;
+    $("LayerTitle").textContent=target?.moe?"CPU 專家層數 · -ncmoe":"GPU 層數 · -ngl";
+    method.querySelector('[value="fit"]').disabled=!target?.moe;
+    $("Kv").disabled=$("Flash").value==="off";
+    if($("Kv").disabled)$("Kv").value="16";
+    for(const b of $("Strategy").querySelectorAll("button")){
+      b.disabled=!target?.moe&&b.dataset.policy!=="manual";
+      b.setAttribute("aria-pressed",String(b.dataset.policy===policy));
+    }
+    $("PolicyNote").textContent=fit?"載入時依可用顯存分配權重。"+(vision()?"看圖再預留 1024 MiB。":""):
+      !manual?"使用模型原本的權重分配。":target?.moe?"數值越低，通常越多權重放在顯卡。":"數值越高，通常越多層放在顯卡。";
+  }
+  function fill(c={}){
+    const layers=target?.moe?c.cpu_moe:c.gpu_layers;
+    method.value=c.fit_mib!=null&&target?.moe?"fit":layers!=null?"manual":"default";
+    $("Margin").value=$("Fit").value=c.fit_mib??2048;$("Moe").value=layers??"";
+    $("Ctx").value=c.ctx??"";$("Kv").value=c.kv??"";
+    $("Flash").value=c.flash==null?"":c.flash?"on":"off";
+    $("Threads").value=c.threads??"";$("Batch").value=c.batch_threads??"";
+    sync(computePolicy(c));
+  }
+  function read(){
+    if(!form.reportValidity())return null;
+    const c={cpu_moe:null,threads:val("Threads"),batch_threads:val("Batch")};
+    if(method.value==="fit")c.fit_mib=val("Fit");
+    if(method.value==="manual")c[target.moe?"cpu_moe":"gpu_layers"]=val("Moe");
+    if(val("Ctx"))c.ctx=val("Ctx");
+    if(val("Kv"))c.kv=val("Kv");
+    if($("Flash").value)c.flash=$("Flash").value==="on";
+    if(!validCompute(c)){status("請檢查參數範圍");return null;}
+    return c;
+  }
+  async function load(){
+    const n=++seq;
+    busy(true);status("");target=null;$("TargetName").textContent="讀取模型…";$("ModeWarn").textContent="";
+    try{
+      const t=await api("/api/pe/compute",{json:{action:"target",vision:vision()}});
+      if(n!==seq)return;
+      target=t;$("TargetName").textContent=t.name;
+      $("ModeWarn").textContent=t.mode==="gpu"?"下次推論套用，只儲存這顆模型與目前用途。":"目前不是 GPU 模式，顯卡分配暫不生效。";
+      $("Optimize").disabled=!t.moe||t.mode!=="gpu";$("Test").disabled=t.mode!=="gpu";
+      fill(t.cfg||{});busy(false);
+    }catch(e){if(n===seq){$("TargetName").textContent="無可用模型";status(e.message);}}
+  }
+  $("Compute").onclick=()=>{
+    openModal(modal);clearInterval(timer);meter();timer=setInterval(meter,1800);
+    if(!testing)load();
+  };
+  new MutationObserver(()=>{if(modal.hidden){clearInterval(timer);if(testing)stop();}}).observe(modal,{attributes:true,attributeFilter:["hidden"]});
+  $("Purpose").onchange=load;
+  $("Strategy").onclick=e=>{
+    const k=e.target.closest("button")?.dataset.policy;if(!k)return;
+    if(k==="manual"){$("Tune").open=true;sync(k);return;}
+    method.value=k==="eco"?"manual":"fit";
+    if(k==="eco")$("Moe").value=99;else $("Margin").value=$("Fit").value=presets[k].fit_mib;
+    sync(k);
+  };
+  method.onchange=$("Flash").onchange=()=>sync("manual");
+  $("Margin").oninput=()=>{$("Fit").value=$("Margin").value;sync("manual");};
+  $("Fit").oninput=()=>{$("Margin").value=$("Fit").value;sync("manual");};
+  $("Moe").oninput=()=>sync("manual");
+  $("ComputeReset").onclick=()=>{fill();status("已填回預設，尚未儲存。");};
+  $("Export").onclick=()=>{
+    const cfg=read();if(!cfg)return;
+    const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,model:target.name,vision:vision(),cfg},null,2)],{type:"application/json"}));
+    el("a",{href:url,download:"paintdeck-"+(vision()?"vision":"text")+".json"}).click();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);
+  };
+  $("Import").onclick=()=>$("File").click();
+  $("File").onchange=async e=>{
+    const f=e.target.files[0];e.target.value="";if(!f)return;
+    try{
+      if(f.size>16384)throw Error();
+      const v=JSON.parse(await f.text());
+      if(v.version!==1||!validCompute(v.cfg)||(target.moe?v.cfg.gpu_layers!=null:v.cfg.fit_mib!=null||v.cfg.cpu_moe!=null))throw Error();
+      fill(v.cfg);status((v.model!==target.name||v.vision!==vision()?"來源模型或用途不同，請先測試。":"")+"已填入，尚未儲存。");
+    }catch{status("檔案格式或模型類型不相容。");}
+  };
+  async function stop(){
+    cancel=true;
+    if(rid)await api("/api/pe/cancel",{json:{rid}}).catch(()=>{});
+  }
+  $("CancelTest").onclick=stop;
+  async function bench(auto){
+    if(testing||!target)return;
+    const cfg=read();if(!cfg)return;
+    const candidates=auto?Object.entries(presets).map(([k,params])=>{
+      const c={...cfg};delete c.cpu_moe;delete c.fit_mib;
+      return [{eco:"省顯存",balanced:"平衡",fast:"高效能"}[k],{...c,...params}];
+    }):[["這組",cfg]];
+    testing=true;cancel=false;busy(true);let best=null;const lines=[];
+    try{
+      for(const [name,c] of candidates){
+        if(cancel)break;
+        rid="compute-"+Date.now()+"-"+Math.random().toString(36).slice(2);peak=0;
+        status([...lines,name+" · 載入模型與測速中…"].join("\n"));
+        try{
+          const r=await api("/api/pe/compute",{json:{action:"test",rid,key:target.key,vision:vision(),cfg:c},timeout:0});
+          if(cancel)break;
+          lines.push(name+" · "+r.speed.toFixed(2)+" token/s · 載入 "+r.load.toFixed(1)+" 秒"+(peak?" · 峰值約 "+fmt(peak)+" GiB":""));
+          if(!best||r.low>best.low)best={name,c,low:r.low};
+        }catch(e){lines.push(name+" · "+e.message);break;}
+      }
+      if(cancel)lines.push("已取消，設定未改。");
+      else if(auto&&best){fill(best.c);lines.push("依各組較慢的一次比較，已填入「"+best.name+"」，尚未儲存。");}
+      status(lines.join("\n"));
+    }finally{testing=false;rid="";busy(false);}
+  }
+  $("Test").onclick=()=>bench(false);$("Optimize").onclick=()=>bench(true);
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(testing||!target||$("ComputeSave").disabled)return;
+    const cfg=read();if(!cfg)return;
+    busy(true);$("Purpose").disabled=true;
+    try{
+      await api("/api/settings",{json:{agent_compute:cfg,agent_profile:target.key}});
+      closeModal(modal);toast("已儲存，下一次本機 35B 推論套用","ok");
+    }catch(e){status(e.message);}
+    finally{busy(false);}
+  };
+}
+
 function paintSettings() {
   const st = S?.settings || {};
   const b = BRAINS.includes(st.brain) ? st.brain : "35b";
   F("agBrain").style.setProperty("--pos", BRAINS.indexOf(b));
   for (const btn of F("agBrain").querySelectorAll("button")) btn.setAttribute("aria-checked", String(btn.dataset.b === b));
   F("agBrainNote").textContent = BRAIN_NOTE[b];
+  F("agCompute").hidden = b !== "35b";
   F("agApiCfg").hidden = b !== "api";
   F("agBrainR").textContent = BRAIN_NAME[b];
   F("agRounds").value = String(st.rounds || 3);
@@ -167,6 +338,11 @@ function paintSettings() {
   F("agKind").style.setProperty("--pos", words ? 1 : 0);
   for (const btn of F("agKind").querySelectorAll("button")) btn.setAttribute("aria-checked", String((btn.dataset.k === "prompt") === words));
   F("agMode").hidden = words;
+  const brief = st.instructions === "brief";
+  F("agInstructions").value = brief ? "brief" : "custom";
+  F("agInstructions").title = brief
+    ? "精簡指引只列可用功能與參數，同一對話保留前文。完整寫法可恢復自訂指令、外掛與 API 預設。"
+    : "完整寫法會套用自訂指令、模型寫法、外掛與 API 預設。切到精簡指引只列功能與參數。";
   F("agTarget").hidden = !words;
   F("agTarget").value = GUIDE_ZH[st.target] ? st.target : "auto";
   baseInfo();
@@ -176,7 +352,7 @@ function baseInfo() {
   const b = S?.settings?.base;
   const box = F("agBaseInfo");
   if (S?.settings?.mode === "prompt") {
-    box.textContent = "只寫詞不需要啟動 ComfyUI；可在上方選擇寫法。";
+    box.textContent = "只寫詞不會啟動繪圖，可在上方選擇目標和指引。";
     return;
   }
   if (!b) { box.textContent = "還沒設定：先到「生成」頁選好模型和設定，再回來按下面的按鈕。"; return; }
@@ -263,8 +439,10 @@ function setBase(patch) {
 
 async function saveSettings(patch) {
   if (!S) return;
+  const id = S.id;
   try {
-    const r = await api("/api/agent/session/settings", { json: { id: S.id, settings: patch } });
+    const r = await api("/api/agent/session/settings", { json: { id, settings: patch } });
+    if (S?.id !== id) return;
     S.settings = r.settings;
   } catch (e) {
     toast("存設定失敗：" + e.message, "err");
@@ -498,7 +676,7 @@ function setRunning(on) {
   F("agGo").classList.toggle("busy", on);
   F("agGo").querySelector("span").textContent = on ? "插話" : "交給助手";
   F("agGo").title = on ? "助手還在做：你說的話會在下一輪照改" : "";
-  for (const id of ["agNew", "agDel"]) F(id).disabled = on;
+  for (const id of ["agNew", "agDel", "agInstructions"]) F(id).disabled = on;
   if (on) status(live || "助手工作中…", "amb");
   else if (F("agStatus").classList.contains("amb")) status("待機");
   paintReadout();
@@ -506,7 +684,7 @@ function setRunning(on) {
 
 // ---------------------------------------------------------------- 說話、停止
 async function say() {
-  if (F("agGo").disabled) return;  // 上一句還在送（Ctrl+Enter 連按、按住不放）
+  if (F("agGo").disabled || (!running && F("agInstructions").disabled)) return;  // 上一句還在送（Ctrl+Enter 連按、按住不放）
   const text = F("agSay").value.trim();
   if ((!text && !att.length) || !S) return;
   if (S.settings.mode !== "prompt" && !S.settings.base) return toast("還沒選生圖模型：先按右邊的「用生成頁目前的設定」", "err");
@@ -729,12 +907,14 @@ function paintKeys() {
 }
 
 /** H3 影片台的「雲端設定…」：同一個視窗（先讀最新狀態，助手頁沒開過也能用） */
+let cloudModels, apiModels;
 export async function openCloudSettings() {
   await loadCloud();
   openCloudCfg();
 }
 
 function openCloudCfg() {
+  cloudModels?.reset();
   const c = cloud?.cfg || {};
   const colabUrl = COLAB_TUNNEL.test(c.comfy_url) ? c.comfy_url : "";
   setWay(c.provider === "url" && colabUrl && cloud?.packs?.h3 && !cloud.packs.agent && !cloud.packs.h3x ? "colab" : c.provider);
@@ -798,6 +978,7 @@ function cfgBody() {
 async function saveCfg() {
   try {
     cloud = await api("/api/agent/cloud/config", { json: cfgBody() });
+    cloudModels?.saved();
     paintCloud();
     paintKeys();
     document.dispatchEvent(new CustomEvent("aw-cloud-cfg"));  // H3 影片台跟著重讀
@@ -828,6 +1009,7 @@ function paintApi(c) {
 }
 
 async function openApiCfg() {
+  apiModels?.reset();
   let c;
   try { c = await api("/api/agent/llm_api"); } catch (e) { return toast(e.message, "err"); }
   const p = API_PRESETS[c.provider] ? c.provider : "deepseek";
@@ -843,7 +1025,7 @@ async function saveApi() {
   const body = { provider: F("apProvider").value, url: F("apUrl").value.trim(), model: F("apModel").value.trim() };
   const key = F("apKey").value.trim();
   if (key) body.key = key === "-" ? "" : key;
-  try { paintApi(await api("/api/agent/llm_api", { json: body })); return true; }
+  try { paintApi(await api("/api/agent/llm_api", { json: body })); apiModels?.saved(); return true; }
   catch (e) { apMsg(e.message, "err"); return false; }
 }
 
@@ -875,8 +1057,8 @@ async function loadLoras() {
     const desc = l.desc_zh || l.desc;
     const ck = l.pickable === false ? null : el("input", { type: "checkbox", class: "ag-lora-ck", value: l.name, "data-known": l.known ? "1" : "0", title: "勾選批量認識", onchange: syncSel });
     box.append(el("div", { class: "ag-lora" },
-      ck ? el("label", { style: "display:flex;align-items:center;gap:6px;cursor:pointer" }, ck, el("div", { class: "ph", style: l.preview ? `background-image:url(/lora_preview/${encodeURIComponent(l.preview)})` : "" }))
-         : el("div", { class: "ph", style: l.preview ? `background-image:url(/lora_preview/${encodeURIComponent(l.preview)})` : "" }),
+      ck ? el("label", { style: "display:flex;align-items:center;gap:6px;cursor:pointer" }, ck, loraPick.miniPreview(l))
+         : loraPick.miniPreview(l),
       el("div", { style: "min-width:0" },
         el("div", { class: "nm", title: l.name }, (l.fav ? "★ " : "") + name),
         el("div", { class: "ds" + (desc && l.pickable !== false ? "" : " none"), title: l.desc || "" },
@@ -1039,6 +1221,12 @@ export function init() {
     const b = e.target.closest("button[data-v]");
     if (b) saveSettings({ show: b.dataset.v === "show" });
   });
+  F("agInstructions").onchange = async (e) => {
+    const select = e.target;
+    select.disabled = true;
+    try { await saveSettings({ instructions: select.value }); }
+    finally { select.disabled = running; }
+  };
   F("agKind").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-k]");
     if (b) saveSettings({ mode: b.dataset.k });
@@ -1050,6 +1238,7 @@ export function init() {
     // 雲端預設「先想再答」（快到不差這點時間）；本機預設不開（35B 先想會很久）
     saveSettings({ brain: b.dataset.b, ...(b.dataset.b === "cloud" && S?.settings?.think === "off" ? { think: "high" } : {}) });
   });
+  bindCompute();
   F("agApiCfg").onclick = () => openApiCfg();
   // 「⚡ 加速」放在膠囊列（main.js 的 mountDock 先跑，這顆接在生圖設定、雲端、LoRA 後面）
   F("agCapRow").append(el("button", { type: "button", class: "cap-chip ag-speed", id: "agSpeed", hidden: true, "aria-pressed": "false",
@@ -1061,6 +1250,8 @@ export function init() {
   F("agPresetEdit").onclick = () => { const id = F("agPreset").value; app.showPage("api"); llm.editPreset(id); };
   // 在別的視窗（或 API 頁）改了對照表，回到這裡就更新
   addEventListener("focus", () => { if (shown) loadPreset(); });
+  apiModels = modelChoice({prefix:"ap", url:F("apUrl"), key:F("apKey"), provider:F("apProvider"), profile:()=>"default", clearDash:true});
+  cloudModels = modelChoice({prefix:"ac", url:F("acLlm"), key:F("acLlmKey"), source:"cloud", clearDash:true});
   F("apProvider").onchange = (e) => { const p = API_PRESETS[e.target.value]; F("apUrl").value = p.url; F("apModel").value = p.model; };
   F("apSave").onclick = async () => { if (await saveApi()) apMsg("存好了", "ok"); };
   F("apTest").onclick = async () => {

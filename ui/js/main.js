@@ -5,6 +5,7 @@ import * as gallery from "./gallery.js";
 import * as posewear from "./posewear.js";
 import * as booru from "./booru.js";
 import * as assets from "./assets.js";
+import * as modelCenter from "./model-center.js";
 import * as loras from "./loras.js";
 import * as hub from "./hub.js";
 import * as feature from "./feature.js";
@@ -20,6 +21,7 @@ import * as studio from "./studio.js";
 import * as comic from "./comic.js";
 import * as colorbook from "./colorbook.js";
 import * as agent from "./agent.js";
+import { mountModelSearch } from "./choice.js";
 import { fromAI as previewRecipe } from "./recipes.js";
 import { onAgentUi } from "./agentui.js";
 import * as play from "./play.js";
@@ -56,6 +58,7 @@ function showPage(p) {
   if (p === "assets") assets.show();
   if (p === "posewear") posewear.showPage();
   if (p === "booru") booru.show();
+  if (p === "modelcenter") modelCenter.show();
   if (p === "loras") loras.showPage();
   if (p === "civitai") hub.show();
   if (p === "settings") settings.show();
@@ -85,6 +88,7 @@ async function refreshState() {
   app.state = st;
   setOnline(app.state.online, app.state.remaining);
   gen.onState(app.state);
+  comic.onState();
   loras.onState(app.state);
   settings.onState(app.state);
   pe.onStatus(app.state.pe);
@@ -251,7 +255,7 @@ const agDock = mountDock($("#agHost"), {
     const c = cols(host);
     mountDock($(host), { name, inset: true, main: c[mainAt], panels: panels.map((p) => ({ ...p, el: c[p.at] })), sizes: { top: 220, left: 380, right: 340, bottom: 260, ...sizes } });
   };
-  dockCols("assets", "#page-assets .as-wrap", 0, [{ id: "edit", title: "編輯資產", zone: "right", at: 1, min: 360 }], { right: 420 });
+  // 資產庫由 .as-wrap 直接切換清單和編輯頁，避免窄螢幕的自動收合藏起編輯表單。
   dockCols("director", "#page-director section[data-tab=plan] > .dir-cols", 1, [{ id: "story", title: "劇情與設定", zone: "left", at: 0, min: 300 }], { left: 400 });
   dockCols("frames", "#frCols", 0, [{ id: "frames", title: "全部的幀", zone: "right", at: 1 }], { right: 420 });
 }
@@ -303,6 +307,7 @@ safe("API 頁目錄", () => mountToc($("#page-api .lib-scroll"), $("#page-api .s
 comic.init();
 colorbook.init();
 agent.init();
+safe("清單搜尋", mountModelSearch);
 charsheet.init();
 refreshState();
 connect();
@@ -310,7 +315,7 @@ connect();
 // 網址的 #gallery、#loras、#civitai、#settings、#director、#comic、#agent 直接打開那一頁；#jobs 打開任務面板、#help 打開說明（系統列選單也用這個）
 function fromHash() {
   const h = location.hash.slice(1);
-  if (["gen", "taglib", "gallery", "assets", "loras", "civitai", "settings", "director", "comic", "agent", "train", "api"].includes(h)) showPage(h);
+  if (["gen", "taglib", "gallery", "assets", "loras", "modelcenter", "civitai", "settings", "director", "comic", "agent", "train", "api"].includes(h)) showPage(h);
   else if (h === "jobs") queue.toggle();
   else if (h === "help") system.openHelp();
 }

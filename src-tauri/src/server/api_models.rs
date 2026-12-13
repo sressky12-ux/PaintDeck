@@ -18,6 +18,7 @@
 //!   POST /api/models/download {url, kind}、GET /api/models/downloads   貼網址下載（Hugging Face、Civitai、一般直接連結）
 //!   POST /api/models/fetch_listed {rel}   下載安裝清單裡的某個檔（生成頁缺 MOSS LoRA 時的一鍵下載）
 //!   POST /api/models/restart_comfy         重開 ComfyUI（外部資料夾改了要重開才生效；只有生圖站自己開的 ComfyUI 能重開）
+pub(super) mod center;
 use super::{bad, blocking, internal, not_found, ok, ApiError, ApiResult, Body, Shared};
 use crate::model_dirs::{self, Dir};
 use crate::{dl, families, settings};
@@ -588,9 +589,9 @@ async fn learn_lora(app: &Shared, path: &Path, rel: &str) -> Result<Value, Strin
     let p = path.to_path_buf();
     let (sha, header) = blocking(move || (crate::setup::sha256_file(&p).map_err(|e| e.to_string()), crate::agent::header_meta(&p))).await;
     let sha = sha?;
-    let mut meta = app.db.lora_meta().map_err(|e| e.to_string())?.get(rel).and_then(Value::as_object).cloned().unwrap_or_default();
     let empty_triggers = |m: &Map<String, Value>| m.get("triggers").and_then(Value::as_array).is_none_or(Vec::is_empty);
     let found = app.civitai.version_by_hash(&sha).await;
+    let mut meta = app.db.lora_meta().map_err(|e| e.to_string())?.get(rel).and_then(Value::as_object).cloned().unwrap_or_default();
     let status = match &found {
         Ok(Some(v)) => {
             let m = &v["model"];
@@ -686,7 +687,7 @@ enum Retry {
     /// 貼網址下載
     Url { url: String, kind: String },
     /// 下載中心（C 站主模型／VAE、魔塔）
-    Known { k: Known, mismatch: Option<&'static str> },
+    Known { k: Known, done: Option<OnPlaced>, mismatch: Option<&'static str> },
     /// 位置、大小已知的檔（讀圖用的 mmproj 之類）
     To { url: String, dest: PathBuf, size: u64, sha256: Option<String> },
 }
@@ -745,7 +746,7 @@ pub(super) fn retry_download(app: &Shared, id: u64) -> Option<u64> {
     RETRY.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| *i != id);
     Some(match r {
         Retry::Url { url, kind } => start_url_download(app, url, kind),
-        Retry::Known { k, mismatch } => start_known_download(app, k, None, mismatch),
+        Retry::Known { k, done, mismatch } => start_known_download(app, k, done, mismatch),
         Retry::To { url, dest, size, sha256 } => download_to(url, dest, size, sha256),
     })
 }
@@ -951,6 +952,23 @@ pub async fn download(State(app): State<Shared>, Body(body): Body) -> ApiResult 
     ok(json!({"ok": true, "id": start_url_download(&app, url, kind)}))
 }
 
+/// 貼網址下載不經下載中心。只從已知下載路徑擷取公開代號，不存 query 或把其他站的檔案送去查詢。
+fn pasted_lora_origin(raw: &str) -> Option<(&'static str, Value)> {
+    let u = reqwest::Url::parse(raw).ok()?;
+    let path = u.path().trim_end_matches('/');
+    match u.host_str()? {
+        "civitai.com" | "www.civitai.com" => {
+            let id = path.strip_prefix("/api/download/models/")?.parse::<i64>().ok()?;
+            (id > 0).then(|| ("civitai", json!(id)))
+        }
+        "modelscope.cn" | "www.modelscope.cn" => {
+            let (id, _) = path.strip_prefix("/models/")?.split_once("/resolve/")?;
+            crate::modelhub::ms_id_ok(id).then(|| ("modelscope", json!(id)))
+        }
+        _ => None,
+    }
+}
+
 /// 貼網址下載的本體（重試也走這裡）：回傳下載清單的 id
 fn start_url_download(app: &Shared, url: String, kind: String) -> u64 {
     let (id, already) = dl_begin(&url);
@@ -960,12 +978,27 @@ fn start_url_download(app: &Shared, url: String, kind: String) -> u64 {
     remember_retry(id, Retry::Url { url: url.clone(), kind: kind.clone() });
     let key = settings::civitai_key(&settings::load(&app.paths.settings));
     let (dir, models) = (incoming(app), models_root(app));
+    let db = app.db.clone();
     tokio::spawn(async move {
         // 以前失敗留下的 .part 留著等續傳，不自動刪（規則：不刪使用者硬碟上的檔；dl::sweep 留著備用）
         let r = fetch(id, &url, &key, &dir).await;
         match r {
             Ok(path) => {
                 let res = blocking(move || drop_conflict(place_file(&models, &path, Some(&kind), None, OnSame::Ask), &path)).await;
+                if res["placed"] == true && res["kind"] == "loras" {
+                    if let (Some(rel), Some((site, key))) = (res["rel"].as_str(), pasted_lora_origin(&url)) {
+                        let _ = db.update_lora_meta(rel, |m| {
+                            m.insert("source".into(), json!(site));
+                            m.remove("cover_urls");
+                            if site=="civitai" {
+                                m.insert("versionId".into(), key);
+                            } else {
+                                m.remove("versionId");
+                                m.insert("modelId".into(), key);
+                            }
+                        });
+                    }
+                }
                 dl_set(id, |d| {
                     d.insert("status".into(), json!(if res["placed"] == true { "done" } else if res["need_kind"] == true { "need_kind" } else { "error" }));
                     if let Some(e) = res.get("error") {
@@ -1047,11 +1080,23 @@ pub(crate) struct Known {
     pub cookie: Option<String>,
 }
 
-/// 下載中心的下載歸位成功後要做的事（收歸位結果）
-pub(crate) type OnPlaced = Box<dyn FnOnce(&Value) + Send>;
+/// 魔搭 LoRA 歸位後才寫入的來源資料。跟著下載參數重試，不保留整個 App。
+type OnPlaced = Map<String, Value>;
+
+async fn save_ms_lora(db: &crate::db::Db, dir: &Path, rel: &str, info: OnPlaced) {
+    use crate::lora_cover::media;
+    let urls = media::ms_urls(info["modelId"].as_str().unwrap_or(""), &info["cover_urls"]);
+    let saved = media::fetch(dir, rel, &media::ms_sources(&urls), &media::Down::default(), None).await;
+    let _ = db.update_lora_meta(rel, |meta| {
+        meta.remove("versionId");
+        meta.extend(info);
+        meta.entry("strength").or_insert(json!(0.8));
+        if let Some(saved) = saved { saved.apply(meta); }
+    });
+}
 
 /// 下載中心的下載：先存 _incoming（.part 續傳），有 SHA256 就核對（不合就丟掉這次自己下載的暫存檔），再歸位（place_file）。
-/// 歸位成功後呼叫 done(歸位結果)，例如存 LoRA 的觸發詞。進度跟貼網址下載一樣在 /api/models/downloads；回傳 id
+/// 歸位成功後照 done 寫入 LoRA 的來源、觸發詞和預覽。進度跟貼網址下載一樣在 /api/models/downloads；回傳 id
 pub(crate) fn download_known(app: &Shared, k: Known, done: Option<OnPlaced>) -> u64 {
     start_known_download(app, k, done, None)
 }
@@ -1067,22 +1112,23 @@ pub(super) fn start_known_download(app: &Shared, k: Known, done: Option<OnPlaced
     if already {
         return id;
     }
-    remember_retry(id, Retry::Known { k: k.clone(), mismatch });
+    remember_retry(id, Retry::Known { k: k.clone(), done: done.clone(), mismatch });
     let name = super::basename(&k.name);
     dl_set(id, |d| {
         d.insert("name".into(), json!(name));
         d.insert("total".into(), json!(k.size));
     });
     let models = models_root(app);
+    let (db, previews) = (app.db.clone(), app.paths.previews.clone());
     tokio::spawn(async move {
         let r = fetch_known(id, &k, &dir.join(&name), mismatch).await;
         match r {
             Ok(path) => {
                 let (kind, sub) = (k.kind.clone(), k.sub.clone());
                 let res = blocking(move || drop_conflict(place_file(&models, &path, kind.as_deref(), sub.as_deref(), OnSame::Ask), &path)).await;
-                if res["placed"] == true {
-                    if let Some(f) = done {
-                        f(&res);
+                if res["placed"] == true && res["kind"] == "loras" {
+                    if let (Some(info), Some(rel)) = (done, res["rel"].as_str()) {
+                        save_ms_lora(&db, &previews, rel, info).await;
                     }
                 }
                 dl_set(id, |d| {
@@ -1312,6 +1358,14 @@ mod tests {
         assert_eq!(header_triggers(&m(&[("ss_tag_frequency", freq)])), vec!["xiaokechr"]);
         assert!(header_triggers(&m(&[("ss_tag_frequency", r#"{"img": {"1girl": 9}}"#)])).is_empty());
         assert!(header_triggers(&m(&[("modelspec.trigger_phrase", "None")])).is_empty());
+    }
+
+    #[test]
+    fn pasted_lora_origin_drops_query_and_checks_host() {
+        assert_eq!(pasted_lora_origin("https://civitai.com/api/download/models/123?token=fake"), Some(("civitai", json!(123))));
+        assert_eq!(pasted_lora_origin("https://modelscope.cn/models/a/b/resolve/master/x.safetensors"), Some(("modelscope", json!("a/b"))));
+        assert_eq!(pasted_lora_origin("https://othercivitai.com/api/download/models/123"), None);
+        assert_eq!(pasted_lora_origin("https://modelscope.cn/models/a/b/c/resolve/main/x"), None);
     }
 
     #[test]

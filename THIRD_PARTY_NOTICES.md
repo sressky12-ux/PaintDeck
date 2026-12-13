@@ -38,3 +38,7 @@
 - ffmpeg（gyan.dev 的 essentials build，GPL）
 - WD EVA02 Large Tagger v3（SmilingWolf，Hugging Face）
 - 各個生圖、影片、語言模型與 LoRA：清單在 `resources/share/models_*.json`，授權以各模型在 Hugging Face／Civitai 頁面上寫的為準
+
+## SnapRef (Anima / MOSS)
+
+ArcAnima/SnapRef, Apache-2.0, https://github.com/ArcAnima/SnapRef/tree/faabbf73fc62a34d56dc89b22f9af5d93e342b18/comfyui_nodes . See resources/extras/snapref/LICENSE and ComfyUI-SnapRef-Moss/LICENSE. Anima v3 weights are separate downloads under the terms at https://huggingface.co/0ppxnhximxr/snapref-v3 .
