@@ -179,7 +179,13 @@ def main():
     check(target.is_absolute(),"Use an absolute CARGO_TARGET_DIR")
     work=target/("trial" if args.trial else "release")
     if not args.built:
-        run(["cargo","tauri","build","--ci","--",*(["--profile","trial"] if args.trial else []),"--locked"],cwd=SRC)
+        # Tauri build reads the signing path via PRIVATE_KEY. Standalone signer
+        # expects file paths via PRIVATE_KEY_PATH. Keep the conversion local to build.
+        build_env=os.environ.copy()
+        if not args.trial and build_env.get("TAURI_SIGNING_PRIVATE_KEY_PATH"):
+            check(not build_env.get("TAURI_SIGNING_PRIVATE_KEY"),"Provide one signing source")
+            build_env["TAURI_SIGNING_PRIVATE_KEY"]=str(Path(build_env.pop("TAURI_SIGNING_PRIVATE_KEY_PATH")).resolve(strict=True))
+        run(["cargo","tauri","build","--ci","--",*(["--profile","trial"] if args.trial else []),"--locked"],cwd=SRC,env=build_env)
     template=work/"nsis/x64/installer.nsi"
     check(f'!define VERSION "{ver}"' in template.read_text("utf-8-sig"),"Stale installer template")
     source=work/f"bundle/nsis/繪匣 PaintDeck_{ver}_x64-setup.exe"
