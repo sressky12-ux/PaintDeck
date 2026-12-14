@@ -44,6 +44,7 @@ pub struct Profile {
     pub vision: Option<VisionSeen>,
     /// 本機模型（跟 ComfyUI 搶顯存）：改寫前讓 ComfyUI 讓出顯存；有 launch 時繪匣負責開、生圖前關（localsvc.rs）
     pub local_gpu: bool,
+    pub strata_unload: bool,
     pub launch: String,
 }
 
@@ -87,7 +88,7 @@ impl Profile {
     pub fn view(&self) -> Value {
         json!({"id": self.id, "name": self.name, "provider": self.provider, "url": self.url, "model": self.model,
                "has_key": self.key.is_some(), "vision": self.vision_known(), "ready": self.ready(),
-               "local_gpu": self.local_gpu, "launch": self.launch})
+               "local_gpu": self.local_gpu, "strata_unload": self.strata_unload, "launch": self.launch})
     }
     fn to_disk(&self) -> Result<Value, String> {
         let mut m = Map::new();
@@ -103,6 +104,7 @@ impl Profile {
         if self.local_gpu {
             m.insert("local_gpu".into(), json!(true));
         }
+        if self.strata_unload { m.insert("strata_unload".into(), json!(true)); }
         if !self.launch.is_empty() {
             m.insert("launch".into(), json!(self.launch));
         }
@@ -123,6 +125,7 @@ impl Profile {
             key,
             vision: vision_of(v.get("vision")),
             local_gpu: v.get("local_gpu").and_then(Value::as_bool).unwrap_or(false),
+            strata_unload: v["strata_unload"] == true,
             launch: s(v, "launch"),
         })
     }
@@ -150,7 +153,7 @@ fn from_cloud(c: &Map<String, Value>) -> Option<Profile> {
         model: g("api_model"),
         key: Some(g("api_key")).filter(|k| !k.is_empty()),
         vision: vision_of(c.get("api_vision")),
-        local_gpu: false,
+        local_gpu: false, strata_unload: false,
         launch: String::new(),
     })
 }
@@ -191,7 +194,8 @@ impl Profiles {
     fn sync_local(&self) {
         crate::localsvc::register(
             self.lock().iter().filter(|p| p.local_gpu && !p.url.is_empty())
-                .map(|p| (p.url.clone(), crate::localsvc::LocalSvc { name: p.name.clone(), launch: p.launch.clone() }))
+                .map(|p| (p.url.clone(), crate::localsvc::LocalSvc { name: p.name.clone(), launch: p.launch.clone(),
+                    strata: (p.strata_unload && p.provider == "strata" && p.launch.is_empty() && p.ready()).then(|| p.remote()) }))
                 .collect(),
         );
     }
@@ -223,6 +227,10 @@ impl Profiles {
         if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("網址要用 http:// 或 https:// 開頭".into());
         }
+        if v["strata_unload"] == true && (!crate::localsvc::strata_base(&url)
+            || s(v, "provider") != "strata" || v["local_gpu"] != true || s(v, "model").is_empty() || !s(v, "launch").is_empty()) {
+            return Err("自動卸載請選 Strata、本機模型，填本機網址和模型，並留空啟動指令".into());
+        }
         let key = match v.get("key") {
             None => None,
             Some(k) => {
@@ -235,18 +243,26 @@ impl Profiles {
         };
         let mut id = s(v, "id");
         let mut l = self.lock();
+        let new_profile = !l.iter().any(|p| p.id == id);
         let p = match l.iter_mut().find(|p| p.id == id && !id.is_empty()) {
             Some(p) => p,
             None => {
                 if id.is_empty() {
                     id = crate::director::new_id();
                 }
-                l.push(Profile { id: id.clone(), name: String::new(), provider: String::new(), url: String::new(), model: String::new(), key: None, vision: None, local_gpu: false, launch: String::new() });
+                l.push(Profile { id: id.clone(), name: String::new(), provider: String::new(), url: String::new(), model: String::new(), key: None, vision: None, local_gpu: false, strata_unload: false, launch: String::new() });
                 l.last_mut().expect("剛加的")
             }
         };
         let name = s(v, "name").chars().take(40).collect::<String>();
         p.name = if name.is_empty() { if p.name.is_empty() { id.clone() } else { p.name.clone() } } else { name };
+        let default_unload = if new_profile {
+            v["local_gpu"] == true && crate::localsvc::strata_base(&url) && !s(v, "model").is_empty()
+        } else {
+            p.strata_unload && p.url == url && p.model == s(v, "model")
+        };
+        p.strata_unload = v["strata_unload"].as_bool().unwrap_or(default_unload
+            && s(v, "provider") == "strata" && v["local_gpu"] != false && s(v, "launch").is_empty());
         p.provider = s(v, "provider").chars().take(20).collect();
         p.url = url;
         p.model = s(v, "model").chars().take(200).collect();
@@ -854,7 +870,7 @@ pub fn import_st(v: &Value, file_name: &str) -> Result<(Preset, Vec<String>), St
     p.squash_system = v.get("squash_system_messages").and_then(Value::as_bool).unwrap_or(false);
     if !p.prefill.trim().is_empty() {
         report.push(format!(
-            "預填「{}」照樣保留（接在最後當 assistant 訊息）；給要回 JSON 的功能（助手、導演台、預演台…）用時，預填要留空或用 {{ 開頭，不然回覆格式會跑掉",
+            "預填「{}」照樣保留（接在最後當 assistant 訊息）；給要回 JSON 的功能（助手、導演台…）用時，預填要留空或用 {{ 開頭，不然回覆格式會跑掉",
             p.prefill.chars().take(40).collect::<String>()
         ));
     }
@@ -892,11 +908,47 @@ pub struct Route {
     /// page＝照頁面自己選（舊行為）／9b／35b／cloud／api:<連線 id>
     pub brain: String,
     pub preset: Option<String>,
+    pub effort: String,
 }
 
 impl Default for Route {
     fn default() -> Self {
-        Route { brain: "page".into(), preset: None }
+        Route { brain: "page".into(), preset: None, effort: "auto".into() }
+    }
+}
+
+/// Auto 是路由偏好，實際送模型前才以這次任務決定檔位。
+pub fn effort_level(feature: &str, selected: &str, complex: bool) -> &'static str {
+    match selected {
+        "off" => "off",
+        "low" => "low",
+        "high" => "high",
+        _ => match feature {
+            "comic" => "high",
+            "agent" | "shotsheet" | "h3writer" | "director" => "low",
+            "rewrite" if complex => "low",
+            _ => "off",
+        },
+    }
+}
+
+pub fn rewrite_complex(b: &Value) -> bool {
+    if matches!(b["task"].as_str(), Some("caption" | "caption_qwen")) { return false; }
+    if b["images"].as_array().is_some_and(|a| a.len() > 1) { return true; }
+    let text = format!("{} {}", s(b, "idea"), s(b, "instruction")).to_lowercase();
+    text.chars().count() > 160 || text.lines().filter(|l| !l.trim().is_empty()).count() >= 3
+        || ["多人", "雙人", "双人", "兩人", "两人", "兩個人", "两个人", "三人", "多角色", "分鏡", "分镜",
+            "分格", "分屏", "分割畫面", "左右各", "左邊", "左边", "左側", "左侧", "左手", "右手", "不得", "必須", "必须",
+            "字以內", "字以内", "限字", "2girls", "2boys", "two people", "split screen", "on the left", "must include"]
+            .iter().any(|k| text.contains(k))
+}
+
+impl Brains {
+    pub fn level(&self, feature: &str) -> &'static str {
+        effort_level(feature, &self.route(feature).effort, false)
+    }
+    pub fn budget(&self, feature: &str) -> Option<i64> {
+        crate::agent::think_budget(self.level(feature))
     }
 }
 
@@ -964,10 +1016,18 @@ impl Brains {
     /// {功能: {brain, preset}}，只改有帶的功能
     pub fn routes_save(&self, v: &Value) -> Result<Value, String> {
         let o = v.as_object().ok_or("要給 {功能: {brain, preset}}")?;
-        let mut f = self.f().clone();
+        let mut file = self.f();
+        let mut f = file.clone();
         for (k, r) in o {
             if !FEATURES.iter().any(|(id, _)| id == k) {
                 return Err(format!("沒有這個功能：{k}"));
+            }
+            let route = f.routes.entry(k.clone()).or_default();
+            if let Some(e) = r.get("effort") {
+                let level = e.as_str().unwrap_or_default();
+                if !matches!(level, "auto" | "off" | "low" | "high") { return Err("推理請選自動、關、低或高".into()); }
+                route.effort = level.into();
+                if r.get("brain").is_none() { continue; }
             }
             let brain = s(r, "brain");
             let ok = matches!(brain.as_str(), "page" | "9b" | "35b" | "cloud") || brain.strip_prefix("api:").is_some_and(|i| !i.is_empty());
@@ -975,10 +1035,12 @@ impl Brains {
                 return Err(format!("腦袋只能選 page／9b／35b／cloud／api:<連線>：{brain}"));
             }
             let preset = Some(s(r, "preset")).filter(|p| !p.is_empty());
-            f.routes.insert(k.clone(), Route { brain, preset });
+            route.brain = brain;
+            route.preset = preset;
         }
         self.save(&f)?;
-        *self.f() = f;
+        *file = f;
+        drop(file);
         Ok(self.routes_view())
     }
 
@@ -1107,6 +1169,31 @@ mod tests {
         assert!(matches!(br, Brain::Api { ref remote, .. } if remote.model == "deepseek-flash" && remote.api));
         assert!(h.is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn effort_survives_restart_and_model_changes() {
+        let d = tmp("effort");
+        let b = Brains::new(&d, &Map::new());
+        assert_eq!(b.level("agent"), "low");
+        assert_eq!(b.level("comic"), "high");
+        assert_eq!(b.level("translate"), "off");
+        b.routes_save(&json!({"agent":{"brain":"35b","preset":"x"}})).unwrap();
+        b.routes_save(&json!({"agent":{"effort":"off"}})).unwrap();
+        assert_eq!(b.route("agent").preset.as_deref(), Some("x"));
+        b.routes_save(&json!({"agent":{"brain":"9b"}})).unwrap();
+        assert!(b.routes_save(&json!({"agent":{"effort":"max"}})).is_err());
+        let re = Brains::new(&d, &Map::new());
+        assert_eq!(re.level("agent"), "off");
+        re.routes_save(&json!({"agent":{"effort":"auto"}})).unwrap();
+        assert_eq!(re.level("agent"), "low");
+        assert_eq!(re.route("agent").brain, "9b");
+        assert!(!rewrite_complex(&json!({"idea":"雨夜橘貓"})));
+        assert!(rewrite_complex(&json!({"idea":"兩人牽手"})));
+        assert!(rewrite_complex(&json!({"images":["a","b"]})));
+        assert!(!rewrite_complex(&json!({"task":"caption","idea":"兩人牽手"})));
+        assert_eq!(effort_level("rewrite", "off", true), "off");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -1486,6 +1573,24 @@ mod tests {
         let p = Profiles::load(&d, &legacy());
         assert!(p.get(DEFAULT_ID).is_none());
         assert_eq!(p.default_id(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn strata_defaults_and_opt_out() {
+        let d = tmp("strata");
+        let p = Profiles::load(&d, &Map::new());
+        let mut v = json!({"provider":"strata","model":"qwen","url":"http://127.0.0.1:38080/v1","local_gpu":true});
+        let a = p.upsert(&v).unwrap();
+        assert!(a.strata_unload);
+        v["id"] = json!(a.id);
+        v["strata_unload"] = json!(false);
+        assert!(!p.upsert(&v).unwrap().strata_unload);
+        assert!(!Profiles::load(&d, &Map::new()).get(&a.id).unwrap().strata_unload);
+        v["strata_unload"] = json!(true);
+        v["url"] = json!("https://example.org/v1");
+        assert!(p.upsert(&v).is_err());
+        p.remove(&a.id).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

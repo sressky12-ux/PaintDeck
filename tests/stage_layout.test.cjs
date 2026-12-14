@@ -99,8 +99,9 @@ test('分欄重排既有提示詞卡所在的停靠區，隨機頁借用同一�
   assert.match(read('ui/js/taglibpage.js'), /makeBorrower\(\[\$\('\[data-dock="compose"\]'\)\], \$\("#tlBorrowCompose"\)\)/);
 });
 
-test('生成頁的外框寬度上限只套用在瀏覽器版', () => {
+test('桌面沿用全寬外框，瀏覽器生成頁也取消上限', () => {
   const rules = read('ui/css/studio.css').split('}').filter(rule => rule.includes('.unit:has(#page-gen') && rule.includes('max-width'));
+  assert.ok(rules.some(rule=>/max-width:\s*none/.test(rule)));
   for (const rule of rules) assert.match(rule, /html:not\(\.app\)\s+\.unit:has/);
 });
 

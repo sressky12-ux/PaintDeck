@@ -580,7 +580,7 @@ async fn run_seg_local(app: &Shared, id: &str, i: usize, token: &CancellationTok
     let source_take = i.checked_sub(1).map(|prev| tx(&c["segments"][prev]["selected_take"]));
     let review = c["review"] == true;
     // H3 主模型＋文字編碼器很大：前一個任務不是 H3 就先清掉它留下的模型（同一條長片連拍不清，省掉重新載入）
-    app.pe.release_for_generation().await;
+    app.pe.release_for_generation().await?;
     let was_h3 = std::mem::replace(&mut *app.last_family.lock().unwrap_or_else(|e| e.into_inner()), "h3".into()) == "h3";
     if !was_h3 {
         let _ = app.comfy.post("/free", &json!({"unload_models": true, "free_memory": true})).await;

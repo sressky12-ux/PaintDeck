@@ -111,10 +111,10 @@ export function init() {
     if ($("#setPeMode").value === "partial" && !(layers >= 1 && layers <= 40)) return toast("層數請填 1～40", "err");
     try {
       await api("/api/settings", { json: { pe_mode: $("#setPeMode").value, pe_general: $("#setPeGeneral").value, pe_partial_layers: layers || 16, pe_idle: idle, pe_temperature: temp,
-        pe_close_after: $("#setPeClose").checked, pe_zh: $("#setPeZh").checked, pe_think: $("#setPeThink").checked } });
+        pe_close_after: $("#setPeClose").checked, pe_zh: $("#setPeZh").checked } });
       await app.refreshState();
-      // 「預設開啟中文對照／深度思考」改了：AI 改寫面板的兩個勾選框跟著換（面板自己會記住）
-      for (const [id, on] of [["peZhOn", $("#setPeZh").checked], ["peThinkOn", $("#setPeThink").checked]]) {
+      // 「預設開啟中文對照」改了：AI 改寫面板的勾選框跟著換（面板自己會記住）
+      for (const [id, on] of [["peZhOn", $("#setPeZh").checked]]) {
         const box = $("#" + id);
         if (box && box.checked !== on) { box.checked = on; box.dispatchEvent(new Event("change", { bubbles: true })); }
       }
@@ -410,6 +410,7 @@ export function onState(st) {
   const s = st.settings || {};
   $("#setKeyState").textContent = s.has_civitai_key ? "目前狀態：已設定 API key（要更換就貼上新的再按儲存，留空儲存＝清除）" : "目前狀態：未設定";
   $("#setBlur").checked = !!s.blur_nsfw;
+  $("#setUpdates")?.dispatchEvent(new Event("paintdeck-settings"));
   if ($("#setMcpTrustLocal")) $("#setMcpTrustLocal").checked = !!s.mcp_trust_local;
   if ($("#setAgentAutoAllow")) $("#setAgentAutoAllow").checked = Array.isArray(s.agent_auto_allow) && s.agent_auto_allow.includes("local_ops");
   if (document.activeElement !== $("#setNeg")) $("#setNeg").value = s.negative || "";
@@ -421,7 +422,6 @@ export function onState(st) {
     $("#setPeTemp").value = s.pe_temperature ?? 1;
     $("#setPeClose").checked = !!s.pe_close_after;
     $("#setPeZh").checked = !!s.pe_zh;
-    $("#setPeThink").checked = !!s.pe_think;
     $("#setPeLayersRow").hidden = $("#setPeMode").value !== "partial";
   }
   onPe(st.pe);

@@ -48,13 +48,10 @@ export function init(c) {
   if (!store.get("peDefFix", false)) {
     store.set("peDefFix", true);
     if (s.zh === false) delete s.zh;
-    if (s.think === false) delete s.think;
   }
-  own = { zh: s.zh != null, think: s.think != null };
+  own = { zh: s.zh != null };
   F("peZhOn").checked = !!s.zh;
-  F("peThinkOn").checked = !!s.think;
   F("peZhOn").addEventListener("change", () => { own.zh = true; });
-  F("peThinkOn").addEventListener("change", () => { own.think = true; });
   F("peAuto").checked = !!s.auto;
   F("peDiffOn").checked = s.diff ?? true;
   // 改寫預設：舊版只有「成人（體位）」勾選框，勾著的就換成選單的 adult
@@ -105,7 +102,7 @@ export function init(c) {
   F("peDiffOn").onchange = () => { renderDiff(); save(); };
   F("peRatioApply").onclick = applyRatio;
   F("peOut").addEventListener("input", () => { if (cur()) { cur().prompt = F("peOut").value; cur().edited = true; save(); renderDiff(); } });
-  for (const id of ["peIdea", "peZhOn", "peThinkOn", "peAuto"]) F(id).addEventListener("change", save);
+  for (const id of ["peIdea", "peZhOn", "peAuto"]) F(id).addEventListener("change", save);
   F("peIdea").addEventListener("input", save);
   F("peBox").addEventListener("toggle", save);
   const q = F("peQuick");
@@ -119,7 +116,7 @@ export function init(c) {
   refreshTask();
 }
 
-let own = { zh: false, think: false }; // 中文對照、深度思考：使用者自己切過沒（沒切過＝照設定頁的預設）
+let own = { zh: false }; // 中文對照：使用者自己切過沒（沒切過＝照設定頁的預設）
 
 // AI 改寫用哪顆腦袋：本機（空字串）／雲端／API 頁的每一組連線（GET /api/llm 的 profiles）
 let brainWant = "";
@@ -150,7 +147,7 @@ export function composeFromPrompt() {
 }
 function save() {
   store.set("pe", { list: V.list.slice(-30), i: V.i, applied, seed: peSeed, zhCost, idea: F("peIdea").value,
-    ...(own.zh ? { zh: F("peZhOn").checked } : {}), ...(own.think ? { think: F("peThinkOn").checked } : {}), auto: F("peAuto").checked, open: F("peBox").open, diff: F("peDiffOn").checked,
+    ...(own.zh ? { zh: F("peZhOn").checked } : {}), auto: F("peAuto").checked, open: F("peBox").open, diff: F("peDiffOn").checked,
     preset: F("pePreset").value, pose: F("pePose").value, poseCtl: F("pePoseCtl").checked });
 }
 
@@ -227,7 +224,6 @@ export function refreshTask() {
   const def = app.state?.settings;
   if (def) {
     if (!own.zh) F("peZhOn").checked = !!def.pe_zh;
-    if (!own.think) F("peThinkOn").checked = !!def.pe_think;
   }
   const t = task(), qwen = ctx.family() === "qwen21";
   // 「自動」那一項直接寫出現在會用哪一份，選單上就看得出目前的預設
@@ -337,7 +333,7 @@ async function run(opts = {}) {
   }
   const body = {
     task: refining ? "refine" : t, base: t, idea, images, prev, instruction: opts.instruction || "", ratio: cur()?.wh_ratio || "",
-    seed: peSeed, zh: F("peZhOn").checked, think: F("peThinkOn").checked, noct_anime: isNoctAnime(), family: ctx.family(),
+    seed: peSeed, zh: F("peZhOn").checked, effort: F("peThinkOn").value, noct_anime: isNoctAnime(), family: ctx.family(),
     ...(F("peBrain").value ? { brain: F("peBrain").value } : {}),
   };
   if (t === "adult") {
@@ -420,7 +416,7 @@ function render() {
   F("peMeta").title = v.instruction || v.idea || "";
   F("peZh").hidden = !v.zh;
   F("peZh").textContent = v.zh || "";
-  F("peThinkText").textContent = v.reasoning || "（這一版沒有思考過程；勾「深度思考」再改寫才會有）";
+  F("peThinkText").textContent = v.reasoning || "（這一版沒有思考過程；可將推理切到低或高再改寫）";
   F("peShowThink").hidden = false;
   const r = v.wh_ratio;
   F("peRatioRow").hidden = !(r || v.ratio_follow);

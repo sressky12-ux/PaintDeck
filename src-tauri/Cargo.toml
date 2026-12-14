@@ -1,6 +1,6 @@
 [package]
 name = "anima-app"
-version = "26.1213.2"
+version = "26.1214.5"
 description = "繪匣 PaintDeck：本機 AI 生圖（ComfyUI 前端）"
 edition = "2021"
 default-run = "anima-app"
@@ -9,7 +9,7 @@ default-run = "anima-app"
 # 完全不連 GTK／WebKit：給 Linux 純命令列的伺服器用（tools/linux_headless.sh）
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-plugin-updater"]
+desktop = ["dep:tauri", "dep:tauri-plugin-updater", "dep:minisign-verify"]
 
 [[bin]]
 name = "anima-app"
@@ -62,6 +62,7 @@ tower = { version = "0.5.3", features = ["util"] }
 
 # Windows 才有的套件
 [target.'cfg(windows)'.dependencies]
+minisign-verify = { version = "0.3", optional = true }
 # Windows 原生 API（登錄檔、DPAPI、Job Object、ShellExecute…）
 windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_UI_Controls", "Win32_System_Diagnostics_ToolHelp"] }
 # 安裝精靈、設定頁的「選資料夾」：Windows 原生的選資料夾視窗（Tauri 官方 dialog 外掛底層也是它；Linux 用 zenity／kdialog，見 pe::win）。
@@ -74,6 +75,7 @@ raw-window-handle = "0.6.2"
 libc = "0.2.190"
 
 [dev-dependencies]
+tempfile = "3.27"
 tauri = { version = "2", features = ["test"] }
 
 # 開發版的套件也要最佳化：沒最佳化的 LZMA 解壓（ComfyUI 的 7z）、反推的影像處理會慢幾十倍

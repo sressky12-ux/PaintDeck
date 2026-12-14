@@ -62,6 +62,12 @@ fn has_local_extras(data: &std::path::Path) -> bool {
 fn main() {
     // 解除安裝時 NSIS 叫的（nsis\hooks.nsh）：問要不要連資料一起刪，做完就結束，不搶 port、不開視窗
     let args: Vec<String> = std::env::args().collect();
+    // Velopack 的安裝生命週期通知必須短路，避免在換版時啟動 WebView、搶埠或載入模型。
+    #[cfg(windows)]
+    if args.len() >= 3 && matches!(args[1].as_str(),
+        "--veloapp-install" | "--veloapp-obsolete" | "--veloapp-updated" | "--veloapp-uninstall") {
+        return;
+    }
     if args.iter().any(|a| a == "--uninstall-cleanup") {
         std::process::exit(anima_app::uninstall::run_cli(&args));
     }

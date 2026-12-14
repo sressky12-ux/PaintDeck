@@ -325,6 +325,10 @@ pub async fn settings_import(State(app): State<Shared>, Body(body): Body) -> Api
 pub async fn set_settings(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let _g = app.settings_lock.lock().await;
     let mut s = settings::load(&app.paths.settings);
+    if let Some(v)=body.get("memory_policy"){
+        if !matches!(v.as_str(),Some("balanced"|"low"|"fast")){return Err(bad("未知的記憶體模式"))}
+        s.insert("memory_policy".into(),v.clone());
+    }
     for k in ["blur_nsfw", "negative"] {
         if let Some(v) = body.get(k) {
             s.insert(k.into(), v.clone());
@@ -953,7 +957,14 @@ pub async fn submit_jobs(
     prepare_snapref(app, &mut prep).await?;
     let Prepared { p, video, flow, fam, skipped, notes } = prep;
     // AI 改寫的 llama-server 在 GPU 上會占掉 5～6GB，ComfyUI 會爆顯存：先關掉（正在改寫就等它寫完）
-    app.pe.release_for_generation().await;
+    if !video && flow.is_none() && app.pool.single() && p.get("mode").and_then(Value::as_str)==Some("txt2img")
+        && !p.contains_key("hires") && !p.contains_key("steppe") && !p.contains_key("control") {
+        let bytes=p.get("model").and_then(Value::as_str).and_then(|n|families::resolve(&app.paths.unet_roots(),n)).and_then(|p|p.metadata().ok()).map(|m|m.len());
+        let dim=|k:&str|p.get(k).and_then(Value::as_i64).unwrap_or(0).max(0);
+        app.pe.before_image(bytes,count,dim("width").saturating_mul(dim("height"))).await.map_err(bad)?;
+    } else {
+        app.pe.release_for_generation().await.map_err(bad)?;
+    }
     if video {
         // 影片模型＋文字編碼器約 42GB，比 32GB 記憶體大：上一個任務留下的模型不清掉，取樣每步會慢 5 倍（2026-10-11 實測）。
         // /free 回傳是空的，失敗也照送（只是會比較慢）

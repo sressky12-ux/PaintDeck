@@ -12,6 +12,13 @@ import * as loraPick from "./loras.js";
 import * as speedup from "./turbo.js";
 import { app } from "./state.js";
 import * as llm from "./llm.js";
+import { bindEditor, reviewCard, tracePrompt } from "./agentprompt.js";
+
+let editor;
+let loraMeta = new Map();
+function triggerMeta() {
+  return new Map([...(app.state?.models?.loras || []).map(l=>[l.name,l]),...loraMeta]);
+}
 
 const F = (id) => document.getElementById(id);
 const BRAINS = ["35b", "9b", "cloud", "api"];
@@ -112,11 +119,14 @@ async function loadSessions(want) {
 // 換對話、重讀都可能晚回：舊請求的回應不能蓋掉現在選的對話（不然後面的「說」會送錯對話）
 let openSeq = 0, reloadSeq = 0;
 async function openSession(id) {
+  editor?.flush();
   const seq = ++openSeq;
   ++reloadSeq; // 換對話：還在路上的重讀一律作廢
+  await saves.get(id);
   const s = await api(`/api/agent/session/${id}`);
   if (seq !== openSeq) return;
   S = s;
+  F("agSaved").textContent="";
   running = !!S.running;
   // 跑到一半才打開（換對話、重新整理）：照最後一件事推它現在在想、在畫還是在看圖
   const last = (S.events || []).at(-1);
@@ -137,8 +147,10 @@ async function reload() {
   let s;
   try { s = await api(`/api/agent/session/${id}`); } catch { return; }
   if (seq !== reloadSeq || os !== openSeq || S?.id !== id) return;
+  if (saves.has(id)) s.settings = S.settings;
   S = s;
   running = !!S.running;
+  if (!saves.has(id)) paintSettings();
   paintAll();
   setRunning(running);
 }
@@ -316,6 +328,7 @@ function bindCompute() {
 }
 
 function paintSettings() {
+  editor?.paint(triggerMeta());
   const st = S?.settings || {};
   const b = BRAINS.includes(st.brain) ? st.brain : "35b";
   F("agBrain").style.setProperty("--pos", BRAINS.indexOf(b));
@@ -328,7 +341,6 @@ function paintSettings() {
   F("agCount").value = String(st.count || 2);
   F("agAuto").checked = st.auto !== false;
   // 伺服器會把舊值（true／五段時期的 mid、max）換成三段，這裡只是保險
-  F("agThink").value = { true: "high", mid: "low", max: "high" }[st.think] || (["off", "low", "high"].includes(st.think) ? st.think : "off");
   F("agLoras").checked = st.loras !== false;
   const show = st.show !== false;
   F("agMode").style.setProperty("--pos", show ? 0 : 1);
@@ -351,6 +363,7 @@ function paintSettings() {
 function baseInfo() {
   const b = S?.settings?.base;
   const box = F("agBaseInfo");
+  F("agBaseEdit").hidden = !b || S?.settings?.mode === "prompt";
   if (S?.settings?.mode === "prompt") {
     box.textContent = "只寫詞不會啟動繪圖，可在上方選擇目標和指引。";
     return;
@@ -422,7 +435,7 @@ function paintBaseEdit(b) {
   (b.loras || []).forEach((l, i) => {
     const str = el("input", { type: "number", min: "-3", max: "3", step: "0.05", value: l.strength ?? 1, title: "強度" });
     str.onchange = () => setBase({ loras: b.loras.map((x, k) => (k === i ? { ...x, strength: +str.value } : x)) });
-    wrap.append(el("span", { class: "ag-base-lora", title: l.name }, String(l.name).replace(/^.*[\\/]/, "").replace(/\.safetensors$/i, ""), str,
+    wrap.append(el("span", { class: "ag-base-lora", title: l.name }, el("span", {class:"ag-lora-name"}, String(l.name).replace(/^.*[\\/]/, "").replace(/\.safetensors$/i, "")), str,
       el("button", { class: "link", type: "button", title: "拿掉", onclick: () => setBase({ loras: b.loras.filter((_, k) => k !== i) }) }, "✕")));
   });
   wrap.append(el("button", { class: "akey sm", type: "button", onclick: () => loraPick.openPicker((l) => {
@@ -437,18 +450,52 @@ function setBase(patch) {
   if (b) saveSettings({ base: { ...b, ...patch } });
 }
 
-async function saveSettings(patch) {
-  if (!S) return;
-  const id = S.id;
-  try {
-    const r = await api("/api/agent/session/settings", { json: { id, settings: patch } });
-    if (S?.id !== id) return;
-    S.settings = r.settings;
-  } catch (e) {
-    toast("存設定失敗：" + e.message, "err");
+// 每個對話依序寫入。快速切多個開關、編輯完立即送出時不能被舊回應覆蓋。
+const saves = new Map();
+function saveSettings(patch, id = S?.id) {
+  if (!id) return Promise.resolve(false);
+  if (S?.id === id) {
+    Object.assign(S.settings, patch);
+    editor?.paint(triggerMeta());
+    F("agSaved").textContent = "儲存中…";
   }
-  paintSettings();
-  paintReadout();
+  const job = (saves.get(id) || Promise.resolve()).then(async () => {
+    try {
+      const r = await api("/api/agent/session/settings", { json: { id, settings: patch } });
+      if (S?.id === id && saves.get(id) === job) {
+        S.settings = r.settings;
+        F("agSaved").textContent = "已儲存";
+        paintSettings();
+        paintReadout();
+      }
+      return true;
+    } catch (e) {
+      if (S?.id === id) F("agSaved").textContent = "未儲存";
+      toast("存設定失敗：" + e.message, "err");
+      return false;
+    } finally {
+      if (saves.get(id) === job) saves.delete(id);
+    }
+  });
+  saves.set(id, job);
+  return job;
+}
+
+async function submitReview(id, payload) {
+  if (S?.id !== id || S?.prompt_review?.key !== payload.key || running) return false;
+  try {
+    await api("/api/agent/review", {json:{id,...payload}});
+    if (S?.id === id) {
+      S.prompt_review = null;
+      if (payload.ok) { phase="render"; live="畫圖中…"; setRunning(true); }
+      await reload();
+    }
+    return true;
+  } catch(e) {
+    toast(e.message, "err");
+    if (S?.id === id) await reload();
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------- 對話螢幕
@@ -497,11 +544,20 @@ function eventNodes(ev, prevResult) {
         const ownSize = a.refs?.length && (a.denoise != null || a.refs.length === 1);
         out.push(el("div", { class: "ag-tool" },
           el("span", { class: "t" }, `▶ GENERATE R${ev.round || "?"}`),
-          `${ownSize ? "照原圖比例" : `${a.width}×${a.height}`} · ${S.settings.count} 張${ev.secs ? ` · 想 ${secs(ev.secs)}` : ""}`,
+          `${ownSize ? "照原圖比例" : `${a.width}×${a.height}`} · ${ev.count || S.settings.count} 張${ev.secs ? ` · 想 ${secs(ev.secs)}` : ""}`,
           a.changes ? el("div", {}, "改：" + a.changes) : null,
           a.refs?.length ? el("div", {}, `用你的圖：${a.refs.map((n) => "圖 " + n).join("、")}${a.denoise != null ? `（重繪強度 ${a.denoise}）` : ""}`) : null,
           loras.length ? el("div", {}, "LoRA：" + loras.join("、")) : null,
-          el("details", {}, el("summary", {}, "提示詞"), el("pre", {}, ev.used_prompt || a.prompt || "")),
+          el("details", {}, el("summary", {}, ev.reviewed ? "已確認的提示詞" : "提示詞"),
+            el("pre", {translate:"no"}, ev.used_prompt || a.prompt || ""),
+            ev.used_negative ? el("pre", {translate:"no"}, "反向：" + ev.used_negative) : null,
+            tracePrompt(ev),
+            el("button",{type:"button",class:"akey sm",onclick:()=>{
+              if(F("agPositive").value.trim() && !confirm("把這一輪的正面詞設成之後每輪的固定詞？"))return;
+              editor.flush();
+              saveSettings({positive:ev.used_prompt||a.prompt,positive_mode:"locked"}).then(ok=>{if(ok)toast("已設為固定正面詞","ok");});
+            }},"沿用這輪正面詞")),
+
           thoughtBox(ev.thought)));
       } else if (a.action === "call") {
         if (a.say) out.push(el("div", { class: "ag-msg agent" }, who("AGENT", look), el("span", { translate: "no" }, a.say)));
@@ -512,6 +568,10 @@ function eventNodes(ev, prevResult) {
           thoughtBox(ev.thought)));
       } else if (a.action === "prompt") {
         out.push(promptCard(a, ev));
+      } else if (ev.skipped_review) {
+        out.push(el("div",{class:"ag-tool note"},"已完成 · 本輪省略看圖",
+          !running && S?.settings?.mode!=="prompt" && S?.events?.at(-1)===ev
+            ?el("button",{class:"akey sm",id:"agLookNow",type:"button",onclick:()=>say(true)},"看圖並挑選"):null));
       } else if (a.action === "finish") {
         out.push(el("div", { class: "ag-msg agent" },
           who("AGENT", `交卷${a.best?.length ? `：選 #${a.best.join("、#")}` : ""}`),
@@ -528,6 +588,7 @@ function eventNodes(ev, prevResult) {
     case "tool":
       out.push(el("div", { class: "ag-tool" + (ev.ok === false ? " err" : "") },
         el("span", { class: "t" }, ev.ok === false ? "✗ TOOL" : "■ TOOL"), ev.zh || toolZh(ev.tool), ev.secs ? ` · ${secs(ev.secs)}` : "",
+        ev.reviewed ? el("details",{},el("summary",{},"已確認的提示詞"),el("pre",{translate:"no"},ev.used_prompt || ""),ev.used_negative ? el("pre",{},ev.used_negative) : null) : null,
         ev.text && ev.ok !== false ? el("details", {}, el("summary", {}, "給助手的結果"), el("pre", {}, ev.text)) : null));
       break;
     case "confirm": {
@@ -588,7 +649,7 @@ function paintTranscript(jump) {
   const evs = S?.events || [];
   if (!evs.length) {
     box.append(el("div", { class: "ag-empty" },
-      "用中文說你想要什麼圖，越具體越好（人物、衣服、地點、光線、構圖）。\n助手會自己寫英文提示詞、畫、看圖對照你的每一項要求，不對就改了再畫，最後把最好的交給你。\n畫到一半也可以插話，下一輪就照你說的改。\n也能叫它做別的：放大、去背、修臉修手、改圖、擴圖、角色三視圖、做影片、畫漫畫、查圖庫、換模型…花錢、刪東西、改設定之前會先問你。"));
+      "用中文說你想要什麼圖，越具體越好（人物、衣服、地點、光線、構圖）。\n助手會寫提示詞、畫圖並逐輪調整。最後一輪預設出圖就停，需要時再按「看圖並挑選」。\n畫到一半也可以插話，下一輪就照你說的改。\n也能叫它做別的：放大、去背、修臉修手、改圖、擴圖、角色三視圖、做影片、畫漫畫、查圖庫、換模型…花錢、刪東西、改設定之前會先問你。"));
     box.lastChild.style.whiteSpace = "pre-line";
   }
   let lastRound = 0;
@@ -596,6 +657,10 @@ function paintTranscript(jump) {
     box.append(...eventNodes(ev, ev.kind === "act" ? lastRound : 0));
     if (ev.kind === "result") lastRound = ev.round;
     if (ev.kind === "user" && !ev.mid) lastRound = 0;
+  }
+  if (S?.prompt_review && !running) {
+    const id=S.id;
+    box.append(reviewCard(S.prompt_review,triggerMeta(),data=>submitReview(id,data)));
   }
   if (running) box.append(el("div", { class: "ag-live", id: "agLive" }, liveText()));
   if (stick) box.scrollTop = box.scrollHeight;
@@ -653,12 +718,12 @@ function paintReadout() {
   const since = evs.slice(i + 1);
   const used = since.filter((e) => e.kind === "result" && !e.tool).length;
   F("agRoundR").textContent = `${used}/${S?.settings?.auto === false ? 1 : S?.settings?.rounds || 3}`;
-  const lastAct = evs.slice().reverse().find((e) => e.kind === "act");
+  const lastAct = evs.slice().reverse().find((e) => e.kind === "act" && !e.skipped_review);
   F("agSecsR").textContent = lastAct?.secs ? secs(lastAct.secs) : "—";
   const st = F("agStateR");
   const last = evs[evs.length - 1];
   const [t, c] = running ? (phase === "render" ? ["RENDER", ""] : ["THINK", ""])
-    : last?.kind === "error" ? ["ERROR", "r"] : last?.kind === "confirm" && last.state === "wait" ? ["WAIT", ""]
+    : S?.prompt_review ? ["WAIT",""] : last?.kind === "error" ? ["ERROR", "r"] : last?.kind === "confirm" && last.state === "wait" ? ["WAIT", ""]
     : last?.kind === "act" && last.action?.action === "finish" ? ["DONE", "g"] : ["IDLE", "g"];
   st.textContent = t;
   st.className = c;
@@ -673,31 +738,40 @@ function status(msg, cls = "g") {
 function setRunning(on) {
   running = on;
   F("agStop").hidden = !on;
+  F("agGo").disabled = !!S?.prompt_review && !on;
+  if (S?.prompt_review && !on) status("等你確認提示詞", "amb");
   F("agGo").classList.toggle("busy", on);
   F("agGo").querySelector("span").textContent = on ? "插話" : "交給助手";
   F("agGo").title = on ? "助手還在做：你說的話會在下一輪照改" : "";
   for (const id of ["agNew", "agDel", "agInstructions"]) F(id).disabled = on;
   if (on) status(live || "助手工作中…", "amb");
-  else if (F("agStatus").classList.contains("amb")) status("待機");
+  else if (!S?.prompt_review && F("agStatus").classList.contains("amb")) status("待機");
   paintReadout();
 }
 
 // ---------------------------------------------------------------- 說話、停止
-async function say() {
+async function say(reviewOnly=false) {
   if (F("agGo").disabled || (!running && F("agInstructions").disabled)) return;  // 上一句還在送（Ctrl+Enter 連按、按住不放）
-  const text = F("agSay").value.trim();
+  if (S?.prompt_review) return toast("請先確認或取消這輪提示詞", "err");
+  const text = reviewOnly ? "只看上一輪結果，對照要求並挑選最好的一張，不要生圖或呼叫工具。" : F("agSay").value.trim();
   if ((!text && !att.length) || !S) return;
   if (S.settings.mode !== "prompt" && !S.settings.base) return toast("還沒選生圖模型：先按右邊的「用生成頁目前的設定」", "err");
   if (S.settings.brain === "cloud" && cloud?.phase !== "ready") return toast("雲端還沒開好：先按「開雲端」，等燈號變綠；或把腦袋切回 35B", "err");
   F("agGo").disabled = true;
   try {
+    const sendingId=S.id;
+    editor?.flush();
+    if ((await saves.get(sendingId)) === false || S?.id !== sendingId) return;
+    if (S.settings.positive_mode === "exact" && !S.settings.positive?.trim()) return toast("只用原文時請先填正面詞","err");
     const key = JSON.stringify([S.id,S.settings.brain,att]);
     if (!(await prepareLocal("agent",S.settings.brain))) return;
-    if (!S || key !== JSON.stringify([S.id,S.settings.brain,att]) || text !== F("agSay").value.trim()) return;
-    const r = await api("/api/agent/say", { json: { id: S.id, text, images: att } });
-    F("agSay").value = "";
-    att = [];
-    paintAtt();
+    if (!S || key !== JSON.stringify([S.id,S.settings.brain,att]) || (!reviewOnly && text !== F("agSay").value.trim())) return;
+    const r = await api("/api/agent/say", { json: { id: S.id, text, images: reviewOnly?[]:att, ...(reviewOnly?{review_only:true}:{}) } });
+    if (!reviewOnly) {
+      F("agSay").value = "";
+      att = [];
+      paintAtt();
+    }
     if (r.queued) toast("收到，助手下一輪會照你的話改", "ok");
     else {
       phase = "think"; live = "想提示詞…"; liveLlm = "";
@@ -710,7 +784,7 @@ async function say() {
   } catch (e) {
     toast(e.message, "err");
   } finally {
-    F("agGo").disabled = false;
+    F("agGo").disabled = !!S?.prompt_review;
   }
 }
 
@@ -1035,7 +1109,11 @@ async function loadLoras() {
   loraFam = fam;
   let r;
   try { r = await api(`/api/agent/loras?family=${encodeURIComponent(fam)}`); } catch (e) { F("agLoraSum").textContent = "讀不到 LoRA 清單：" + e.message; return; }
+  if (familyOf() !== fam) return;
   const list = r.loras || [];
+  loraMeta = new Map(list.map(l=>[l.name,l]));
+  editor?.paint(triggerMeta());
+  if (S?.prompt_review && !running) paintTranscript(false);
   const pick = list.filter((l) => l.pickable !== false);
   const known = pick.filter((l) => l.known).length;
   const off = list.length - pick.length;
@@ -1183,6 +1261,7 @@ function initAttach() {
 
 // ---------------------------------------------------------------- 按鈕
 export function init() {
+  editor=bindEditor(()=>S,saveSettings);
   // 助手：外觀文字寫進句子，圖放進附圖（句子裡寫「圖 N」，跟附圖的編號一樣）
   drawer.mount(F("agAssets"), { family: () => "agent", insert: drawer.appendTo(F("agSay")), images: { ref: {
     max: MAX_ATT, count: () => att.length, has: (name) => att.some((a) => a.name === name), tag: (n) => `圖 ${n}`,
@@ -1202,7 +1281,10 @@ export function init() {
     // 目前這個還沒講過話就直接用它，不另外開
     if (S && !(S.events || []).length) { F("agSay").focus(); return; }
     try {
-      const s = await api("/api/agent/session/new", { json: { settings: S?.settings || {} } });
+      editor.flush();
+      await saves.get(S?.id);
+      const settings = {...(S?.settings||{}), positive:"", positive_mode:"locked", review_prompts:false};
+      const s = await api("/api/agent/session/new", { json: { settings } });
       await loadSessions(s.id);
       F("agSay").focus();
     } catch (e) { toast(e.message, "err"); }
@@ -1235,8 +1317,7 @@ export function init() {
   F("agBrain").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-b]");
     if (!b || !S || b.dataset.b === S.settings.brain) return;
-    // 雲端預設「先想再答」（快到不差這點時間）；本機預設不開（35B 先想會很久）
-    saveSettings({ brain: b.dataset.b, ...(b.dataset.b === "cloud" && S?.settings?.think === "off" ? { think: "high" } : {}) });
+    saveSettings({ brain: b.dataset.b });
   });
   bindCompute();
   F("agApiCfg").onclick = () => openApiCfg();
@@ -1262,19 +1343,26 @@ export function init() {
   F("agRounds").addEventListener("change", (e) => saveSettings({ rounds: +e.target.value }));
   F("agCount").addEventListener("change", (e) => saveSettings({ count: +e.target.value }));
   F("agAuto").onchange = (e) => saveSettings({ auto: e.target.checked });
-  F("agThink").onchange = (e) => saveSettings({ think: e.target.value });
   F("agLoras").onchange = (e) => saveSettings({ loras: e.target.checked });
   F("agBaseUse").onclick = async () => {
     const b = gen.baseParams();
     if (!b.model) return toast("生成頁還沒選模型", "err");
     if (b.family === "custom") return toast("生圖工作流只能在生成頁用：先在生成頁換成一般模型", "err");
-    await saveSettings({ base: b });
+    editor.flush();
+    const positive = F("prompt").value;
+    const old = S?.settings?.positive;
+    const copy = !old?.trim() || old===positive || (positive.trim() && confirm("用生成頁正面詞取代助手手寫詞？按取消會保留手寫詞，其他設定照樣帶入。"));
+    if (!await saveSettings({base:b,...(copy?{positive}:{})}))return;
     toast("助手會用：" + b.model, "ok");
     if (familyOf() !== loraFam) loadLoras();
   };
   F("agBModel").onchange = async (e) => {
     try {
-      const r = await api("/api/agent/base/model", { json: { id: S.id, model: e.target.value } });
+      const id=S.id, model=e.target.value;
+      editor.flush();
+      await saves.get(id);
+      const r = await api("/api/agent/base/model", { json: { id,model } });
+      if (S?.id!==id) return;
       S.settings = r.settings;
     } catch (err) { toast("換模型失敗：" + err.message, "err"); }
     paintSettings();

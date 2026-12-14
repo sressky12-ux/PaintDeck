@@ -94,7 +94,7 @@ export function refresh() {
 }
 
 // ---------------------------------------------------------------- Ctrl+↑/↓ 調權重
-function adjustWeight(ta, d) {
+export function adjustWeight(ta, d) {
   if (["qwen21", "moss"].includes(ctx.family()) && ta === ctx.prompt) toast("提醒：Qwen 2.1／MOSS 不吃權重，(tag:1.2) 會被當成文字", "err");
   const v = ta.value;
   let a = ta.selectionStart, b = ta.selectionEnd;

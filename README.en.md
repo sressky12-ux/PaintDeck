@@ -33,6 +33,29 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1214.5
+
+- The assistant skips the final image review by default unless explicitly requested. You can ask it to review the latest batch afterwards, save per-LoRA trigger rules, and compare the submitted prompt with the draft.
+- In Settings, choose a local memory policy and export a privacy-filtered checkup summary. The generation view can use the full width of the browser.
+
+## What’s in 26.1214.4
+
+- Windows setup migrates the original app shortcut to a stable launcher. Use the same install folder and keep your models and data outside `current`.
+- Public builds verify signed update metadata, try a compatible delta, and fall back to the full package. Check the installation folder under Settings → App updates.
+
+## What’s in 26.1214.3
+
+- In Assistant → Generation settings, pick individual LoRA tags or one outfit group. Your text stays fixed by default while the assistant adds the scene. Choose verbatim text or a rewritable reference, or place `{{prompt}}` where the assistant should write.
+- Optional review pauses before each round so you can edit both prompts, approve, or cancel. It starts off.
+
+## What’s in 26.1214.2
+
+- Set reasoning effort per feature in API settings. Auto adapts to each task. Manual selections persist across restarts.
+
+## What’s in 26.1214.1
+
+- Local Strata connections can now unload the selected model before generation while keeping the server running. This is enabled by default on new Strata connections. Open API settings and use the OpenAI URL from Strata.
+
 ## What's in 26.1213.2
 
 - Save the current LoRA stack or the weights used in a gallery image. Click a group to apply it or undo the change.
@@ -121,8 +144,10 @@ node --test --test-isolation=none "tests/*.test.cjs"
 cd src-tauri
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo tauri build --ci
+cd ..
 ```
+
+See [Windows packaging](tools/WINDOWS_UPDATE.md) for signed setup and Velopack releases.
 
 The vendor script downloads and verifies the required Windows binaries. Use a recent Node.js version for the UI tests. For Linux build commands and dependencies see the [Linux workflow](.github/workflows/linux.yml). The UI is in `ui/`, the Rust application and HTTP server are in `src-tauri/`, and bundled resources are in `resources/`.
 

@@ -106,6 +106,7 @@ export async function ensureEngine(automatic=false) {
   return repairing;
 }
 export function initHealth() {
+  initCheckup();
   const failed = e=>{get("healthState").textContent=e.message;toast(e.message,"err");};
   get("healthCheck").onclick = ()=>health(true).catch(failed);
   get("healthFix").onclick = get("engineFix").onclick = ()=>ensureEngine().catch(failed);
@@ -173,4 +174,81 @@ async function testCaption() {
     out.textContent=results.join(" · ") || "尚未安裝可測試的圖片反推功能。";
   } catch(e) { out.textContent=e.message; }
   finally { delete button.dataset.running; button.disabled=false; }
+}
+
+// 只輸出白名單欄位。絕不拼原始 API 回覆、路徑、錯誤文字或工作資料。
+const policies={
+  balanced:"平衡 · 視剩餘顯存和記憶體決定是否卸載，資訊不足就先釋放。",
+  fast:"極速 · 一般文生圖在容量足夠時盡量保留助手，遇到顯存不足可改低記憶體。",
+  low:"低記憶體 · 生圖前優先卸載繪匣管理的本機助手，包含 CPU 模型。"
+};
+const reasons={low:"低記憶體模式",unknown_model:"模型大小未知",unknown_gpu:"顯卡資料不足",ram:"記憶體不足",vram:"顯存餘裕不足",large_job:"大圖或大批次",enough:"容量足夠"};
+const failures={memory:"記憶體或顯存不足",network:"連線異常",disk:"磁碟空間不足",missing:"缺少檔案或節點",other:"其他錯誤"};
+export function checkupText(v,healthState,plugins){
+  const num=x=>Number.isFinite(x)&&x>=0?String(x):"未知";
+  const ver=x=>typeof x==="string"&&/^[\d.]{1,24}$/.test(x)?x:"未知";
+  const known=(map,key)=>Object.hasOwn(map,key)?map[key]:"未知";
+  const flag=x=>x===true?"是":x===false?"否":"未知";
+  const pair=(a,b)=>num(a)+" / "+num(b)+" GiB";
+  const lines=[
+    "繪匣 "+ver(v.version)+"　"+(v.managed_update?"獨立更新":"一般安裝"),
+    "安裝位置相符　"+flag(v.install_match)+"　換版警告　"+flag(v.update_warning),
+    "ComfyUI "+ver(v.comfy)+"　連線　"+flag(v.online),
+    "Python "+ver(v.python)+"　PyTorch "+ver(v.pytorch)+"　CUDA 裝置　"+flag(v.stats?v.cuda:null),
+    "記憶體可用 / 總量　"+pair(v.ram_free_gib,v.ram_gib),
+    "顯存可用 / 總量　"+pair(v.vram_free_gib,v.vram_gib),
+    "資料碟可用　"+num(v.data_free_gib)+" GiB",
+    "本機連線 "+num(v.local_profiles)+"　有回應 "+num(v.local_ready)+"　由繪匣啟動 "+num(v.managed_local_running),
+    "Strata 自動卸載連線 "+num(v.strata_auto_unload)+"　內建助手運行中　"+flag(v.builtin_running),
+    "資源模式　"+known(policies,v.memory_policy).split(" · ")[0]
+  ];
+  if(v.last_plan)lines.push("最近一次調度　"+(v.last_plan.keep?"允許常駐":"優先釋放")+" · "+known(reasons,v.last_plan.reason));
+  if(healthState){
+    const {ready,partial,affected}=summary(healthState);
+    lines.push("套件齊全 "+ready.length+"　部分缺件 "+partial.length+"　待修引擎 "+affected.length);
+  }else lines.push("安裝精靈資訊未取得");
+  if(plugins?.online)lines.push("選配節點　Steppe "+flag(plugins.steppe?.loaded)+"　Artist Mixer "+flag(plugins.artist_mixer?.loaded));
+  lines.push("最近失敗類型　"+(v.last_failure?known(failures,v.last_failure):"無紀錄"));
+  if(v.install_match===false||v.update_warning)lines.push("建議　核對原捷徑及安裝位置，用同頻道完整安裝檔修復。");
+  if(!v.online)lines.push("建議　先確認 ComfyUI 已啟動，檢查設定中的連線位置。");
+  if(v.last_failure==="memory"||v.vram_gib<=8&&v.vram_gib!=null)lines.push("建議　選低記憶體、減少張數，並開啟按需看圖。");
+  if(v.data_free_gib!=null&&v.data_free_gib<10)lines.push("建議　先檢查資料碟容量，再下載新模型。");
+  return lines.join("\n");
+}
+function initCheckup(){
+ const policy=get("memoryPolicy"),check=get("quickCheck"),file=get("exportCheckup"),report=get("checkupText"),fix=get("checkupRepair");
+ if(!policy||!check)return;
+ let lastReport="";
+ const show=()=>get("memoryExplain").textContent=policies[policy.value]+" 明確勾選的 Strata 自動卸載仍會執行。";
+ const reset=()=>{lastReport="";file.disabled=true;report.hidden=fix.hidden=true;};
+ policy.onchange=async()=>{
+   reset();show();policy.disabled=true;
+   try{await api("/api/settings",{json:{memory_policy:policy.value}});await app.refreshState();toast("已儲存記憶體模式","ok");}
+   catch(e){policy.value=app.state?.settings?.memory_policy||"balanced";show();toast(e.message,"err");}
+   finally{policy.disabled=false;}
+ };
+ const paintPolicy=()=>{if(!policy.disabled)policy.value=app.state?.settings?.memory_policy||"balanced";show();};
+ paintPolicy();
+ get("setUpdates").addEventListener("paintdeck-settings",paintPolicy);
+ check.onclick=async()=>{
+   if(check.disabled)return;
+   reset();check.disabled=true;report.hidden=false;report.textContent="正在檢查環境與連線…";
+   try{
+     const [v,r,p]=await Promise.all([api("/api/system/checkup",{timeout:12000}),health(true).catch(()=>null),api("/api/plugins/status",{timeout:9000}).catch(()=>null)]);
+     lastReport=checkupText(v,r,p);report.textContent=lastReport;
+     file.disabled=false;
+     fix.hidden=!r||!!r.llama||!(summary(r).affected.length||r.build);
+   }catch(e){report.textContent="無法完成檢查，請確認繪匣服務是否在線。";}
+   finally{check.disabled=false;}
+ };
+ fix.onclick=async()=>{
+   fix.disabled=true;
+   try{if(await ensureEngine())await check.onclick();}catch(e){toast(e.message,"err");}
+   finally{fix.disabled=false;}
+ };
+ file.onclick=()=>{
+   if(!lastReport)return;
+   const url=URL.createObjectURL(new Blob(["\uFEFF",lastReport],{type:"text/plain;charset=utf-8"}));
+   const a=document.createElement("a");a.download="PaintDeck-checkup.txt";a.href=url;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ };
 }

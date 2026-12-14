@@ -45,7 +45,11 @@ async fn fake_release_versions_signatures_offline_and_proxy_client() {
     *manifest.lock().unwrap() = release("26.10.24");
     assert!(updater.check().await.unwrap().is_none());
     *manifest.lock().unwrap() = release("99.1.1");
+    // 新版讀取簽名索引。相同 latest.json 也必須讓舊版讀取既有 NSIS 欄位。
+    let dual = json!({"index":"signed index","signature":"detached signature"});
+    manifest.lock().unwrap()["paintdeck"] = dual.clone();
     let update = updater.check().await.unwrap().unwrap();
+    assert_eq!(update.raw_json["paintdeck"], dual);
     let bytes = update.download(|_, _| {}, || {}).await.unwrap();
     assert_eq!(bytes, include_bytes!("fixtures/updater/payload.txt"));
     // 假更新檔的位元組被改過：官方驗簽必須拒絕。

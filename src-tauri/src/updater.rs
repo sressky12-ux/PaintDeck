@@ -19,6 +19,9 @@ pub struct Update {
     pub body: Option<String>,
 }
 
+#[cfg(all(feature = "desktop", windows))]
+mod velopack;
+
 // 匯出公開版時只改這個常數；不能用環境變數或使用者設定繞過。
 pub const CHANNEL: &str = "public";
 pub const ENDPOINT: &str = "https://github.com/sressky12-ux/PaintDeck/releases/latest/download/latest.json";
@@ -89,10 +92,19 @@ impl Service {
 
     pub fn view(&self) -> Value {
         let s = self.status.lock().unwrap_or_else(|e| e.into_inner());
-        json!({"current_version": env!("CARGO_PKG_VERSION"), "channel": CHANNEL,
+        let v = json!({"current_version": env!("CARGO_PKG_VERSION"), "channel": CHANNEL,
             "enabled": self.enabled(), "auto_check": s.auto, "phase": s.phase,
             "done": s.done, "total": s.total, "releases_url": RELEASES,
-            "update": s.pending.as_ref().map(|u| json!({"version": u.version, "notes": u.body}))})
+            "update": s.pending.as_ref().map(|u| json!({"version": u.version, "notes": u.body}))});
+        #[cfg(all(feature = "desktop", windows))]
+        if self.app.get().is_some() {
+            static READY: std::sync::Once = std::sync::Once::new();
+            READY.call_once(velopack::cleanup);
+            let mut v = v;
+            velopack::describe(&mut v);
+            return v;
+        }
+        v
     }
 
     pub fn set_auto(&self, on: bool) -> Result<(), String> {
@@ -186,6 +198,15 @@ impl Service {
         {
             let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
             s.done = 0; s.total = None;
+        }
+        #[cfg(windows)]
+        if let Some(prepared) = velopack::prepare(self, &update, &app.paths).await? {
+            crate::server::update_idle(app).await?;
+            self.phase("installing");
+            prepared.apply()?;
+            if let Some(f) = self.before_exit.get() { f(); }
+            // Update.exe waits for this PID before switching current, then restarts it.
+            std::process::exit(0);
         }
         // download() 先驗簽，失敗時絕不啟動安裝程式。
         let bytes = update.download(|n, total| {

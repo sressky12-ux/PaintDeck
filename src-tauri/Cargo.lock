@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "anima-app"
-version = "26.1213.2"
+version = "26.1214.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -53,6 +53,7 @@ dependencies = [
  "futures-util",
  "image",
  "libc",
+ "minisign-verify",
  "ort",
  "png 0.18.1",
  "rand 0.10.3",
@@ -68,6 +69,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",

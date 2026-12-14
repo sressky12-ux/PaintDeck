@@ -6,7 +6,15 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
 /// SSE 串流：status／reasoning／content／zh_delta／result／error／cancelled 事件
-pub async fn rewrite(State(app): State<Shared>, Body(body): Body) -> Response {
+pub async fn rewrite(State(app): State<Shared>, Body(mut body): Body) -> Response {
+    if !body.is_object() { return sse_error("改寫請求格式有誤"); }
+    let route = app.brains.route("rewrite");
+    let selected = body["effort"].as_str().unwrap_or_else(|| match body["think"].as_bool() {
+        Some(true) => "low", Some(false) => "off", None => &route.effort,
+    });
+    let level = crate::brains::effort_level("rewrite", selected, crate::brains::rewrite_complex(&body));
+    body["effort"] = json!(level);
+    body["zh_effort"] = json!(app.brains.level("translate"));
     // API 頁的總機：對照表「AI 改寫」那列（照頁面＝本機，跟以前一樣）。body.brain 可以直接指定 api／api:<id>／cloud
     let page = Some(crate::director::tx(&body["brain"])).filter(|x| !x.is_empty()).unwrap_or_else(|| "page".into());
     let via = match app.brains.resolve("rewrite", &page) {

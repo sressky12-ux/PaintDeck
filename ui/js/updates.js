@@ -16,14 +16,14 @@ export function displayVersion(version) {
 }
 
 export function canInstall(s) {
-  return !!s?.enabled && s.channel === "public" && !!s.update && !s.busy_reason
+  return !!s?.enabled && s.channel === "public" && !!s.update && !s.busy_reason && !s.update_blocked
     && !["checking", "downloading", "installing"].includes(s.phase);
 }
 
 let announced = "";
 async function welcome(version) {
   const box = F("releaseWelcome");
-  if (!box || version !== "26.1213.2" || announced === version) return;
+  if (!box || version !== "26.1214.5" || announced === version) return;
   announced = version;
   const key = "paintdeck.release." + version;
   try { if (localStorage.getItem(key)) return; } catch {}
@@ -52,6 +52,11 @@ function paint(s) {
   void welcome(s.current_version);
   state = s;
   F("updateVersion").textContent = s.current_version;
+  const location = F("updateLocation");
+  if (location) {
+    location.hidden = !s.install_dir;
+    location.textContent = s.install_dir ? "獨立更新器 · 啟動位置　" + s.install_dir : "";
+  }
   F("updateAuto").checked = s.enabled && s.auto_check;
   F("updateAuto").disabled = !s.enabled;
   F("updateCheck").disabled = !s.enabled || ["checking", "downloading", "installing"].includes(s.phase);
@@ -62,6 +67,7 @@ function paint(s) {
     : s.phase === "checking" ? "正在檢查更新…"
     : s.phase === "current" ? "目前已是最新版。"
     : s.update ? "有新版可用，查看更新說明後再決定是否安裝。" : "開啟程式時會在背景檢查，每 12 小時再檢查一次。";
+  if (s.update_warning) F("updateHint").textContent = s.update_warning;
   F("updateDetails").hidden = !s.update || privateBuild;
   F("updateNotice").hidden = !s.update || privateBuild;
   if (s.update) {

@@ -4,11 +4,16 @@
 .pick-native > .pick-native-button {flex:none;white-space:nowrap;padding-inline:8px;min-height:27px}
 .pick-native:has(> select[hidden]) {display:none}
 .toolbar .pick-native {flex:0 1 auto;max-width:min(295px,100%)}
+.llm-routes .route-effort {display:block;margin-top:4px;width:100%;max-width:145px;min-width:0}
+@media(max-width:640px) {
+  .llm-routes td:first-child {display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .llm-routes .route-effort {margin-top:0}
+}
 .llm-routes .pick-native > select {width:0}
 @media (min-width:641px) {
   .llm-routes:has(.pick-native) {table-layout:fixed}
-  .llm-routes:has(.pick-native) th:nth-child(2) {width:36%}
-  .llm-routes:has(.pick-native) th:nth-child(3) {width:30%}
+  .llm-routes:has(.pick-native) th:nth-child(2) {width:32%}
+  .llm-routes:has(.pick-native) th:nth-child(3) {width:28%}
 }
 @media (max-width:500px) {
   .llm-routes:has(.pick-native) tr {grid-template-columns:minmax(0,1fr)}

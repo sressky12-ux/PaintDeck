@@ -135,6 +135,7 @@ pub fn pe_defaults() -> Map<String, Value> {
 pub fn defaults() -> Map<String, Value> {
     let mut m = Map::new();
     m.insert(KEY.into(), json!(""));
+    m.insert("memory_policy".into(),json!("balanced"));
     m.insert("blur_nsfw".into(), json!(true));
     m.insert("negative".into(), json!(DEFAULT_NEGATIVE));
     // 影片模型：內建 MiniMax H3，或 data\video_workflows 裡匯入的工作流代號（video_wf.rs）

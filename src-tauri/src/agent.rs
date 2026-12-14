@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub(crate) mod guide;
+pub(crate) mod prompt;
 
 /// 一次最多掛幾個 LoRA（助手自己挑的＋使用者固定的）
 pub const MAX_LORAS: usize = 3;
@@ -1270,12 +1271,7 @@ If the pose should stay as it is and only small details change, use a denoise of
 
 /// 掛了 LoRA 卻沒寫觸發詞：補在提示詞最前面（Anima 補在品質／評級 tag 後面）。回傳 (新提示詞, 補了哪些)
 pub fn add_triggers(prompt: &str, loras: &[&LoraInfo], family: &str) -> (String, Vec<String>) {
-    let low = prompt.to_lowercase();
-    let add: Vec<String> = loras
-        .iter()
-        .filter(|l| !l.triggers.is_empty() && !l.triggers.iter().any(|t| low.contains(&t.to_lowercase())))
-        .flat_map(|l| l.triggers.iter().take(2).cloned())
-        .collect();
+    let add = prompt::missing(prompt, loras);
     if add.is_empty() {
         return (prompt.to_string(), add);
     }
@@ -1563,6 +1559,11 @@ pub fn clean_settings(v: &Value) -> Value {
         "auto": flag("auto", true), "think": think, "loras": flag("loras", true), "show": flag("show", true),
         "mode": mode, "target": target,
         "instructions": if v["instructions"] == "brief" { "brief" } else { "custom" },
+        "positive": v["positive"].as_str().unwrap_or_default(),
+        "positive_mode": match v["positive_mode"].as_str() { Some("hint") => "hint", Some("exact") => "exact", _ => "locked" },
+        "auto_triggers": flag("auto_triggers", true), "review_prompts": flag("review_prompts", false),
+        "final_review": flag("final_review", false),
+        "trigger_rules": prompt::rules(&v["trigger_rules"]),
         "base": if v["base"].is_object() { v["base"].clone() } else { Value::Null },
     })
 }
@@ -1749,6 +1750,17 @@ mod tests {
         let mut c = check(&[], None, &imgs, true, 2);
         c.nudged = true;
         assert!(parse_action(ask, &c).is_ok());
+    }
+
+    #[test]
+    fn outfit_groups_are_alternatives() {
+        let l = lora("outfits", &["black jacket, white sweater, black skirt", "red bodysuit, thigh strap", "black dress, high heels"]);
+        let (out, add) = add_triggers("black dress, night sky", &[&l], ANIMA);
+        assert_eq!(out, "black dress, night sky");
+        assert!(add.is_empty());
+        let l = lora("quality", &["masterpiece, best quality, very aesthetic,"]);
+        let (out, add) = add_triggers("best quality, masterpiece, very aesthetic, night", &[&l], ANIMA);
+        assert!(add.is_empty(), "{out}");
     }
 
     #[test]

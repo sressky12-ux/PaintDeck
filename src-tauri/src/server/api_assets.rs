@@ -481,7 +481,7 @@ pub async fn make_refmod(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -
     let name = crate::refmod::mod_name(id);
     let full = crate::refmod::loader_name(&name);
     let graph = crate::refmod::extract_graph(&input, &name, crate::h3::VAE, &row_name(&row));
-    app.pe.release_for_generation().await;
+    app.pe.release_for_generation().await.map_err(bad)?;
     let pid = app.comfy.submit(&Value::Object(graph), &json!({})).await.map_err(|e| bad(e.0))?;
     super::api_play::wait_history(&app, &pid, "做 RefMod ").await.map_err(bad)?;
     let made = super::api_refmod::local_path(&app, &full);

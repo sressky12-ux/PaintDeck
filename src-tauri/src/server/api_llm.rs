@@ -29,6 +29,7 @@ pub async fn vision(app: &Shared, p: &Profile) -> Result<bool, String> {
     if let Some(v) = p.vision_known() {
         return Ok(v);
     }
+    let _local = crate::localsvc::prepare(&p.url, &app.comfy, http()).await?;
     let v = app.agent.cloud.api_detect(&p.remote()).await?;
     app.brains.profiles.set_vision(&p.id, v)?;
     Ok(v)
@@ -46,7 +47,7 @@ fn profile(app: &Shared, id: &str) -> Result<Profile, super::ApiError> {
 /// GET /api/llm：API 頁要的全部東西（金鑰只說有沒有填）
 pub async fn overview(State(app): State<Shared>) -> ApiResult {
     let b = &app.brains;
-    let features: Vec<Value> = brains::FEATURES.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
+    let features: Vec<Value> = brains::FEATURES.iter().map(|(id, name)| json!({"id": id, "name": name, "auto_effort": brains::effort_level(id, "auto", false)})).collect();
     let providers: Vec<Value> = brains::PRESETS.iter().map(|(id, name, url)| json!({"id": id, "name": name, "url": url})).collect();
     ok(json!({"profiles": b.profiles.list_view(), "default": b.profiles.default_id(), "presets": b.presets_view(),
               "routes": b.routes_view(), "features": features, "providers": providers}))
@@ -69,6 +70,7 @@ pub async fn profile_test(State(app): State<Shared>, Body(b): Body) -> ApiResult
     if !p.ready() {
         return Err(bad("先填好網址和模型"));
     }
+    let _local = crate::localsvc::prepare(&p.url, &app.comfy, http()).await.map_err(bad)?;
     let v = app.agent.cloud.api_detect(&p.remote()).await.map_err(bad)?;
     app.brains.profiles.set_vision(&p.id, v).map_err(bad)?;
     let mut out = profile(&app, &p.id)?.view();
@@ -191,7 +193,7 @@ async fn chat_inner(app: &Shared, feature: &str, page: &str, rid: &str, system: 
         _ => None,
     };
     // 套了指令預設：最後補這個功能的格式提醒（翻譯要編號行、導演台要 JSON）
-    app.pe.general_chat_with(rid, system, user, images, max_tokens, temperature, &sel, cloud.as_ref(), preset.as_ref(), brains::format_note(feature)).await
+    app.pe.general_chat_with(rid, system, user, images, max_tokens, temperature, &sel, cloud.as_ref(), preset.as_ref(), brains::format_note(feature), app.brains.budget(feature)).await
 }
 
 // ---------------------------------------------------------------- 舊的單組設定（助手 API 視窗、MCP 還在用）：讀寫「預設」那組
@@ -223,6 +225,7 @@ pub async fn llm_api_config(State(app): State<Shared>, Body(b): Body) -> ApiResu
 /// POST /api/agent/llm_api/test
 pub async fn llm_api_test(State(app): State<Shared>) -> ApiResult {
     let p = app.brains.profiles.get(DEFAULT_ID).filter(Profile::ready).ok_or_else(|| bad("外接 API 還沒設定：填好網址和模型"))?;
+    let _local = crate::localsvc::prepare(&p.url, &app.comfy, http()).await.map_err(bad)?;
     let v = app.agent.cloud.api_detect(&p.remote()).await.map_err(bad)?;
     app.brains.profiles.set_vision(DEFAULT_ID, v).map_err(bad)?;
     let mut out = legacy_view(&app);

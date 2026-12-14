@@ -145,9 +145,10 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p>在 LoRA 卡匣按「存成組合」，下次點組名即可套用。預覽圖和圖庫也能存下該張圖實際使用的 LoRA。</p>
-        <p>圖生圖參考區會依模型顯示強度或圖片用途。可從資產庫搜尋、預覽並選取圖片。</p>
-        <p>漫畫助手可安排分鏡、繪製整頁並看圖校對。先設定支援看圖的模型，鎖定要保留的格子。鉛字可選透明背景的純文字。</p>
+        <p>最後一輪按需看圖，LoRA 可記住已選詞。到「設定 → 環境健檢」選記憶體模式或匯出診斷摘要。</p>
+        <p>助手的「生圖設定」可鎖定手寫正面詞、選擇 LoRA 服裝組合，也能在每輪出圖前修改並確認提示詞。</p>
+        <p>推理強度可選自動、關、低或高。在「API → 誰用哪顆腦袋」逐項調整，改寫和助手也能直接切換，重開仍會保留。</p>
+        <p>用 Strata 跑 Qwen？在「API」新增 Strata 連線，預設開啟「生圖前自動卸載 Strata 模型」。改寫前由 ComfyUI 讓出顯存，生圖時保留 Strata 程式。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -308,7 +309,7 @@
           <button class="akey sm go" id="peGo" type="button" title="Ctrl+Enter（游標在想法框裡）">改寫</button>
           <button class="akey sm warn" id="peCancel" type="button" hidden>取消</button>
           <label class="check inline" title="另外請 AI 寫一段中文摘要，看得懂改了什麼"><input type="checkbox" id="peZhOn"> 中文對照<span class="muted sm" id="peZhCost"></span></label>
-          <label class="check inline" title="先思考再寫：比較慢（多十幾秒），官方說品質和格式都比較好，可以看思考過程"><input type="checkbox" id="peThinkOn"> 深度思考</label>
+          <label class="check inline">推理 <select class="sm" id="peThinkOn" data-effort="rewrite" title="一般改寫關閉，多角色、複雜描述或多張參考圖用低。手動選擇會自動儲存。"><option value="auto">自動</option><option value="off">關</option><option value="low">低</option><option value="high">高</option></select></label>
           <label class="check inline" title="按「生成」時先用想法改寫再生成；同樣的想法和設定會用快取，不會重複改寫"><input type="checkbox" id="peAuto"> 生成時自動改寫</label>
         </div>
         <div class="row gap wrap">
@@ -1650,7 +1651,7 @@
           <div class="hidden-inputs" aria-hidden="true">
             <select id="agRounds" tabindex="-1"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
             <select id="agCount" tabindex="-1"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
-            <select id="agThink" tabindex="-1" title="OFF＝不思考，最快；LOW＝先想一下（思考上限 1024 token）；HIGH＝多想（上限 3072 token），要數東西、分左右手、排版時開"><option value="off" selected>OFF</option><option value="low">LOW</option><option value="high">HIGH</option></select>
+            <select id="agThink" data-effort="agent" tabindex="-1" title="自動使用低強度。可切換關、低或高，套用至所有助手對話並自動儲存。"><option value="auto">自動</option><option value="off">關</option><option value="low">低</option><option value="high">高</option></select>
           </div>
           <div class="ag-ctl ag-preset"><span class="lbl">預設</span>
             <div class="row gap"><select id="agPreset" class="sm" aria-label="助手套哪組指令預設" title="指令預設（破限、角色設定、溫度、請求改寫…）：跟 API 頁對照表「生圖助手」那一格是同一個設定，這裡改了那邊也跟著變"></select><button class="akey sm" id="agPresetEdit" type="button" title="到 API 頁打開這組預設來改">編輯…</button></div>
@@ -1666,6 +1667,24 @@
         <section class="box">
           <label>生圖設定</label>
           <div class="muted sm" id="agBaseInfo">還沒設定</div>
+          <div class="ag-positive">
+            <div class="ag-pos-head"><label for="agPositive">正面提示詞</label><span id="agSaved" class="muted sm" role="status"></span>
+              <select class="sm" id="agPosMode" aria-label="手寫詞使用方式">
+                <option value="locked">鎖定手寫詞＋助手補場景</option><option value="exact">只用原文</option><option value="hint">交給助手參考</option>
+              </select>
+            </div>
+            <textarea id="agPositive" rows="4" spellcheck="false" translate="no" placeholder="輸入固定的人設或服裝。留空讓助手自由發揮"></textarea>
+            <div class="row gap wrap"><button class="akey sm" type="button" id="agTakePositive">取生成頁正面詞</button>
+              <button class="akey sm" type="button" id="agSlot" title="插入 {{prompt}}">加助手填詞位置</button>
+              <span class="sp"></span><small id="agTagCount" class="muted"></small></div>
+            <div id="agPosHint" class="muted sm"></div>
+            <label class="check"><input type="checkbox" id="agAutoTriggers" checked>自動補上明確的 LoRA 觸發詞</label>
+            <label class="check" id="agReviewLabel"><input type="checkbox" id="agReviewOn">每輪生成前讓我確認正面與反向詞</label>
+            <label class="check" id="agFinalLabel"><input type="checkbox" id="agFinalReview">最後一輪也自動看圖挑選</label>
+            <small class="muted">預設出完就停，要求挑圖、評圖時仍會看。混合服裝的長串請手動選詞，或按「記住已選」。</small>
+            <div class="ag-pos-head"><strong>LoRA 觸發詞</strong><small class="muted">點單詞或整組切換 · Ctrl＋↑↓ 調權重</small></div>
+            <div id="agTriggerGroups"></div>
+          </div>
           <div class="ag-base" id="agBaseEdit" hidden>
             <div class="ag-base-model"><span class="sub">模型</span><select id="agBModel" title="換模型時步數、CFG、取樣器、反向詞會換成那個模型的預設；換到別的家族，固定掛的 LoRA 會拿掉"></select></div>
             <div class="ag-base-row">
@@ -1679,7 +1698,7 @@
             <div><span class="sub">固定掛的 LoRA</span><div class="ag-base-loras" id="agBLoras"></div></div>
           </div>
           <div class="row gap wrap"><button class="akey sm" id="agBaseUse" type="button">用生成頁目前的設定</button></div>
-          <div class="muted sm">可以直接在這裡改，也可以按上面的按鈕整組照抄生成頁。提示詞、尺寸、要不要多掛 LoRA 由助手決定。畫好的圖全部進圖庫，搜尋「助手」就找得到。</div>
+          <div class="muted sm">帶入模型、取樣參數、正反面詞與已啟用的 LoRA。每個對話各自儲存。一次只選一套服裝時，按該組的「只用」即可。</div>
         </section>
     </div>
     <div class="dock-grp" data-dock="agcloud">
@@ -1758,8 +1777,10 @@
         </div>
         <label class="llm-f wide"><span class="check"><input id="lfLocal" type="checkbox"> 本機模型（跟 ComfyUI 搶顯存）</span>
           <small class="muted">改寫前先叫 ComfyUI 卸載模型。Strata、LM Studio、Ollama 這類跑在這台電腦的選這個</small></label>
-        <label class="llm-f wide" id="lfLaunchRow">啟動指令（選填）<input id="lfLaunch" type="text" class="sm" spellcheck="false" placeholder="例：&quot;C:\Strata\strata.exe&quot; serve">
-          <small class="muted">填了：改寫時沒開就由繪匣開、等它載好；按生成前繪匣會把它關掉讓出顯存（Strata 沒有卸載模型的 API，只能關程式）。沒填：只讓 ComfyUI 讓位，你自己開的不會被關</small></label>
+        <label class="llm-f wide" id="lfStrataRow" hidden><span class="check"><input id="lfStrata" type="checkbox"> 生圖前自動卸載 Strata 模型</span>
+          <small class="muted">自己開 Strata，從「關於」複製 OpenAI 網址（例如 http://127.0.0.1:38080/v1），抓取模型清單。每次本機生成前只卸載這顆模型，保留服務，下次使用時再載入。需支援 /v1/status、/v1/unload。</small></label>
+        <label class="llm-f wide" id="lfLaunchRow">啟動指令（選填）<input id="lfLaunch" type="text" class="sm" spellcheck="false" placeholder="填入本機服務的啟動指令">
+          <small class="muted">服務沒開時，由繪匣執行指令並在生圖前關閉自己啟動的程式。留空就由你開關程式。</small></label>
         <div class="row gap wrap"><button class="akey sm go" id="lfSave" type="button">儲存</button><button class="akey sm" id="lfTest" type="button" title="先儲存，再送一次測試：連得上、金鑰對、模型存在、看不看得到圖（會花一點點 token）">測試</button><button class="akey sm warn" id="lfClearKey" type="button">清掉金鑰</button><span class="sp"></span><button class="akey sm" id="lfClose" type="button">收起來</button></div>
         <div class="muted sm" id="lfMsg"></div>
       </div>
@@ -1767,7 +1788,8 @@
     <section class="box">
       <label>誰用哪顆腦袋</label>
       <div class="muted sm">每個功能用哪顆腦袋、套哪組指令預設。「照頁面上的選擇」＝跟以前一樣，看那個功能頁面上選的。這裡選了別的就以這裡為準。</div>
-      <table class="llm-routes"><thead><tr><th>功能</th><th>腦袋</th><th>指令預設</th><th>內建指令</th></tr></thead><tbody id="llmRoutes"></tbody></table>
+      <p class="muted sm">推理選「自動」會依任務分級。一般改寫關閉，多張參考圖、多角色或複雜描述用低。手動選擇會保留到下次修改。部分外接模型只支援開關。</p>
+      <table class="llm-routes"><thead><tr><th>功能／推理</th><th>腦袋</th><th>指令預設</th><th>內建指令</th></tr></thead><tbody id="llmRoutes"></tbody></table>
     </section>
     <section class="box">
       <label>指令預設</label>
@@ -1776,7 +1798,7 @@
       <ul class="muted sm llm-tips">
         <li>破限段放在灰色「功能內建指令」那段<b>前面</b>（用 ↑↓ 搬）。</li>
         <li>給助手、導演台、拍攝單這些要固定格式回覆的功能用時，把規定回覆格式的段落關掉：思維鏈、狀態欄、正文格式、字數。</li>
-        <li>要回 JSON 的功能（助手、導演台、預演台…），預填留空，或只寫一個 <code>{</code>。</li>
+        <li>要回 JSON 的功能（助手、導演台…），預填留空，或只寫一個 <code>{</code>。</li>
       </ul>
       <div class="muted sm llm-report" id="lpReport" hidden></div>
       <div id="lpEditor" hidden>
@@ -1909,6 +1931,7 @@
     </section>
     <section class="box" id="setPe" data-group="ai">
       <label>AI 改寫提示詞</label>
+      <div class="muted sm">這裡選本機 GGUF。使用 Strata 請到「API」新增連線，確認已預設勾選「本機模型」和「生圖前自動卸載 Strata 模型」，再到「誰用哪顆腦袋」指定 AI 改寫或生圖助手。</div>
       <div class="muted sm">用通用模型（Qwen4 35B 或 Qwen3.6 35B，跟生圖助手同一顆）照各模型的官方寫法改寫。8GB 顯卡放不下改寫模型和生圖模型，所以改寫前會先叫 ComfyUI 卸載模型、按下生成前會先關掉改寫模型。</div>
       <div class="grid2">
         <div><span class="sub">執行方式</span><select id="setPeMode">
@@ -1926,7 +1949,7 @@
       </div>
       <label class="check"><input type="checkbox" id="setPeClose"> 改寫完立刻關閉（最省顯存，但每次微調都要重新載入約 4～15 秒）</label>
       <label class="check"><input type="checkbox" id="setPeZh"> 預設開啟「中文對照」</label>
-      <label class="check"><input type="checkbox" id="setPeThink"> 預設開啟「深度思考」</label>
+      <label class="check">AI 改寫推理 <select class="sm" id="setPeThink" data-effort="rewrite" title="一般改寫關閉，多角色、複雜描述或多張參考圖用低。手動選擇會自動儲存。"><option value="auto">自動</option><option value="off">關</option><option value="low">低</option><option value="high">高</option></select><small class="muted">與改寫面板同步，變更立即儲存</small></label>
       <div class="row gap"><button class="akey sm" id="setPeSave" type="button">儲存</button><button class="akey sm" id="setPeStop" type="button">立刻關閉改寫模型</button><span class="muted sm" id="setPeState"></span></div>
     </section>
     <section class="box" id="setPrompts" data-group="ai">
@@ -2026,6 +2049,19 @@
     </section>
     <section class="box" id="setUpdates" data-group="system">
       <h3>環境健檢</h3>
+      <div class="row gap wrap">
+        <label for="memoryPolicy">本機助手記憶體</label>
+        <select id="memoryPolicy"><option value="balanced">平衡（預設）</option><option value="fast">極速</option><option value="low">低記憶體</option></select>
+      </div>
+      <p id="memoryExplain" class="muted sm"></p>
+      <div class="row gap wrap">
+        <button type="button" class="akey sm go" id="quickCheck">一鍵診斷</button>
+        <button type="button" class="akey sm" id="exportCheckup" disabled>匯出健檢摘要</button>
+        <button type="button" class="akey sm" id="checkupRepair" hidden>修復共用引擎並複查</button>
+        <button type="button" class="akey sm" data-page-target="modelcenter">比對重複模型</button>
+      </div>
+      <p class="muted sm">檢查本機服務，不會啟動模型。摘要只含版本、容量、狀態和錯誤分類，不含帳號、路徑、圖片或提示詞。</p>
+      <pre id="checkupText" hidden class="sm" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
       <p id="healthState" class="sm" role="status">正在核對本機環境…</p>
       <p id="healthAdvice" class="muted sm"></p>
       <div class="row gap wrap">
@@ -2043,6 +2079,7 @@
       </details>
       <h3>程式更新</h3>
       <div class="row gap"><span>目前版本：</span><b id="updateVersion">—</b><button class="akey" type="button" id="updateCheck" disabled>檢查更新</button><button class="akey go" type="button" id="updateDetails" hidden>查看更新說明</button></div>
+      <div class="sm muted" id="updateLocation" hidden style="overflow-wrap:anywhere"></div>
       <label class="check"><input type="checkbox" id="updateAuto" disabled>自動檢查更新</label>
       <p class="muted sm" id="updateHint"></p>
     </section>

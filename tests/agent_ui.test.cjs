@@ -64,11 +64,11 @@ test('寫法清單跟後端一樣', () => {
 
 test('只寫詞沒選繪圖模型也能送；動手做仍會提醒', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../ui/js/agent.js'), 'utf8');
-  const say = source.slice(source.indexOf('async function say()'), source.indexOf('\nasync function answer('));
+  const say = source.slice(source.indexOf('async function say('), source.indexOf('\nasync function answer('));
   const sent = [], warnings = [];
   const nodes = { agInstructions: { disabled: false }, agGo: { disabled: false }, agSay: { value: '幫我寫橘貓' } };
   const context = vm.createContext({
-    prepareLocal: async (feature,brain) => feature === 'agent' && brain === '9b',
+    editor:null, saves:new Map(), prepareLocal: async (feature,brain) => feature === 'agent' && brain === '9b',
     S: { id: 'test', settings: { mode: 'prompt', brain: '9b' } }, att: [], running: false,
     F: (id) => nodes[id], api: async (url, options) => { sent.push({ url, body: options.json }); return { queued: true }; },
     toast: (text, type) => { if (type === 'err') warnings.push(text); }, paintAtt() {},
@@ -87,4 +87,28 @@ test('只寫詞沒選繪圖模型也能送；動手做仍會提醒', async () =>
   await context.say();
   assert.equal(sent.length, 1);
   assert.equal(warnings.length, 1);
+});
+
+// 多套 LoRA 的操作只改目前助手的文字，不需要啟動後端。
+function loadPromptEditor() {
+  const source = fs.readFileSync(path.join(__dirname, '../ui/js/agentprompt.js'), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  return vm.runInNewContext(source + '\n({splitWords,toggleWords})');
+}
+test('助手切詞保留加權、引號、跳脫及中文標點', () => {
+  const { splitWords } = loadPromptEditor();
+  assert.deepEqual([...splitWords('rain，(a,b:1.2), "rain, sun"\nred\\,blue')], ['rain','(a,b:1.2)','"rain, sun"','red\\,blue']);
+});
+test('助手整組切換不重複加權詞，填詞位置留在尾端', () => {
+  const { toggleWords } = loadPromptEditor();
+  const group=['black dress','high heels'];
+  const value=toggleWords('char_X, (Black_Dress:1.2), {{prompt}}',group);
+  assert.equal(value,'char_X, (Black_Dress:1.2), high heels, {{prompt}}');
+  assert.equal(toggleWords(value,group),'char_X, {{prompt}}');
+});
+test('助手單選套裝時保留共用、獨立及其他手寫詞', () => {
+  const { toggleWords } = loadPromptEditor();
+  const outfits=[['black jacket','boots'],['red dress','boots']];
+  const text='char_X, (boots:1.1), black jacket, rain';
+  assert.equal(toggleWords(text,outfits[1],outfits),'char_X, (boots:1.1), rain, red dress');
 });

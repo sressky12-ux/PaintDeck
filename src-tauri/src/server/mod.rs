@@ -42,6 +42,7 @@ mod api_voice;
 mod api_wf;
 mod api_models;
 mod api_update;
+mod api_checkup;
 mod api_cache;
 mod api_diagnostics;
 mod api_train;
@@ -540,6 +541,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/cancel", post(api_gen::cancel))
         // 系統、維護
         .route("/api/system", get(api_gen::system))
+        .route("/api/system/checkup", get(api_checkup::check))
         .route("/api/free", post(api_gen::free_vram))
         .route(
             "/api/reset",
@@ -750,6 +752,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/agent/say", post(api_agent::say))
         .route("/api/agent/stop", post(api_agent::stop))
         .route("/api/agent/confirm", post(api_agent::confirm))
+        .route("/api/agent/review", post(api_agent::review))
         .route("/api/agent/fill", post(api_agent::fill))
         .route("/api/agent/loras", get(api_agent::loras))
         .route("/api/agent/loras/learn", post(api_agent::learn))

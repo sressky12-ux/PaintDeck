@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 /// 一次工具呼叫的結果
 #[derive(Debug, Default)]
 pub struct Outcome {
+    pub deferred: Option<(Map<String, Value>, i64)>,
     /// 給模型看（英文或 JSON）
     pub text: String,
     /// 給使用者看的一句中文
@@ -343,18 +344,22 @@ fn idea(sid: &str, tool: &str, ask: &str) -> (Value, Value) {
 }
 
 /// 送生成、等全部跑完（跟助手 generate 同一套）
-async fn render(app: &Shared, mut q: Map<String, Value>, count: i64, token: &CancellationToken, sid: &str, tool: &str, ask: &str) -> Result<(Vec<i64>, Value), String> {
-    let (i, a) = idea(sid, tool, ask);
+async fn render(app: &Shared, mut q: Map<String, Value>, count: i64, token: &CancellationToken, cx: &Ctx<'_>, tool: &str, out: &mut Outcome) -> Result<Option<(Vec<i64>, Value)>, String> {
+    let (i, a) = idea(cx.sid, tool, cx.ask);
     q.insert("idea".into(), i);
     q.insert("agent".into(), a);
     // 生成頁可能固定了種子：工具每次都換新的（跟助手 generate 一樣）
     q.insert("seed".into(), json!(rand::random_range(0..=(1i64 << 48))));
+    if cx.review && !matches!(tool, "upscale" | "remove_bg") && q.get("prompt").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty()) {
+        out.deferred = Some((q, count));
+        return Ok(None);
+    }
     let params = Value::Object(q.clone());
     let (ids, errors) = render_local(app, q, count, token).await?;
     if ids.is_empty() {
         return Err(format!("一張都沒做出來：{}", errors.join("；")));
     }
-    Ok((ids, params))
+    Ok(Some((ids, params)))
 }
 
 /// 等 ComfyUI 任務（/api/detail 回傳的 jobs）跑完、收圖庫編號
@@ -413,6 +418,7 @@ fn short_rows(rows: &[Value], keys: &[&str], text_key: &str, n: usize) -> String
 
 /// 工作環境：這個對話的設定和使用者的圖
 pub struct Ctx<'a> {
+    pub review: bool,
     pub sid: &'a str,
     pub base: &'a Map<String, Value>,
     pub count: i64,
@@ -524,7 +530,7 @@ pub async fn exec(app: &Shared, cx: &Ctx<'_>, tool: &str, args: &Value, token: &
             q.insert("refs".into(), json!([{"image": name, "role": "base", "width": w, "height": h}]));
             q.insert("size_mode".into(), json!("auto"));
             q.insert("pixels".into(), json!((w * h).clamp(512 * 512, 1024 * 1024)));
-            let (ids, p) = render(app, q, cx.count, token, cx.sid, tool, cx.ask).await?;
+            let Some((ids, p)) = render(app, q, cx.count, token, cx, tool, &mut out).await? else { return Ok(out); };
             let label = if is_mm { "MiniMax H3 Image" } else { "Qwen 2.1" };
             out.text = format!("Edited with {label}: new image ids {ids:?}.");
             out.zh = format!("改好了 {} 張（{label}）", ids.len());
@@ -540,7 +546,7 @@ pub async fn exec(app: &Shared, cx: &Ctx<'_>, tool: &str, args: &Value, token: &
             } else {
                 q.insert("mode".into(), json!("rembg"));
             }
-            let (ids, p) = render(app, q, 1, token, cx.sid, tool, cx.ask).await?;
+            let Some((ids, p)) = render(app, q, 1, token, cx, tool, &mut out).await? else { return Ok(out); };
             out.text = format!("Done: new image ids {ids:?}.");
             out.zh = if tool == "upscale" { format!("放大 {} 倍", args["scale"]) } else { "去背好了".into() };
             (out.ids, out.params) = (ids, Some(p));
@@ -565,7 +571,7 @@ pub async fn exec(app: &Shared, cx: &Ctx<'_>, tool: &str, args: &Value, token: &
             q.insert("init_image".into(), json!(name));
             q.insert("outpaint".into(), json!({"top": args["top"], "bottom": args["bottom"], "left": args["left"], "right": args["right"], "feather": 40}));
             q.insert("denoise".into(), json!(1.0));
-            let (ids, p) = render(app, q, cx.count, token, cx.sid, tool, cx.ask).await?;
+            let Some((ids, p)) = render(app, q, cx.count, token, cx, tool, &mut out).await? else { return Ok(out); };
             out.text = format!("Extended: new image ids {ids:?}.");
             out.zh = format!("擴圖好了 {} 張", ids.len());
             (out.ids, out.params) = (ids, Some(p));
@@ -580,7 +586,7 @@ pub async fn exec(app: &Shared, cx: &Ctx<'_>, tool: &str, args: &Value, token: &
                 let (name, _, _) = input_of(app, args, cx.user_images).await?;
                 q.insert("init_image".into(), json!(name));
             }
-            let (ids, p) = render(app, q, 1, token, cx.sid, tool, cx.ask).await?;
+            let Some((ids, p)) = render(app, q, 1, token, cx, tool, &mut out).await? else { return Ok(out); };
             out.text = format!("Video made: gallery ids {ids:?}. You cannot watch videos; tell the user where it is.");
             out.zh = format!("影片做好了（{} 秒）", args["seconds"]);
             (out.ids, out.params) = (ids, Some(p));
@@ -603,7 +609,7 @@ pub async fn exec(app: &Shared, cx: &Ctx<'_>, tool: &str, args: &Value, token: &
             q.insert("size_mode".into(), json!("fixed"));
             q.insert("width".into(), sp["width"].clone());
             q.insert("height".into(), sp["height"].clone());
-            let (ids, p) = render(app, q, cx.count, token, cx.sid, tool, cx.ask).await?;
+            let Some((ids, p)) = render(app, q, cx.count, token, cx, tool, &mut out).await? else { return Ok(out); };
             let label = if is_mm { "MiniMax H3 Image" } else { "Qwen 2.1" };
             out.text = format!("Character {kind} drawn with {label}: new image ids {ids:?}.");
             out.zh = format!("{}畫好了（{label}）", match kind.as_str() { "face" => "臉部特寫表", "portrait" => "正面特寫", _ => "轉身三視圖" });

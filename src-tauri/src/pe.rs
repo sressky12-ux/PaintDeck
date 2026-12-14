@@ -559,6 +559,9 @@ fn take_rewrite_flag(body: &mut Value) -> bool {
 fn api_400_fallback(body: &mut Value, added_safety: &mut bool) -> bool {
     let Some(obj) = body.as_object_mut() else { return false };
     if obj.remove("thinking").is_some() { return true; }
+    if obj.remove("thinking_budget_tokens").is_some() { return true; }
+    if obj.remove("chat_template_kwargs").is_some() { return true; }
+    if obj.remove("reasoning_effort").is_some() { return true; }
     if !std::mem::take(added_safety) { return false; }
     let Some(extra) = obj.get_mut("extra_body").and_then(Value::as_object_mut) else { return false };
     let Some(google) = extra.get_mut("google").and_then(Value::as_object_mut) else { return false };
@@ -640,6 +643,38 @@ pub fn api_body(model: &str, messages: &Value, temperature: f64, max_tokens: i64
         "thinking": {"type": if think { "enabled" } else { "disabled" }},
     })
 }
+
+fn effort_word(budget: Option<i64>) -> &'static str {
+    match budget { None | Some(0) => "off", Some(1..=1024) => "low", _ => "high" }
+}
+
+// Strata 的 Qwen4 讀 reasoning_effort。本機自動連線也可能由 llama.cpp 接手。
+fn api_effort(remote: &Remote, body: &mut Value, budget: Option<i64>) {
+    let local_qwen = remote.model.to_ascii_lowercase().contains("qwen4")
+        && crate::localsvc::strata_base(&remote.base);
+    if remote.provider == "strata" || local_qwen {
+        let level = effort_word(budget);
+        body.as_object_mut().unwrap().remove("thinking");
+        body["reasoning_effort"] = json!(level);
+        if local_qwen {
+            body["chat_template_kwargs"] = json!({"enable_thinking":level != "off","reasoning_effort":level});
+            if let Some(n) = budget { body["thinking_budget_tokens"] = json!(n); }
+        }
+    }
+}
+
+fn request_budget(body: &Value) -> Option<i64> {
+    match body["effort"].as_str() {
+        Some(level) => crate::agent::think_budget(level),
+        None if truthy(body.get("think")) => Some(PE_THINK_BUDGET),
+        _ => None,
+    }
+}
+
+fn budget_payload(msgs: &Value, temperature: f64, seed: i64, tokens: i64, budget: Option<i64>) -> Value {
+    with_think_budget(payload(msgs, temperature, seed, budget.is_some(), Some(tokens + budget.unwrap_or(0)), true), budget)
+}
+
 
 /// 生圖助手／認識 LoRA 鎖定單次請求的本機模型計畫：避免判斷 blind／NO_35B 與實際啟動 llama-server 之間重讀設定造成競態
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2241,6 +2276,12 @@ pub fn brain_fell_back(brain: &str, model: &str) -> bool {
 /// MoE（35B-A3B）照模型卡「不思考」的建議加 presence_penalty 1.5：不加的話偶爾會一直重複同樣的句子寫到上限
 /// （2026-10-10 實測 16 次：不加最長 1097 token，加了 204～450）
 pub fn tune_for(model: &str, mut p: Value) -> Value {
+    if model.to_ascii_lowercase().contains("qwen4") && p["chat_template_kwargs"].is_object() {
+        let budget = p["thinking_budget_tokens"].as_i64();
+        if budget.is_some() || p["chat_template_kwargs"]["enable_thinking"] == false {
+            p["chat_template_kwargs"]["reasoning_effort"] = json!(effort_word(budget));
+        }
+    }
     if is_moe(model) {
         p["presence_penalty"] = json!(1.5);
     }
@@ -3112,21 +3153,27 @@ impl Service {
     }
 
     /// 按下生成前呼叫：GPU／部分模式的 llama-server 占著顯存，ComfyUI 會爆或變很慢，先關掉（正在改寫就等它寫完）
-    pub async fn release_for_generation(&self) -> bool {
-        // 繪匣自己開的本機模型服務（Strata 等）也關掉；正在改寫就等它寫完
-        if crate::localsvc::has_children() {
-            let _g = self.lock.lock().await;
-            crate::localsvc::release();
-        } else {
-            crate::localsvc::release();
-        }
+    pub async fn release_for_generation(&self) -> Result<(), String> {
+        self.handoff_generation(false,false).await
+    }
+
+    pub async fn before_image(&self,model:Option<u64>,batch:i64,pixels:i64)->Result<(),String>{
+        let mode=crate::localsvc::resources::mode(self.opt("memory_policy").as_str());
+        let has_local=crate::localsvc::counts().2>0 || self.core.clone().is_some_and(|c| !c.read_state().is_empty());
+        let keep=has_local && crate::localsvc::resources::plan(&self.comfy,mode,model,batch,pixels).await;
+        self.handoff_generation(keep,mode=="low").await
+    }
+
+    async fn handoff_generation(&self,keep:bool,low:bool)->Result<(),String>{
+        crate::localsvc::handoff(keep).await?;
+        if keep {return Ok(())}
         let Some(core) = self.core.clone() else {
-            return false;
+            return Ok(());
         };
         let c = core.clone();
         let st = run_blocking(move || c.read_state()).await;
-        if st.is_empty() || st.get("ngl").and_then(py::int).unwrap_or(0) == 0 {
-            return false; // 沒在跑；CPU 模式不占顯存
+        if st.is_empty() || (!low && st.get("ngl").and_then(py::int).unwrap_or(0) == 0) {
+            return Ok(()); // 沒在跑；CPU 模式不占顯存
         }
         {
             let _g = self.lock.lock().await;
@@ -3135,7 +3182,7 @@ impl Service {
             }
         }
         self.push_status();
-        true
+        Ok(())
     }
 
     pub fn cancel(&self, rid: &str) -> bool {
@@ -3216,8 +3263,10 @@ impl Service {
             Some(r) if r.api => {
                 let t = b["temperature"].as_f64().unwrap_or(0.7);
                 let mt = b["max_tokens"].as_i64().unwrap_or(4096);
-                let mut ab = api_body(&r.model, &b["messages"], t, mt, false);
+                let budget = b["thinking_budget_tokens"].as_i64();
+                let mut ab = api_body(&r.model, &b["messages"], t, mt, budget.is_some());
                 crate::brains::apply_params(&mut ab, &params, true);
+                api_effort(r, &mut ab, budget);
                 let (text, think, t) = self.send_api(r, ab, em, zh).await?;
                 Ok((crate::brains::with_prefill(v.preset.as_ref(), &text), think, t))
             }
@@ -3566,7 +3615,7 @@ impl Service {
         prev: &str,
         temperature: f64,
         seed: i64,
-        think: bool,
+        think: Option<i64>,
         kind: &str,
         request: &str,
         em: &Emitter,
@@ -3603,11 +3652,11 @@ impl Service {
                                     &msgs,
                                     temperature,
                                     seed + attempt,
-                                    think,
+                                    think.is_some(),
                                     Some(official_max_tokens(kind)),
                                     true,
                                 ),
-                                think.then_some(PE_THINK_BUDGET),
+                                think,
                             ),
                         ),
                         em,
@@ -3737,12 +3786,9 @@ impl Service {
             None => 0,
             Some(v) => py::int(v).ok_or_else(|| Fail::Error("seed 要是整數".into()))?,
         };
-        let think = truthy(Some(
-            &body
-                .get("think")
-                .cloned()
-                .unwrap_or_else(|| self.opt("pe_think")),
-        ));
+        let think = if body.get("effort").is_none() && body.get("think").is_none() && truthy(Some(&self.opt("pe_think"))) {
+            Some(PE_THINK_BUDGET)
+        } else { request_budget(body) };
         let noct = truthy(body.get("noct_anime"));
         let ratio = py::or(body.get("ratio"), None)
             .map(str_of)
@@ -3763,7 +3809,8 @@ impl Service {
             ("ratio", json!(ratio)),
             ("temperature", json!(py::round(temperature, 3))),
             ("seed", json!(seed)),
-            ("think", json!(think)),
+            ("think", json!(think.is_some())),
+            ("effort", json!(effort_word(think))),
             ("noct_anime", json!(noct)),
             ("model", json!(model_name)),
         ];
@@ -3924,7 +3971,7 @@ impl Service {
         }
         if want_zh && !truthy(result.get("fallback")) {
             let prompt = result.get("prompt").map(str_of).unwrap_or_default();
-            let (zh, secs) = self.zh(core, &prompt, em).await?;
+            let (zh, secs) = self.zh(core, &prompt, em, crate::agent::think_budget(body["zh_effort"].as_str().unwrap_or("off"))).await?;
             result.insert("zh".into(), json!(zh));
             result.insert("zh_seconds".into(), json!(secs));
         }
@@ -4012,6 +4059,7 @@ impl Service {
         ));
         let mut parts = vec![
             ("task", json!("adult")),
+            ("effort", json!(effort_word(request_budget(body)))),
             ("idea", json!(idea)),
             ("pose", json!(want)),
             ("pose_control", json!(use_control)),
@@ -4081,7 +4129,7 @@ impl Service {
                         {"role": "user", "content": idea},
                     ]);
                     let (raw, _, _) = self
-                        .chat(core, &payload(&msgs, 0.2, seed, false, Some(200), true), em, false)
+                        .chat(core, &budget_payload(&msgs, 0.2, seed, 200, request_budget(body)), em, false)
                         .await?;
                     let id = json_obj(&raw)
                         .and_then(|o| o.get("id").map(str_of))
@@ -4109,7 +4157,7 @@ impl Service {
                         let mut timings = json!({});
                         for attempt in 0..2 {
                             let (reply, spent) = format_attempt(attempt, self
-                                .chat(core, &tune_for(&model_name, payload(&msgs, temperature, seed + attempt, false, Some(1500), true)), em, false)).await;
+                                .chat(core, &tune_for(&model_name, budget_payload(&msgs, temperature, seed + attempt, 1500, request_budget(body))), em, false)).await;
                             let (raw, _, t) = reply?;
                             timings = t;
                             out = json_obj(&raw).and_then(|o| {
@@ -4145,7 +4193,7 @@ impl Service {
                             {"role": "user", "content": idea},
                         ]);
                         let (raw, _, t) = self
-                            .chat(core, &tune_for(&model_name, payload(&msgs, temperature, seed, false, Some(1500), true)), em, false)
+                            .chat(core, &tune_for(&model_name, budget_payload(&msgs, temperature, seed, 1500, request_budget(body))), em, false)
                             .await?;
                         let text = THINK.replace_all(&raw, "");
                         let text = FENCE.replace_all(strip(&text), "");
@@ -4189,7 +4237,7 @@ impl Service {
         }
         if want_zh && !truthy(result.get("fallback")) {
             let prompt = result.get("prompt").map(str_of).unwrap_or_default();
-            let (zh, secs) = self.zh(core, &prompt, em).await?;
+            let (zh, secs) = self.zh(core, &prompt, em, crate::agent::think_budget(body["zh_effort"].as_str().unwrap_or("off"))).await?;
             result.insert("zh".into(), json!(zh));
             result.insert("zh_seconds".into(), json!(secs));
         }
@@ -4229,8 +4277,10 @@ impl Service {
         core: &Arc<Core>,
         prompt: &str,
         em: &Emitter,
+        budget: Option<i64>,
     ) -> Result<(String, f64), Fail> {
-        let mut parts = vec![("task", json!("zh")), ("idea", json!(prompt))];
+        let mut parts = vec![("task", json!("zh")), ("idea", json!(prompt)), ("effort", json!(effort_word(budget)))];
+        if let Some(v) = via() { parts.extend(v.cache_parts()); }
         if let Some(t) = core.override_text("zh") {
             parts.push(("system", json!(sha256_hex(t.as_bytes()))));
         }
@@ -4257,7 +4307,7 @@ impl Service {
             let r = self
                 .chat(
                     core,
-                    &payload(&msgs, 0.7, 0, false, Some(1024), true),
+                    &budget_payload(&msgs, 0.7, 0, 1024, budget),
                     em,
                     true,
                 )
@@ -4327,7 +4377,7 @@ impl Service {
         temperature: f64,
         model: Option<&str>,
     ) -> Result<String, String> {
-        self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, model, None, None).await
+        self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, model, None, None, None).await
     }
 
     /// 本機那條，可以套指令預設（API 頁）
@@ -4343,6 +4393,7 @@ impl Service {
         model: Option<&str>,
         preset: Option<&crate::brains::Preset>,
         format_note: Option<&str>,
+        budget: Option<i64>,
     ) -> Result<String, String> {
         let core = self
             .core
@@ -4384,7 +4435,7 @@ impl Service {
             em.emit("status", json!({"phase": "generating", "msg": "撰寫中…"})).await?;
             core.set_busy(1);
             let seed = (now() * 1000.0) as i64;
-            let mut b = tune_for(&model_name, payload(&msgs, temperature, seed, false, Some(max_tokens), true));
+            let mut b = tune_for(&model_name, budget_payload(&msgs, temperature, seed, max_tokens, budget));
             if let Some(p) = preset {
                 crate::brains::apply_params(&mut b, &p.params, false);
             }
@@ -4412,12 +4463,13 @@ impl Service {
         cloud: Option<&Remote>,
         preset: Option<&crate::brains::Preset>,
         format_note: Option<&str>,
+        budget: Option<i64>,
     ) -> Result<String, String> {
         use crate::brains::Brain;
         let (remote, api) = match brain {
             Brain::Local(m) => {
                 let m = Some(m.as_str()).filter(|m| !m.is_empty() && *m != "auto" && *m != "page");
-                return self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, m, preset, format_note).await;
+                return self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, m, preset, format_note, budget).await;
             }
             Brain::Cloud => (cloud.ok_or("雲端斷線了：到「雲端」那裡看狀態")?, false),
             Brain::Api { remote, .. } => (remote, true),
@@ -4443,14 +4495,15 @@ impl Service {
         self.hub_chat(&core, rid, "director_llm", false, |em| async move {
             em.emit("status", json!({"phase": "generating", "msg": "撰寫中…"})).await?;
             let out = if api {
-                let mut b = api_body(&remote.model, &msgs, temperature, max_tokens, false);
+                let mut b = api_body(&remote.model, &msgs, temperature, max_tokens + budget.unwrap_or(0), budget.is_some());
                 if let Some(p) = preset {
                     crate::brains::apply_params(&mut b, &p.params, true);
                 }
+                api_effort(remote, &mut b, budget);
                 self.send_api(remote, b, &em, false).await.map(|(text, think, t)| (crate::brains::with_prefill(preset, &text), think, t))
             } else {
                 let seed = (now() * 1000.0) as i64;
-                let mut b = payload(&msgs, temperature, seed, false, Some(max_tokens), true);
+                let mut b = budget_payload(&msgs, temperature, seed, max_tokens, budget);
                 if let Some(p) = preset {
                     crate::brains::apply_params(&mut b, &p.params, false);
                 }
@@ -4621,6 +4674,7 @@ impl Service {
                     em.emit("status", json!({"phase": "generating", "msg": busy})).await?;
                     let mut b = api_body(&r.model, messages, temperature, max_tokens, think.is_some());
                     tune(&mut b, true);
+                    api_effort(r, &mut b, think);
                     // 外接 API 只回預填後面的部分：接回去，跟本機一樣
                     self.send_api(r, b, &em, false).await.map(|(text, think, t)| (crate::brains::with_prefill(preset, &text), think, t))
                 }
@@ -4675,8 +4729,8 @@ impl Service {
         // 本機模型（Strata 等）：先讓 ComfyUI 讓出顯存，需要時由繪匣開服務（localsvc.rs）
         if crate::localsvc::lookup(&r.base).is_some() {
             em.emit("status", json!({"phase": "loading", "msg": "讓 ComfyUI 讓出顯存、等本機模型…"})).await?;
-            crate::localsvc::prepare(&r.base, &self.comfy, &self.http).await.map_err(Fail::Error)?;
         }
+        let _local = crate::localsvc::prepare(&r.base, &self.comfy, &self.http).await.map_err(Fail::Error)?;
         // 400 分階段撤回不相容的欄位；空回／拒答的重送跟外層格式檢查共用額度。
         let rewrite = take_rewrite_flag(&mut b);
         let mut added_safety = rewrite && crate::brains::add_gemini_settings(&mut b, &r.base, &r.provider);
@@ -5529,6 +5583,23 @@ mod tests {
         assert_eq!(sends, 2);
         let (can_resend, _) = format_attempt(1, async { claim_refusal_retry() }).await;
         assert!(!can_resend);
+    }
+
+    #[test]
+    fn strata_effort_distinguishes_all_levels() {
+        let mut r = Remote { base:"http://127.0.0.1:39141/v1".into(), model:"qwen4-35b-a3b".into(), provider:"custom".into(), key:None, api:true };
+        for (level, budget) in [("off",None),("low",Some(1024)),("high",Some(3072))] {
+            let mut b = api_body(&r.model, &json!([]), 0.7, 300, budget.is_some());
+            api_effort(&r, &mut b, budget);
+            assert_eq!(b["reasoning_effort"], level);
+            assert_eq!(b["chat_template_kwargs"]["enable_thinking"], budget.is_some());
+            assert_eq!(b["thinking_budget_tokens"], json!(budget));
+            assert!(b.get("thinking").is_none());
+        }
+        r.base = "https://example.org/v1".into();
+        let mut b = json!({});
+        api_effort(&r, &mut b, Some(1024));
+        assert_eq!(b, json!({}));
     }
 
     #[test]

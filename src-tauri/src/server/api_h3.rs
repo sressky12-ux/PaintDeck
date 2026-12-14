@@ -804,7 +804,7 @@ async fn run_rh(app: &Shared, task: &str, p: &Value, count: i64, token: &Cancell
 }
 
 async fn run_local(app: &Shared, p: &Value, count: i64) -> Result<Value, String> {
-    app.pe.release_for_generation().await;
+    app.pe.release_for_generation().await?;
     // H3 模型＋文字編碼器很大：先清掉上一個任務留下的模型
     let _ = app.comfy.post("/free", &json!({"unload_models": true, "free_memory": true})).await;
     let mut jobs: Vec<String> = vec![];
@@ -870,7 +870,7 @@ async fn wait_local_encode(app: &Shared, pid: &str, token: &CancellationToken) -
 /// 2) 搬進 models\embeddings 後立刻 POST /free 徹底釋放 15GB 記憶體
 /// 3) 送出第 2 段（不載 CLIPLoader）並進繪匣任務與圖庫
 async fn run_local_split(app: &Shared, task: &str, p: &Value, count: i64, has_ref_latents: bool, token: &CancellationToken) -> Result<Value, String> {
-    app.pe.release_for_generation().await;
+    app.pe.release_for_generation().await?;
     let _ = app.comfy.post("/free", &json!({"unload_models": true, "free_memory": true})).await;
 
     let emb_dir = app.paths.comfy_root.join("models").join("embeddings");
@@ -1070,7 +1070,7 @@ pub async fn write(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let rid = format!("h3w-{:x}", super::api_director::random_seed());
     // 套了指令預設：素材板要 JSON 分鏡，其他只要提示詞本身
     let note = if mode == "board" { crate::brains::FORMAT_JSON } else { crate::brains::FORMAT_TEXT_PROMPT };
-    let (content, _) = app.pe.agent_chat(&rid, &msgs, 6144, 0.6, None, &brain, remote.as_ref(), preset.as_ref(), Some(note)).await.map_err(bad)?;
+    let (content, _) = app.pe.agent_chat(&rid, &msgs, 6144, 0.6, app.brains.budget("h3writer"), &brain, remote.as_ref(), preset.as_ref(), Some(note)).await.map_err(bad)?;
     if mode == "board" {
         if let Some(plan) = board_plan_of(&content) {
             return ok(json!({"plan": plan}));

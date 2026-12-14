@@ -13,7 +13,7 @@ let editing = null;  // 正在編的那組預設（整份物件）
 const F = (id) => $("#" + id);
 
 // 每個功能的內建指令在設定頁「自訂系統提示詞」的哪一份（空字串＝內建指令是程式依內容產生的，不能改）
-export const BUILTIN_ID = { agent: "agent", rewrite: "t2i", translate: "translate", shotsheet: "agent_h3_sheet", h3writer: "agent_h3_base", director: "director_describe", caption: "", comic: "", colorbook: "", charsheet: "", previz: "" };
+export const BUILTIN_ID = { agent: "agent", rewrite: "t2i", translate: "translate", shotsheet: "agent_h3_sheet", h3writer: "agent_h3_base", director: "director_describe", caption: "", comic: "", colorbook: "", charsheet: "" };
 
 // ---------------------------------------------------------------- 純函式（tests\llm.test.cjs）
 
@@ -88,6 +88,7 @@ export async function show() {
   try { D = await api("/api/llm"); } catch (e) { toast("讀不到 API 設定：" + e.message, "err"); return; }
   paintProfiles();
   paintRoutes();
+  readEfforts(D.routes);
   paintPresetList();
   paintKeys();
 }
@@ -105,7 +106,7 @@ function paintProfiles() {
     box.append(el("div", { class: "llm-card" },
       el("div", { class: "llm-card-h" }, el("b", {}, p.name), p.id === D.default ? el("span", { class: "llm-tag" }, "預設") : "",
         el("span", { class: "muted sm" }, providerName(p.provider))),
-      el("div", { class: "muted sm" }, `${p.model || "（還沒填模型）"}・${p.has_key ? "金鑰已設定" : "沒有金鑰"}・${visionText(p.vision)}${p.local_gpu ? (p.launch ? "・本機模型（繪匣管開關）" : "・本機模型") : ""}`),
+      el("div", { class: "muted sm" }, `${p.model || "（還沒填模型）"}・${p.has_key ? "金鑰已設定" : "沒有金鑰"}・${visionText(p.vision)}${p.local_gpu ? (p.strata_unload ? "・生圖前自動卸載" : p.launch ? "・本機模型（繪匣管開關）" : "・本機模型") : ""}`),
       el("div", { class: "row gap wrap" },
         el("button", { class: "akey sm", type: "button", onclick: () => editProfile(p) }, "編輯"),
         el("button", { class: "akey sm", type: "button", onclick: () => testProfile(p.id) }, "測試"),
@@ -114,6 +115,14 @@ function paintProfiles() {
 }
 
 function providerName(id) { return (D.providers.find((x) => x.id === id) || {}).name || "自訂"; }
+
+function localRows() {
+  const local = F("lfLocal").checked;
+  const strata = local && F("lfProvider").value === "strata";
+  F("lfStrataRow").hidden = !strata;
+  if (!strata) F("lfStrata").checked = false;
+  F("lfLaunchRow").hidden = !local || F("lfStrata").checked;
+}
 
 function editProfile(p) {
   const f = F("llmForm");
@@ -127,7 +136,8 @@ function editProfile(p) {
   F("lfModel").value = p?.model || "";
   F("lfLocal").checked = p ? !!p.local_gpu : sel.value === "strata";
   F("lfLaunch").value = p?.launch || "";
-  F("lfLaunchRow").hidden = !F("lfLocal").checked;
+  F("lfStrata").checked = p ? !!p.strata_unload : sel.value === "strata";
+  localRows();
   F("lfKey").value = "";
   keyHint(p?.has_key);
   F("lfMsg").textContent = "";
@@ -142,7 +152,8 @@ function keyHint(hasKey) {
 async function saveProfile(extra = {}) {
   const body = { id: F("lfId").value, provider: F("lfProvider").value, name: F("lfName").value.trim() || providerName(F("lfProvider").value),
     url: F("lfUrl").value.trim(), model: F("lfModel").value.trim(),
-    local_gpu: F("lfLocal").checked, launch: F("lfLocal").checked ? F("lfLaunch").value.trim() : "", ...extra };
+    local_gpu: F("lfLocal").checked, strata_unload: F("lfStrata").checked,
+    launch: F("lfLocal").checked && !F("lfStrata").checked ? F("lfLaunch").value.trim() : "", ...extra };
   if (!("key" in extra) && F("lfKey").value.trim()) body.key = F("lfKey").value.trim();
   const r = await api("/api/llm/profile", { json: body });
   F("lfId").value = r.id;
@@ -164,6 +175,42 @@ async function delProfile(p) {
   try { await api("/api/llm/profile/delete", { json: { id: p.id } }); await show(); } catch (e) { toast(e.message, "err"); }
 }
 
+// 每功能只有一份設定。旋鈕可能連續跨過好幾格，依序存，最後一格才更新畫面。
+const effortQueue = new Map();
+const savedEffort = new Map();
+function reflectEffort(feature, value) {
+  for (const field of document.querySelectorAll("[data-effort]")) {
+    if (field.dataset.effort === feature) field.value = value;
+  }
+}
+function readEfforts(routes) {
+  for (const [key, row] of Object.entries(routes)) {
+    if (effortQueue.has(key)) continue;
+    savedEffort.set(key, row.effort || "auto");
+    reflectEffort(key, row.effort || "auto");
+  }
+}
+function changeEffort(event) {
+  const field = event.target, key = field.dataset.effort, value = field.value;
+  reflectEffort(key, value);
+  const job = (effortQueue.get(key) || Promise.resolve()).then(async () => {
+    try {
+      const rows = await api("/api/llm/routes", { json: { [key]: { effort: value } } });
+      savedEffort.set(key, rows[key].effort);
+      if (D) D.routes[key] = rows[key];
+    } catch (e) {
+      if (effortQueue.get(key) === job) toast("推理設定未儲存：" + e.message, "err");
+    } finally {
+      if (effortQueue.get(key) === job) {
+        effortQueue.delete(key);
+        reflectEffort(key, savedEffort.get(key) || "auto");
+      }
+    }
+  });
+  effortQueue.set(key, job);
+  return job;
+}
+
 function paintRoutes() {
   const tb = F("llmRoutes");
   tb.replaceChildren();
@@ -183,7 +230,13 @@ function paintRoutes() {
     const link = pid
       ? el("button", { class: "akey sm", type: "button", title: "打開設定頁的「自訂系統提示詞」，改這個功能自己的指令（改壞了可以還原）", onclick: () => { app.showPage("settings"); openPrompt(pid); } }, "改內建指令")
       : el("span", { class: "muted sm", title: "這個功能的內建指令是程式依內容產生的，只能在指令預設裡前後加段" }, "程式產生");
-    tb.append(el("tr", {}, el("td", {}, f.name), el("td", {}, b), el("td", {}, p), el("td", {}, link)));
+    const label = f.id === "rewrite" ? "依內容" : ({ off:"關", low:"低", high:"高" })[f.auto_effort] || "關";
+    const effort = el("select", {class:"sm route-effort", "aria-label":f.name+"推理強度"},
+      ...[["auto","自動 · "+label],["off","關"],["low","低"],["high","高"]].map(([value,t]) => el("option",{value},t)));
+    effort.dataset.effort = f.id;
+    effort.value = r.effort || "auto";
+    effort.onchange = changeEffort;
+    tb.append(el("tr", {}, el("td", {}, f.name, effort), el("td", {}, b), el("td", {}, p), el("td", {}, link)));
     watchSelect(b, "模型連線");
     watchSelect(p, "指令預設");
   }
@@ -321,16 +374,21 @@ async function paintKeys() {
 }
 
 export function init() {
+  for (const field of document.querySelectorAll("[data-effort]")) field.onchange = changeEffort;
+  api("/api/llm").then(d => {
+    if (!D) readEfforts(d.routes);
+  }).catch(e => toast("讀不到推理設定：" + e.message, "err"));
   profileModels = modelChoice({prefix:"lf", url:F("lfUrl"), key:F("lfKey"), profile:()=>F("lfId").value, provider:F("lfProvider")});
   F("llmAdd").onclick = () => editProfile(null);
   F("lfProvider").onchange = () => {
     const p = D.providers.find((x) => x.id === F("lfProvider").value);
     if (p && p.url) F("lfUrl").value = p.url;
     if (!F("lfName").value.trim()) F("lfName").value = p?.name || "";
-    if (p?.id === "strata") { F("lfLocal").checked = true; F("lfLaunchRow").hidden = false; }
+    F("lfStrata").checked = F("lfLocal").checked = p?.id === "strata";
+    localRows();
   };
   F("llmForm").addEventListener("input", () => { F("lfMsg").textContent = ""; });
-  F("lfLocal").onchange = () => { F("lfLaunchRow").hidden = !F("lfLocal").checked; };
+  F("lfLocal").onchange = F("lfStrata").onchange = localRows;
   F("lfSave").onclick = async () => { try { await saveProfile(); F("lfMsg").textContent = "存好了"; } catch (e) { F("lfMsg").textContent = e.message; } };
   F("lfTest").onclick = async () => { try { const r = await saveProfile(); await testProfile(r.id); } catch (e) { F("lfMsg").textContent = e.message; } };
   F("lfClearKey").onclick = async () => { if (!F("lfId").value || !confirm("清掉這組的金鑰？")) return; try { await saveProfile({ key: "" }); profileModels.reset(); F("lfMsg").textContent = "金鑰清掉了"; } catch (e) { F("lfMsg").textContent = e.message; } };

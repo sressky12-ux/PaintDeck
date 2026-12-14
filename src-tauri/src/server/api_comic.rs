@@ -406,7 +406,7 @@ pub async fn panels(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let count = b["count"].as_u64().unwrap_or(1).clamp(1, 4);
     let (a, key, token) = (app.clone(), id.clone(), run.token());
     spawn(&app, &id, run, async move {
-        a.pe.release_for_generation().await;
+        a.pe.release_for_generation().await?;
         ensure_family(&a, fam).await;
         for (i, prompt, width, height) in plan {
             for k in 1..=count {
@@ -582,8 +582,8 @@ async fn ask_artist(
     let rid = format!("comic-artist-{id}");
     for attempt in 0..2 {
         if token.is_cancelled() { return Err("已停止".into()); }
-        let (raw, _) = app.pe.agent_chat_with_plan(&rid, &msgs, ag::think_max_tokens("off"), 0.7,
-            None, "35b", None, None, None, Some(plan)).await?;
+        let (raw, _) = app.pe.agent_chat_with_plan(&rid, &msgs, ag::think_max_tokens(app.brains.level("comic")), 0.7,
+            app.brains.budget("comic"), "35b", None, None, None, Some(plan)).await?;
         if token.is_cancelled() { return Err("已停止".into()); }
         let result = if guide {
             artist::trial_for(&raw, fam, brief, trigger, None, true)
@@ -656,7 +656,7 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         if token.is_cancelled() { return Err("已停止".into()); }
         // 畫圖前先關掉 AI 改寫的 llama-server（35B 會占 7～8GB 顯存），跟生成頁走同一套；
         // 排分鏡反過來：PE 載入前會叫 ComfyUI /free（pe.rs 的 ensure），兩邊互相讓路
-        app.pe.release_for_generation().await;
+        app.pe.release_for_generation().await?;
         ensure_family(&app, fam).await;
         if token.is_cancelled() { return Err("已停止".into()); }
         emit(&app, &id, "msg", format!("畫 {count} 張整頁…"), None);
@@ -726,7 +726,7 @@ pub async fn letter(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let (a, id2, t2) = (app.clone(), id.clone(), job.token());
     spawn(&app, &id, job, async move {
         let (app, id, token) = (a, id2, t2);
-        app.pe.release_for_generation().await;
+        app.pe.release_for_generation().await?;
         ensure_family(&app, families::QWEN21).await;
         emit(&app, &id, "msg", "Qwen 2.1 填字…", None);
         let seed = random_seed();
@@ -831,7 +831,7 @@ pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 本輪為成品校對。看本頁實際成品，對照劇本及角色圖，只將需要重繪的未鎖定格以 panels 回傳，各附完整修正後 what。已合格就回傳空陣列。reply 說明理由。"#),
         _ => {}
     }
-    let text = app.pe.general_chat_local(&rid, &system, &user, paths, 4096, 0.55, Some(brain), None, None)
+    let text = app.pe.general_chat_local(&rid, &system, &user, paths, 4096, 0.55, Some(brain), None, None, app.brains.budget("comic"))
         .await.map_err(bad)?;
     let v = crate::director::json_in(&text).unwrap_or_default();
     let reply = v.get("reply").and_then(Value::as_str).filter(|r| !r.trim().is_empty()).unwrap_or(&text);
@@ -1429,7 +1429,7 @@ async fn fix_page(app: &Shared, id: &str, page: i64, src: std::path::PathBuf, en
     .await?;
     let found = panels.len();
     let (items, split) = plan_fix(&p, panels)?;
-    app.pe.release_for_generation().await;
+    app.pe.release_for_generation().await?;
     ensure_family(app, engine).await;
     let how = if split {
         format!("找到 {slots} 格，要修 {} 格", items.len())

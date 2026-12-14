@@ -50,11 +50,11 @@ test('匯入報告：一行一件，沒東西就說全部照原樣', () => {
   assert.deepEqual(plain(reportLines([])), ['・全部照原樣匯入']);
 });
 
-test('每個功能都對到一份可以改的內建指令（預演台除外）', () => {
+test('公開功能各自對應內建指令，排除私版路由', () => {
   const { BUILTIN_ID } = load();
   for (const f of ['agent', 'rewrite', 'translate', 'shotsheet', 'h3writer', 'director']) assert.ok(BUILTIN_ID[f], f);
   for (const f of ['caption', 'comic', 'colorbook', 'charsheet']) assert.equal(BUILTIN_ID[f], '');
-  assert.equal(BUILTIN_ID.previz, '');
+  assert.equal(Object.hasOwn(BUILTIN_ID, 'previz'), false);
 });
 
 // 2026-11-24 玩家：「破限預設怎麼加？直接導入就回覆格式錯誤」
