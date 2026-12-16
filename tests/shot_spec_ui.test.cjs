@@ -34,7 +34,7 @@ function subject({ api: handler, confirm = true, image = { model: 'test-image-mo
     openModal() {}, closeModal() {}, pickFile() {}, uploadFile() {}, pickFromGallery() {},
     document: { getElementById: () => null, addEventListener() {} },
   });
-  const source = fs.readFileSync(path.join(__dirname, '../ui/js/shotsheet.js'), 'utf8')
+  const source = fs.readFileSync(path.join(__dirname, 'fixtures/legacy-film/shotsheet.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '').replace('await import("./director.js")', 'globalThis.director').replace('await import("./gen.js")', 'globalThis.gen');
   vm.runInContext(source + '\nglobalThis.subject = {load,current,stateBox:continuityStateEl,setEngine,effectiveEntry,setSegCount,removeCast,applyTo,region,requiresFirstFrame,setWorkflows:(v)=>{workflows=v},setAsk:(f)=>{ask=f}};', context);
   return { s: context.subject, calls, opened, video, saved, asks, errors };

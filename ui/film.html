@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>繪匣 · 影音工作台</title>
+  <link rel="stylesheet" href="css/film.css" />
+  <link rel="stylesheet" href="css/track-view.css" />
+  <link rel="stylesheet" href="css/workspace.css" />
+  <body inert>
+    <header>
+      <div class="deskGroup">
+        <span class="deskLogo" title="繪匣影音工作台" aria-label="繪匣"></span>
+        <select id="projects" aria-label="作品"></select>
+        <button popovertarget="fileMenu">檔案 ▾</button>
+        <button id="importBtn">＋ 匯入影片</button>
+        <div id="fileMenu" popover>
+          <button id="new">新建</button><button id="copy">另存</button><button id="backup">備份</button>
+          <button id="recover">還原副本</button><button id="legacy">匯入舊案</button>
+          <button id="cutImport">匯入剪輯舊案</button><button id="export">錄製 WebM 預覽</button>
+          <button id="resetPanels">重設面板大小</button>
+        </div>
+        <input id="bundle" type="file" accept=".pdFilm" hidden />
+        <input id="cutFiles" type="file" accept=".json,video/*" multiple hidden />
+        <input id="file" type="file" accept="video/*" hidden />
+      </div>
+      <nav aria-label="工作模式"><button id="direct">導演</button><button id="edit">剪輯</button><button id="fx">特效</button><button id="color">調色</button><button id="mix">音訊</button></nav>
+      <div class="deskGroup">
+        <select id="filmTools" aria-label="更多工具" hidden>
+          <option value="">工具</option><option value="frames">拆幀台</option>
+          <option value="mixdesk">混音台</option><option value="ai">給 AI 操作</option><option value="window">另開工作台</option>
+        </select>
+        <button id="focusDesk" title="切換沉浸模式">沉浸</button>
+        <select id="quality" aria-label="輸出高度"><option value="1080">1080p</option><option value="720">720p</option></select>
+        <button id="mp4" class="hot">匯出 MP4</button>
+      </div>
+    </header>
+    <div id="notice" translate="no" role="status">正在開啟本機作品…</div>
+    <div id="aiStatus" role="status" hidden></div>
+    <dialog id="reviewStory">
+      <h3>分鏡草稿</h3>
+      <div id="storyShots" translate="no"></div>
+      <div class="row">
+        <button id="later">保留草稿</button><button id="useStory" class="hot">建立作品副本</button>
+      </div>
+    </dialog>
+    <main id="desk">
+      <aside id="bin">
+        <div id="binTabs"><button id="assetsTab">素材</button><button id="layout">分鏡</button><button id="historyTab">版本</button></div>
+        <button id="story">＋ 劇情拆鏡</button>
+        <div id="historyList" hidden></div>
+        <h3 id="binTitle"></h3>
+        <div id="shelf"></div>
+      </aside>
+      <div class="grip" id="gripLeft" role="separator" tabindex="0" aria-label="素材欄寬度" aria-orientation="vertical"></div>
+      <article id="monitor">
+        <div class="row">
+          <b id="name"></b>
+          <div class="space"></div>
+          <small style="color: #c2baa8">16 ∶ 9　／　24 fps</small>
+        </div>
+        <div id="screen">
+          <div id="stage">
+            <canvas id="view" width="960" height="540"></canvas><video id="movie" playsinline hidden></video>
+            <div id="emptyStage" hidden>
+              <svg width="62" height="52" viewBox="0 0 62 52" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 15V5h11m32 0h11v10M4 37v10h11m32 0h11V37" opacity=".55"/>
+                <path d="M24 15l18 11-18 11z" fill="currentColor" stroke-width="1.5"/>
+              </svg>
+              <b>開始第一鏡</b>
+              <div class="row"><button id="startPrompt" class="hot">撰寫提示詞</button><button id="startFrame">選擇首幀</button><button id="startMovie">匯入影片</button></div>
+            </div>
+            <div id="overlay"></div><div id="trackOverlay"></div>
+            <span id="captionView" translate="no"></span>
+          </div>
+        </div>
+        <div class="row">
+          <button id="back" aria-label="前一幀">◀│</button><button id="play">▶ 播放</button
+          ><button id="next" aria-label="後一幀">│▶</button>
+          <div class="space"></div>
+          <output id="time"></output>
+        </div>
+        <div id="monitorVersions"><div id="versionDock"><div id="takeRow"></div><button id="compare" title="並排比較兩個版本">比較</button><button id="candidate">＋ 候選影片</button></div></div>
+        <div id="promptBelow"></div>
+      </article>
+      <div class="grip" id="gripRight" role="separator" tabindex="0" aria-label="屬性欄寬度" aria-orientation="vertical"></div>
+      <aside id="inspector">
+        <div id="trackContext" hidden></div>
+        <div class="row">
+          <b id="shot"></b>
+          <div class="space"></div>
+          <small id="duration"></small>
+        </div>
+        <div id="director">
+          <details id="recipe">
+            <summary>拍攝設定 · <span id="recipeLabel"></span></summary>
+            <select id="engine" aria-label="生成引擎"><option value="comfy">ComfyUI · H3</option><option value="tela">Tela · 本機 INT4</option></select>
+            <div id="telaFields" hidden>
+              <small id="telaStatus"></small>
+              <label>原生尺寸<select id="nativeSize"><option>864x480</option><option selected>960x544</option><option>1344x768</option><option>1920x1088</option></select></label>
+              <label>生成總格數<select id="totalFrames"></select></label><small id="netFrames"></small>
+              <label>顯存預算（MB）<input id="vram" type="number" min="3000" max="24000" step="100" /></label>
+              <label>片尾停格重拍 · 實驗
+                <select id="retryLimit"><option value="0">關閉</option><option value="1">最多重拍 1 次</option><option value="2">最多重拍 2 次</option><option value="3">最多重拍 3 次</option></select>
+              </label>
+              <small>只用於動作鏡頭。依最後 10 格的畫面變化判斷，每次更換種子，各版都保留。</small>
+              <label><input id="spark" type="checkbox" />Spark 稀疏注意力</label>
+            </div>
+            <div id="comfyFields">
+              <label>生成畫質<select id="genQuality"><option value="fast">快速 · 0.40 MP</option><option value="standard">標準 · 0.60 MP</option><option value="high">細緻 · 0.98 MP</option></select></label>
+              <label>取樣器<select id="sampler"><option>res_multistep</option><option>euler</option><option>lcm</option></select></label>
+              <label><input id="selflift" type="checkbox" />SelfLift 兩段取樣（Euler）</label>
+              <label><input id="speedup" type="checkbox" />INT8 與稀疏注意力</label>
+            </div>
+            <label>取樣步數<input id="sampleSteps" type="number" min="4" max="16" /></label>
+            <div class="row"><button id="inspectRecipe">檢查拍攝單</button><button id="reuseRecipe">複製此版重拍</button></div>
+          </details>
+          <div class="row"><button id="shotPlan">全片檢查</button><button id="cues">分時提示</button><button id="library">資產庫</button></div>
+          <div id="promptSide">
+            <div id="promptDock">
+              <div id="promptGrip" tabindex="0" role="separator" aria-orientation="horizontal" aria-label="提示詞高度" title="拖曳調整高度，雙擊恢復自動"></div>
+              <div class="promptHead">
+                <label for="prompt">提示詞</label>
+                <button id="dockCues">分時編排</button>
+                <button id="dockRefs" title="插入已啟用的素材引用">＠ 素材</button>
+                <span class="space"></span><span id="dockCount"></span>
+                <button id="dockSize" aria-controls="prompt">展開</button>
+                <button id="widePrompt" title="開啟專注編寫視窗">專注 ↗</button>
+                <button id="dockOptions" popovertarget="promptMenu" aria-label="提示詞位置與高度">⋯</button>
+              </div>
+              <div id="promptMenu" popover>
+                <button id="dockPlace">移到右欄</button>
+                <button id="dockPin" aria-pressed="false">固定高度</button>
+              </div>
+              <textarea id="prompt" translate="no" aria-label="鏡頭提示詞" placeholder="描述畫面、動作和運鏡…"></textarea>
+              <div id="dockPicks" hidden></div>
+            </div>
+          </div>
+          <label for="link">鏡頭接續</label
+          ><select id="link">
+            <option value="0">獨立起拍</option>
+            <option value="1">接上一鏡尾幀</option>
+            <option value="2">接上一鏡動作 · 22 幀</option>
+          </select>
+          <small id="motionNote" hidden>本機單鏡取上一段原片最後 22 幀，另生聲音。限 5～14 秒，可搭配參考圖。指定尾幀會引導最後一格回到該構圖，姿勢差異大可能跳動。成片自動裁掉重疊。</small>
+          <label id="motionSizeLabel" hidden><input type="checkbox" id="motionSize" />沿用原片尺寸 · 避免改變構圖</label>
+          <div class="row" id="frames"></div>
+          <details id="continuity">
+            <summary>接續參考 · <span id="refCount"></span></summary>
+            <small>首尾幀決定剪接畫面。另選原圖，延伸或新增下一鏡會沿用。關閉可保留素材。</small>
+            <div id="refSlots"></div>
+            <label for="slate">場記 · 只供對照，保留在專案</label>
+            <textarea id="slate" maxlength="1600" placeholder="左手拿書、右側一支紅髮夾，轉身後核對"></textarea>
+            <button id="slatePrev">帶入前鏡場記與參考圖</button>
+            <div class="row">
+              <button id="portraits">跨鏡人物對照</button>
+              <button id="scanTail">比較片尾清晰度</button>
+              <button id="scanMotion">比較片尾動作</button>
+              <button id="inspectJoin">檢查與前段接縫</button>
+            </div>
+            <label for="fixedSeed">本機單鏡種子</label>
+            <input id="fixedSeed" type="number" min="0" max="2147483647" placeholder="隨機，填同值可比較" />
+            <small id="refNote"></small>
+          </details>
+          <input type="file" id="picture" accept="image/png,image/jpeg,image/webp" hidden /><label for="seconds"
+            >拍攝長度（秒）</label
+          ><input id="seconds" type="number" min="5" max="15" /><label
+            ><input id="accelerate" type="checkbox" checked />單鏡加速 · SelfLift ＋ 稀疏注意力</label
+          >
+        </div>
+        <div id="editor">
+          <label>來源範圍（幀，終點不含）</label>
+          <div class="row">
+            <input id="start" aria-label="起始幀" type="number" style="flex: 1" /><span>至</span
+            ><input id="end" aria-label="結束幀" type="number" style="flex: 1" />
+          </div>
+          <div class="row"><label>在播放頭剪接</label><button id="sceneCut">偵測換景</button></div>
+          <div class="row"><button id="trimL">裁掉左側</button><button id="trimR">裁掉右側</button></div>
+          <p><button id="split" class="hot">分割片段</button></p>
+        </div>
+        <div id="mixPanel">
+          <label for="volume">片段音量</label><input id="volume" type="range" min="0" max="100" /><output
+            id="gain"
+            style="color: inherit"
+          ></output>
+        </div>
+        <div id="musicPanel">
+          <button id="chooseMusic">＋ 加入配樂</button><input type="file" id="musicFile" accept="audio/*" hidden />
+          <div id="musicProps">
+            <label for="musicVolume">配樂音量</label
+            ><input id="musicVolume" type="range" min="0" max="100" /><label for="musicStart">起點（秒）</label
+            ><input id="musicStart" type="number" min="0" step="0.1" /><label
+              ><input id="musicFade" type="checkbox" />首尾淡化 1 秒</label
+            ><button id="clearMusic">移除配樂</button>
+          </div>
+        </div>
+        <div id="titles">
+          <div id="titleFields"><label for="caption">片段字幕</label><input id="caption" maxlength="180" />
+          </div><div id="zoomFields"><label>縮放關鍵影格　起點 → 終點（%）</label>
+          <div class="row">
+            <input type="number" min="100" max="300" id="zoomIn" aria-label="起點縮放" style="flex: 1" /><input
+              type="number"
+              min="100"
+              max="300"
+              id="zoomOut"
+              aria-label="終點縮放"
+              style="flex: 1"
+            />
+          </div>
+          </div><details id="gradeFields"><summary>主片調色</summary>
+            <label>亮度 <span id="brightnessVal"></span><input type="range" min="50" max="150" id="brightness" /></label>
+            <label>對比 <span id="contrastVal"></span><input type="range" min="50" max="150" id="contrast" /></label>
+            <label>飽和度 <span id="saturationVal"></span><input type="range" min="0" max="200" id="saturation" /></label>
+            <div class="row"><button id="neutral">還原原色</button><button id="gradeAll">套用整條主片</button></div>
+          </details>
+          <div id="effectsFields"><label for="sharpen">本段線條銳化 · 僅匯出 MP4</label>
+          <select id="sharpen">
+            <option value="0">關閉</option>
+            <option value="25">輕微 · 0.25</option>
+            <option value="45">適中 · 0.45</option>
+          </select>
+          <small>不改原片與接續素材。雜訊和閃爍也可能變明顯。</small>
+          <label for="fade">轉場</label
+          ><select id="fade">
+            <option value="0">直接切換</option>
+            <option value="6">首尾淡黑 0.25 秒</option>
+            <option value="12">首尾淡黑 0.5 秒</option>
+          </select>
+          </div>
+        </div>
+        <div id="inspectorVersions"></div>
+        <div id="takes"><select id="versions" aria-label="拍攝版本"></select></div>
+        <div id="telaProgress" role="status" hidden></div>
+        <div id="warn" role="status"></div>
+      </aside>
+    </main>
+    <section id="timeline">
+      <div id="gripBottom" class="grip" role="separator" aria-label="時間軸高度" tabindex="0"></div>
+      <div class="row">
+        <b>時間軸</b><button id="multi" aria-expanded="false">多軌剪輯</button><button id="subtitleEdit">字幕軌</button><button id="undo">↶ 復原</button><button id="redo">↷ 重做</button
+        ><button id="left">← 左移</button><button id="right">右移 →</button>
+        <div class="space"></div>
+        <button id="remove">移除片段</button><button id="add" class="hot">＋ 接著拍</button>
+      </div>
+      <div id="overview"><canvas id="overviewMap"></canvas><span id="viewPort" hidden></span><input type="range" id="seek" min="0" step="1" aria-label="播放位置" /></div>
+      <div id="multiPanel" hidden>
+        <div class="row">
+          <button id="newVideo">＋ 影片軌</button><button id="newAudio">＋ 音訊軌</button>
+          <select id="trackList" aria-label="目標軌道"></select><button id="trackImport" class="hot">匯入至播放頭</button>
+          <input type="file" id="trackFile" multiple hidden />
+          <button popovertarget="trackMenu">軌道 ▴</button>
+          <div id="trackMenu" popover><button id="copyMain">疊上主片</button><button id="detach">分離原聲</button><button id="dropTrack">移除軌道</button></div>
+          <button id="inspect">屬性</button><button id="cutTrack">分割 S</button>
+          <button popovertarget="clipMenu">片段 ▴</button>
+          <div class="space"></div>
+          <label><input type="checkbox" id="magnet" checked />磁吸</label>
+          <label>縮放 <input type="range" id="trackZoom" min="12" max="240" value="66" /></label>
+        </div>
+        <div id="trackView"></div>
+        <div id="clipMenu" popover>
+          <button id="cloneTrack">複製</button><button id="eraseTrack">刪除</button>
+          <button id="ripple">刪除並前移</button>
+          <button id="crossMix" title="Ctrl 選取兩軌上交錯的片段">交叉淡化</button>
+          <button id="duckMusic" title="字幕區間音量降低至三成">配樂避讓字幕</button><small id="trackHelp"></small>
+        </div>
+      </div>
+      <dialog id="subtitleDialog">
+        <h3>字幕軌</h3>
+        <p>以 24 格對齊，空一行分隔。匯入會取代編輯區內容，套用後生效。</p>
+        <input type="file" accept=".srt,.vtt" id="subtitleLoad" aria-label="匯入純文字 SRT 或 WebVTT" />
+        <textarea id="subtitleText" aria-label="SRT 字幕" translate="no" placeholder="1&#10;00:00:00,000 --> 00:00:02,000&#10;第一行字幕"></textarea>
+        <p role="status" id="subtitleError"></p>
+        <div class="row"><button id="subtitleHere">在播放頭新增</button><button id="subtitleSave">匯出 SRT</button>
+          <button id="subtitleCancel">取消</button><button id="subtitleApply" class="hot">套用</button></div>
+      </dialog>
+      <dialog id="trackInspector">
+        <h3 id="clipName"></h3>
+        <form id="clipForm">
+          <div id="clipFields"></div>
+          <p class="row"><label>片內格 <input type="number" id="keyAt" min="0" /></label>
+          <button type="button" id="keyAdd">◆ 記錄此格</button><button type="button" id="keyRemove">移除關鍵格</button></p>
+          <div class="row" id="keyList"></div>
+          <p id="clipError" role="status"></p>
+          <div class="row"><button type="button" id="clipCancel">取消</button><button class="hot">套用</button></div>
+        </form>
+      </dialog>
+      <div id="rail"><div id="strip"></div></div>
+      <details id="layerTools"><summary>疊影工具</summary><div class="row" id="layerBar">
+        <button id="layerNew">＋ 疊影軌</button
+        ><select id="layerSource" aria-label="疊影來源"></select
+        ><button id="layerImport">匯入疊影</button
+        ><input id="layerFile" type="file" accept="video/*" hidden /><small>從播放頭加入</small>
+      </div>
+      <div id="layerRows"></div></details>
+      <dialog id="layerDialog">
+        <h3>疊影軌</h3>
+        <form id="layerForm">
+          <div id="layerFields"></div>
+          <p id="layerError" role="status"></p>
+          <div class="row">
+            <button type="button" id="layerCancel">取消</button><button type="button" id="layerRemove">移除</button
+            ><button type="button" id="layerUp">移到最上層</button><button class="hot">套用</button>
+          </div>
+        </form>
+      </dialog>
+      <div id="musicTrack" hidden></div>
+    </section>
+    <footer>
+      <button id="still">取出此幀</button><button id="extend">延伸</button><button id="bridge">補拍過場</button>
+      <button id="retake">重拍片段</button><button id="repair">送拆幀台</button><button id="returnRepair">取回修幀</button>
+      <div class="space"></div><button popovertarget="shootMenu">拍攝稿 ▴</button>
+      <div popover id="shootMenu"><button id="single">儲存單鏡</button><button id="chain">儲存長片</button><button id="runChain" hidden>本機拍長片</button></div>
+      <button id="stopShoot">停止拍攝</button><button id="fetchTake">取回成品</button><button id="shoot" class="hot">本機拍此鏡</button>
+    </footer>
+    <dialog id="writer">
+      <div class="row"><h3>鏡頭提示詞</h3><span id="writerName"></span><div class="space"></div><output id="letterCount"></output></div>
+      <div id="mentionBar" class="row"></div>
+      <textarea id="longText" aria-label="完整提示詞" translate="no"></textarea>
+      <p id="writerStatus"></p>
+      <div class="row"><button id="cancelText">取消</button><div class="space"></div><button id="saveText" class="hot">套用提示詞</button></div>
+    </dialog>
+    <dialog id="compareDialog">
+      <div class="row"><h3>版本對照</h3><div class="space"></div><button id="closeCompare">關閉</button></div>
+      <div id="pair"></div>
+      <div class="row"><button id="syncPlay">同步播放</button><input type="range" id="pairSeek" min="0" step="1" aria-label="對照格" /><output id="pairTime"></output></div>
+      <small>從原片開頭同步至較短版本結尾。採用時保留既有剪點。</small>
+    </dialog>
+    <dialog id="runList">
+      <div class="row"><h3>全片拍攝檢查</h3><div class="space"></div><button id="runClose">關閉</button></div>
+      <p id="runSummary"></p><div id="runRows"></div>
+      <small>檢查鏡頭條件和本機連線。開拍前仍會確認素材、原片尺寸和執行狀態。</small>
+    </dialog>
+    <dialog id="sceneDialog">
+      <h3>偵測換景</h3>
+      <label>差異門檻 <input id="cutLevel" type="range" min="10" max="80" value="36" /></label>
+      <p id="sceneStatus"></p><div id="sceneList"></div>
+      <p>快速運鏡或閃光可能被選中。分割後每段會各自套用縮放和淡入淡出。</p>
+      <div class="row"><button id="sceneClose">取消</button><button id="sceneApply" class="hot">分割勾選位置</button></div>
+    </dialog>
+    <dialog id="portraitDialog" aria-labelledby="portraitHeading">
+      <div class="row">
+        <h3 id="portraitHeading">跨鏡人物對照</h3>
+        <div class="space"></div>
+        <button id="portraitClose">關閉</button>
+      </div>
+      <p>點第一張原圖中的臉或衣領，其餘畫面會在附近尋找相似紋理。點各張原圖可單獨校正。</p>
+      <div class="row">
+        <label for="portraitSize">取景範圍</label>
+        <input type="range" id="portraitSize" min="20" max="100" value="65" step="5" />
+        <output id="portraitRatio" for="portraitSize"></output>
+        <button id="portraitAlign">重新對齊</button>
+      </div>
+      <div id="portraitGrid"></div>
+      <p id="portraitInfo" role="status"></p>
+      <div class="row">
+        <label><input type="checkbox" id="portraitCrop" />只用框內畫面</label>
+        <button id="portraitEnd" hidden>整格設為本鏡尾幀</button>
+        <button id="portraitApply" class="hot">設為本鏡人物參考</button>
+      </div>
+    </dialog>
+    <dialog id="cueDialog">
+        <h3 id="cueTitle"></h3>
+        <p>依鏡頭起點填起格與終格（終格不含），拖曳色條平移。時序文字用於引導，無法保證逐格命中。</p>
+        <div id="cueList"></div>
+        <div class="row"><button id="cueAdd">＋ 分段</button><button id="cueSave" class="hot">套用</button><form method="dialog"><button>取消</button></form></div>
+        <pre id="cuePreview" translate="no"></pre>
+      </dialog>
+      <dialog id="assetDialog">
+        <h3>從資產庫選擇圖片</h3>
+        <select id="assetRole" aria-label="套用用途"><option value="character">人物與服裝</option><option value="scene">場景與畫風</option><option value="prop">道具與細節</option><option value="first">首幀</option><option value="last">尾幀</option></select>
+        <div id="assetList"></div><form method="dialog"><button>關閉</button></form>
+      </dialog>
+      <dialog id="planDialog">
+        <div class="row"><h3>拍攝單</h3><div class="space"></div><button id="graphLoad">預覽 H3 節點</button></div>
+        <div id="flowNodes"></div><div id="graphResult" translate="no"></div>
+        <details id="rawRecipe"><summary>完整參數與提示詞</summary><pre id="planText" translate="no"></pre></details>
+        <form method="dialog"><button>關閉</button></form>
+      </dialog>
+      <dialog id="joinDialog">
+      <h3>接縫前後 · 原片逐格比較</h3>
+      <div id="joinGrid"></div>
+      <p id="joinStats"></p>
+      <button id="joinLoop">慢放前後半秒</button>
+      <div id="joinPanel" hidden>
+        <canvas id="joinView" width="640" height="360"></canvas>
+        <input type="range" id="joinScrub" min="0" step="1" aria-label="接縫逐格預覽" />
+        <div class="row">
+          <button id="joinPlay">播放</button>
+          <select id="joinRate" aria-label="接縫播放速度">
+            <option value="0.25">¼ 倍</option><option value="0.5">½ 倍</option><option value="1">原速</option>
+          </select>
+          <button id="joinBack">上一格</button><button id="joinCut">回接點</button><button id="joinNext">下一格</button>
+          <b id="joinNow"></b>
+        </div>
+      </div>
+      <small>比較相鄰兩格的平均亮度差，範圍 0～255。運鏡、刻意換景與閃光也會拉高差值。這裡只看原片，未套用淡入淡出、字幕與疊影。</small>
+      <form method="dialog"><button>關閉</button></form>
+    </dialog>
+    <dialog id="tailDialog">
+      <h3>選擇延伸起點</h3>
+      <p id="tailHelp"></p>
+      <div id="tailGrid"></div>
+      <p>選較早的畫面會同步縮短本段影音，後續剪點會前移。原片保留，可復原。</p>
+      <form method="dialog"><button>保留目前剪點</button></form>
+    </dialog>
+    <dialog id="dialog">
+      <h3 id="heading"></h3>
+      <select id="choices"></select
+      ><textarea id="storyText" placeholder="貼上故事，每行一鏡。也可以請 AI 拆鏡。"></textarea>
+      <p id="info"></p>
+      <div class="row">
+        <button id="cancel">取消</button><button id="ai">AI 拆鏡</button
+        ><button id="accept" class="hot">建立副本</button>
+      </div>
+    </dialog>
+    <script type="module" src="js/film/main.js"></script>
+  </body>
+</html>

@@ -33,6 +33,15 @@ button, select, input { font: inherit; color: inherit; }
 
 /* 走帶列 */
 .md-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.md-group { display:flex; align-items:center; flex-wrap:wrap; gap:5px; padding:5px; border-radius:6px; background:var(--case-2); min-width:0; }
+.md-output { margin-left:auto; }
+.md-bar #mdSong { min-width:0; max-width:min(15rem,50vw); }
+.md:has(.md-empty:not([hidden])) > :is(.md-top,.md-tabs,.md-pane) { display:none; }
+.md > .md-empty { position:static; align-self:center; max-width:45rem; margin-top:6vh; }
+@media(max-width:780px) {
+  .md .md-prev { width:32%; }
+  .md-output { margin-left:0; }
+}
 .md-bar select { max-width: 260px; background: var(--field); border: 1px solid var(--field-line); border-radius: 4px; padding: 3px 6px; }
 .md-btn { background: var(--key); border: 1px solid var(--key-side); border-bottom-width: 3px; border-radius: 4px; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
 .md-btn:active, .md-btn.pressed { border-bottom-width: 1px; transform: translateY(2px); }

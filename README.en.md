@@ -33,6 +33,12 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1216.1
+
+- The new Director workspace includes expandable prompts, timed cues, reference media, take comparisons, multitrack editing, subtitles, MP4 export and .pdFilm backups. Keep original projects before importing. Optional Tela weights are separate.
+- Download the [PaintDeck skill](resources/extras/fablecut/paintdeck/SKILL.md) from Settings or get the [skill package](https://github.com/sressky12-ux/PaintDeck/releases/download/v26.1216.1/paintdeck.zip). Offline examples are included. The optional MCP tool anima_official_guide fetches pinned official guides from GitHub.
+- Improved SnapRef reconnection and training status refresh.
+
 ## What’s in 26.1214.5
 
 - The assistant skips the final image review by default unless explicitly requested. You can ask it to review the latest batch afterwards, save per-LoRA trigger rules, and compare the submitted prompt with the draft.

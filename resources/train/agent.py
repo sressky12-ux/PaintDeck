@@ -251,7 +251,8 @@ class State:
                 self.error = f"訓練程式結束了（代碼 {rc}）：{tail}"[:1500]
 
     def launch(self, cmd, cwd, name, python_src=None):
-        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", TRAIN_OUT=self.out, TRAIN_DATA=self.data, TRAIN_NAME=str(name or ""))
+        # PYTHONUTF8：中文 Windows 預設 GBK，torch 讀內建模板沒指定編碼會崩（UnicodeDecodeError 0x94）
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1", TRAIN_OUT=self.out, TRAIN_DATA=self.data, TRAIN_NAME=str(name or ""))
         if python_src and os.path.isdir(python_src):
             paths = [python_src, env.get("PYTHONPATH")]
             env["PYTHONPATH"] = os.pathsep.join(p for p in paths if p)

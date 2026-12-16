@@ -12,8 +12,12 @@
      上半部編曲時間軸＋影片預覽，下半部分頁切換調音台／鋼琴捲軸／樂器庫。資料都來自 mixdesk（/api/mixdesk/*）。 -->
 <div class="md" id="md">
   <header class="md-bar" id="mdBar">
+    <div class="md-group" role="group" aria-label="曲目與影片">
     <select id="mdSong" aria-label="曲子"></select>
-    <button class="md-btn" id="mdNew" type="button" title="新曲子">＋</button>
+    <button class="md-btn" id="mdNew" type="button" title="新曲子">＋ 新曲</button>
+    <button class="md-btn" id="mdVideoBtn" type="button" title="設定這首配的影片">選配樂影片</button>
+    </div>
+    <div class="md-group" role="group" aria-label="播放與節拍">
     <button class="md-btn on" id="mdPlay" type="button" title="播放／暫停（空白鍵）">▶</button>
     <button class="md-btn" id="mdStop" type="button" title="停止並回到開頭">■</button>
     <button class="md-btn" id="mdLoop" type="button" title="循環播放（在尺規上拖一段設範圍）">⟲</button>
@@ -22,13 +26,14 @@
     <span class="md-vfd" id="mdSig">4/4</span>
     <span class="md-vfd" id="mdBarNo">第 1 小節</span>
     <button class="md-btn" id="mdAB" type="button" title="聽正式母帶（渲染出來的 mix.wav）／預覽各軌">預覽</button>
-    <span class="md-grow"></span>
+    </div>
+    <div class="md-group md-output" role="group" aria-label="修改與輸出">
     <span class="md-vfd md-pending" id="mdPending" hidden></span>
     <button class="md-btn" id="mdUndo" type="button" title="復原（Ctrl+Z）">↶</button>
     <button class="md-btn" id="mdRedo" type="button" title="重做（Ctrl+Y）">↷</button>
     <button class="md-btn acc" id="mdApply" type="button" title="把修改寫回譜檔並重新渲染">套用＋重新渲染</button>
-    <button class="md-btn" id="mdVideoBtn" type="button" title="設定這首配的影片">🎬 影片</button>
     <button class="md-btn" id="mdStudio" type="button" title="把配樂（和各軌分軌）放進剪輯台素材">送到剪輯台</button>
+    </div>
   </header>
   <div class="md-msg" id="mdMsg" role="status" hidden></div>
   <div class="md-err" id="mdErr" role="alert" hidden></div>
@@ -39,7 +44,7 @@
     <div class="md-prev" id="mdPrev">
       <video id="mdVideo" playsinline preload="auto" muted></video>
       <div class="md-sub" id="mdSub"></div>
-      <div class="md-cap" id="mdVideoCap">沒有影片：按上面的「🎬 影片」選一支</div>
+      <div class="md-cap" id="mdVideoCap">按「選配樂影片」載入畫面</div>
     </div>
   </div>
 

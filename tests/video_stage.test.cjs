@@ -9,26 +9,8 @@ const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
 const mainJs = fs.readFileSync(path.join(__dirname, '../ui/js/main.js'), 'utf8');
 
 const count = (s, needle) => s.split(needle).length - 1;
-/** 從 open（第一次出現）切到它之後第一個 close */
-function slice(open, close) {
-  const a = html.indexOf(open);
-  assert.ok(a >= 0, `找不到 ${open}`);
-  const b = html.indexOf(close, a);
-  assert.ok(b > a, `${open} 之後找不到 ${close}`);
-  return html.slice(a, b);
-}
-/** 從 data-dock="id" 那個元素開始，切到下一個 data-dock="…" 或 </main>（面板不巢狀） */
-function dockBlock(id) {
-  const a = html.indexOf(`data-dock="${id}"`);
-  assert.ok(a >= 0, `找不到 data-dock="${id}"`);
-  const rest = html.slice(a + 10);
-  const next = rest.search(/data-dock="|<\/main>/);
-  return html.slice(a, a + 10 + next);
-}
-const has = (block, id) => block.includes(`id="${id}"`);
-
 function load() {
-  const source = fs.readFileSync(path.join(__dirname, '../ui/js/videostage.js'), 'utf8')
+  const source = fs.readFileSync(path.join(__dirname, 'fixtures/legacy-film/videostage.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const store = { get: (_k, d) => d, set() {} };
   const context = vm.createContext({ console, store, app: {}, el: () => null, $: () => null, $$: () => [], debounce: (f) => f });
@@ -36,42 +18,6 @@ function load() {
   return context.subject;
 }
 
-// ---- Task 1：頁首列、拍攝單抽屜
-test('頁首列：#videoSub 不在 <details> 裡、旁邊有 #shOpen', () => {
-  assert.equal(count(html, 'id="videoSub"'), 1);
-  assert.equal(count(html, 'id="shFold"'), 0);
-  assert.equal(count(html, 'id="shOpen"'), 1);
-});
-test('拍攝單抽屜：#shDrawer 包著 #shBody，有 #shClose', () => {
-  const d = slice('id="shDrawer"', '</aside>');
-  assert.ok(has(d, 'shBody'));
-  assert.ok(has(d, 'shClose'));
-});
-test('狀態燈搬進頁首列', () => {
-  assert.equal(count(html, 'id="h3Status"'), 1);
-  assert.equal(count(html, 'id="hcStatus"'), 1);
-  const head = slice('data-sub="sheet"', '</section>');
-  assert.ok(has(head, 'h3Status'));
-  assert.ok(has(head, 'hcStatus'));
-});
-
-// ---- Task 2：短片舞台
-test('短片：膠囊、提示詞卡、工作與成品各一塊', () => {
-  for (const id of ['start', 'board', 'shots', 'where', 'adv', 'h3compose', 'h3tasks']) {
-    assert.equal(count(html, `data-dock="${id}"`), 1, id);
-  }
-  assert.equal(count(html, 'id="h3Stage"'), 1);
-  assert.equal(count(html, 'id="h3CapRow"'), 1);
-  const compose = dockBlock('h3compose');
-  for (const id of ['h3Idea', 'h3Go', 'h3Secs', 'h3Aspect', 'h3Quality', 'h3Count', 'h3Est']) assert.ok(has(compose, id), id);
-  const tasks = dockBlock('h3tasks');
-  assert.ok(has(tasks, 'h3Jobs'));
-  assert.ok(has(tasks, 'h3Out'));
-});
-test('短片：main.js 用 h3stage，不再用舊的 dockCols', () => {
-  assert.ok(mainJs.includes('name: "h3stage"'));
-  assert.ok(!mainJs.includes('dockCols("h3",'));
-});
 test('fmtShots、fmtWhere', () => {
   const { fmtShots, fmtWhere } = load();
   assert.equal(fmtShots(0), '—');
@@ -80,19 +26,18 @@ test('fmtShots、fmtWhere', () => {
   assert.equal(fmtWhere(''), '—');
   assert.equal(fmtWhere(undefined), '—');
 });
-
-// ---- Task 3：長片舞台
-test('長片：膠囊、開拍列、開拍與成品各一塊', () => {
-  for (const id of ['film', 'shared', 'hcrun', 'hcshoot']) assert.equal(count(html, `data-dock="${id}"`), 1, id);
-  const run = dockBlock('hcrun');
-  for (const id of ['hcRun', 'hcStop', 'hcJoin', 'hcEst', 'hcWhere', 'hcAspect', 'hcQuality']) assert.ok(has(run, id), id);
-  const shoot = dockBlock('hcshoot');
-  for (const id of ['hcCloud', 'hcGoCloud', 'hcMsg', 'hcFinal']) assert.ok(has(shoot, id), id);
-  const stage = slice('id="hcStage"', 'data-dock=');
-  assert.ok(has(stage, 'hcSegs'));
-  assert.ok(has(stage, 'hcAddSeg'));
+test('導演首頁固定載入新工作台，不再掛舊介面和初始化程式',()=>{
+  const studio=fs.readFileSync(path.join(__dirname,'../ui/js/studio.js'),'utf8');
+  assert.equal(count(html,'id="filmWorkspace"'),1);
+  assert.match(studio,/export function show\(\) \{ setTab\("film"\)/);
+  assert.ok(studio.includes('/static/film.html'));
+  for(const id of ['dirProj','stFrame','h3Work','hcHost','videoSub','shDrawer','dirCharModal','stExpModal','stTipsModal'])
+    assert.equal(count(html,'id="'+id+'"'),0,id);
+  for(const mod of ['director','h3','h3chain','shotsheet','videostage'])
+    assert.ok(!mainJs.includes(mod+'.init('),mod);
 });
-test('長片：main.js 用 hcstage，不再用舊的 dockCols', () => {
-  assert.ok(mainJs.includes('name: "hcstage"'));
-  assert.ok(!mainJs.includes('dockCols("h3long",'));
+test('舊專案匯入、刀剪、鏡頭重拍與本機長片同頁提供',()=>{
+  const film=fs.readFileSync(path.join(__dirname,'../ui/film.html'),'utf8');
+  for(const id of ['legacy','cutImport','engine','inspectRecipe','reuseRecipe','runChain','inspectJoin','backup','recover','mp4'])
+    assert.equal(count(film,'id="'+id+'"'),1,id);
 });

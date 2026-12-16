@@ -306,6 +306,10 @@ async function upload(file, kind) {
 
 // ---------------------------------------------------------------- 說明文件
 function docs(section) {
+  if (section?.trim().toLowerCase() === "paintdeck") {
+    try { return fs.readFileSync(path.join(__dirname, "paintdeck", "SKILL.md"), "utf8"); }
+    catch { return "找不到 PaintDeck 技能，請確認安裝版本。可改查 anima_docs 目錄。"; }
+  }
   let md;
   try { md = fs.readFileSync(GUIDE, "utf8"); } catch { return "找不到 anima-guide.md（生圖站安裝不完整）"; }
   md = md.split("{{ANIMA_URL}}").join(BASE) + `
@@ -329,7 +333,14 @@ function docs(section) {
 }
 
 // ---------------------------------------------------------------- 工具
+const official = require("./paintdeck/scripts/official.cjs");
 const TOOLS = [
+  {
+    name: "anima_official_guide",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    description: "限允許連網時使用。從 GitHub 讀一份固定版本的官方提示詞文件，核對雜湊。代號見 anima_docs 的 paintdeck。只查文字，不傳作品，不安裝或生成。",
+    inputSchema: { type: "object", additionalProperties: false, properties: { id: { type: "string", enum: official.ids } }, required: ["id"] },
+  },
   {
     name: "anima_status",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -352,7 +363,7 @@ const TOOLS = [
   {
     name: "anima_docs",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: "全站操作說明（中文）：每一頁能做什麼、生成的參數、各台（漫畫、導演、H3 影片、助手、剪輯、拆幀…）的 API 流程、提示詞寫法、規則。不帶 section＝總覽＋目錄；帶 section 只讀標題含那幾個字的段落（例如 \"生成\"、\"漫畫\"、\"H3\"、\"提示詞\"）。動手前先讀相關段落。",
+    description: "全站操作說明（中文），section=paintdeck 可讀跨模型提示詞技能：每一頁能做什麼、生成的參數、各台（漫畫、導演、H3 影片、助手、剪輯、拆幀…）的 API 流程、提示詞寫法、規則。不帶 section＝總覽＋目錄；帶 section 只讀標題含那幾個字的段落（例如 \"生成\"、\"漫畫\"、\"H3\"、\"提示詞\"）。動手前先讀相關段落。",
     inputSchema: { type: "object", properties: { section: { type: "string" } } },
   },
   {
@@ -535,7 +546,7 @@ async function call(name, a) {
         image_workflows: ((st.models && st.models.image_workflows) || []).map((w) => ({ id: w.id, name: w.name, modes: w.modes, family: w.family })),
         tagger: st.tagger, pe: st.pe,
         default_negative_anima: st.settings && st.settings.negative,
-        tips: "先讀 anima_docs；生成用 anima_generate；其他功能用 anima_api。",
+        tips: "先用 anima_docs {section: 'paintdeck'} 讀使用技能；生成用 anima_generate；其他功能用 anima_api。",
       };
       if (a.loras) out.loras = loras.map((l) => ({ name: l.name, family: l.family, trigger: l.trigger || l.triggers || undefined, title: l.title || undefined }));
       if (st.models && st.models.error) out.models_error = st.models.error;
@@ -543,6 +554,8 @@ async function call(name, a) {
     }
     case "anima_danbooru":
       return json(await danbooru(a || {}));
+    case "anima_official_guide":
+      return official.readOfficial(a.id);
     case "anima_docs":
       return docs(a.section);
     case "anima_generate": {

@@ -22,6 +22,10 @@
 - 不要改使用者的預設負面詞、預設組、模型預設值，除非使用者明講。
 - 沒做到的、沒驗證的，照實說。
 
+## PaintDeck 使用技能與新版導演
+
+外部 MCP 可用 anima_docs 的 section 填 paintdeck 取得完整技能，或在「給 AI 操作」下載。新版導演使用影音工作台與 .pdFilm。下文的舊導演、影片台及 FableCut 章節供查舊案與對應服務用，不能據此判定新版畫面或直接修改新版時間軸。
+
 ## 快速上手
 
 1. `anima_status` → 看 `comfyui_online` 是不是 true、`models_by_family` 有哪些模型。

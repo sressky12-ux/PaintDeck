@@ -136,12 +136,34 @@ async function save() {
   } catch (e) { dirty = true; if (current(owner, revision)) toast(e.message, "err"); return false; }
 }
 
-async function create() {
+export async function fromStoryboard(project) {
+  const shots = project.segments || [];
+  if (!shots.length || shots.length > 30) return toast("一條長片可放 1 到 30 段，請先調整分鏡數量。", "err");
+  const adjusted = [], missing = [];
+  const segments = shots.map((shot, i) => {
+    const text = (shot.video || "").trim();
+    if (!text) missing.push(i + 1);
+    const seconds = Number(shot.seconds ?? project.settings?.seconds ?? 5);
+    const secs = Math.min(15, Math.max(5, seconds || 5));
+    if (secs !== seconds) adjusted.push(`第 ${i+1} 段 ${seconds} → ${secs} 秒`);
+    return { text, secs };
+  });
+  if (missing.length) return toast(`第 ${missing.join("、")} 段還沒有影片提示詞，請先補寫。`, "err");
+  const title = project.title + " · 接續版";
+  if (!confirm([`另存「${title}」共 ${segments.length} 段？`, ...adjusted,
+    "只複製影片提示詞與秒數，每段都會接續前一段。首尾幀、素材、模型和成品留在原專案。",
+    "請在新長片檢查轉場和素材。這一步不會開拍。"].join("\n"))) return false;
+  return create({ title, review:true, segments });
+}
+
+async function create(draft = { title: "未命名長片", review: true, segments: [{ secs: 10, text: "" }] }) {
   const owner = chain, revision = openRevision;
   try {
-    const r = await api("/api/h3/chain/save", { json: { chain: { title: "未命名長片", review: true, segments: [{ secs: 10, text: "" }] } } });
+    if (dirty && (!(await save()) || !current(owner, revision))) return false;
+    const r = await api("/api/h3/chain/save", { json: { chain: draft } });
     if (!current(owner, revision)) return;
     await loadList(r.id);
+    return chain?.id === r.id;
   } catch (e) { toast(e.message, "err"); }
 }
 
@@ -170,7 +192,7 @@ function paint() {
   if (!mode) {
     const input = el("input", { type:"checkbox", id:"hcReviewMode" });
     const row = el("label", {class:"check film-review-mode"}, input, "逐鏡審片：拍好一鏡後先選版本，再繼續下一鏡");
-    F("hcSegs").before(row);
+    F("hcOptions").append(row);
     input.onchange = () => { if(chain) { chain.review=input.checked; changed(); } };
     mode = input;
   }
@@ -181,7 +203,7 @@ function paint() {
     const input = el("input", { type: "checkbox", id: "hcRefDit" });
     const row = el("label", { class: "check film-review-mode", title: "接續段沒有首幀可看，角色的衣服、髮色會一段一段跑掉。開著時參考圖（沒放參考圖就用第 1 段的首幀）會同時送進影片模型本體，每一步都看得到原圖，每段大約慢 5%。這段有尾幀時不送" },
       input, "參考圖送進影片模型本體：接續段守住角色的衣服、髮色、畫風");
-    F("hcSegs").before(row);
+    F("hcOptions").append(row);
     input.onchange = () => { if (chain) { chain.ref_dit = input.checked; changed(); } };
     dit = input;
   }
@@ -233,28 +255,52 @@ const lastDone = () => (chain?.segments || []).reduce((a, s, i) => (s.status ===
 
 function paintSegs() {
   const box = F("hcSegs");
-  if (!chain) return box.replaceChildren(el("div", { class: "muted sm" }, "選一條長片，或按「＋ 新的」"));
+  paintRail();
+  F("hcOptions").hidden = !chain;
+  if (!chain) return box.replaceChildren(el("div", { class: "hc-empty" },
+    el("b", {}, "從第一段畫面開始"), el("p", {}, "直接逐段寫提示詞，或先到劇情分鏡把故事拆成鏡頭。"),
+    btn("建立長片並寫提示詞", () => create(), "akey go"), btn("從劇情拆段", () => F("dirFromStory").click())));
   box.replaceChildren(...chain.segments.map(segEl));
+}
+
+function paintRail() {
+  const segs = chain?.segments || [];
+  const total = segs.reduce((n,s) => n + Number(s.secs), 0);
+  F("hcTotal").textContent = segs.length ? `${segs.length} 段 · 設定共 ${+total.toFixed(2)} 秒` : "";
+  F("hcRail").replaceChildren(...segs.map((s,i) => btn(
+    `${String(i+1).padStart(2,"0")} · ${s.secs} 秒`,
+    () => { const field = F("hcText"+i); field.closest(".h3-shot").scrollIntoView({block:"start"}); field.focus({preventScroll:true}); },
+    "hc-step " + s.status, `第 ${i+1} 段 · ${ST[s.status] || ""}`)));
 }
 
 function segEl(s, i) {
   const lock = running() || s.status === "done" || !!s.pending_take;
   const st = el("span", { class: `h3-st ${s.status === "todo" ? "" : s.status}` }, ST[s.status] || s.status);
-  const secs = el("select", { "aria-label": "秒數", disabled: lock }, ...SECS.map((n) => el("option", { value: n }, `${n} 秒`)));
+  const times = SECS.includes(s.secs) ? SECS : [...SECS,s.secs].sort((a,b)=>a-b);
+  const secs = el("select", { "aria-label": `第 ${i+1} 段秒數`, disabled: lock }, ...times.map((n) => el("option", { value: n }, `${n} 秒`)));
   secs.value = String(s.secs);
-  secs.onchange = () => { s.secs = +secs.value; changed(); };
-  const text = el("textarea", { rows: 3, placeholder: i === 0 ? "這段的畫面和動作（英文最穩，例：She kneels and smiles up at the camera, then…）" : "接著發生什麼（例：She slowly stands up and turns to the side…）", disabled: lock });
+  secs.onchange = () => { s.secs = +secs.value; paintRail(); changed(); };
+  const text = el("textarea", { id:"hcText"+i, rows:4, readonly:lock, spellcheck:false,
+    placeholder: i ? "例：她順著小徑往前跑，鏡頭從背後跟上。" : "例：清晨的森林，女孩推開木門，鏡頭慢慢靠近。" });
   text.value = s.text || "";
   text.oninput = () => { s.text = text.value; changed(); };
   const hd = el("div", { class: "h3-shot-hd" }, el("b", {}, `第 ${i + 1} 段`), secs, st,
     s.took ? el("span", { class: "muted sm" }, `花了 ${mins(s.took)}`) : null,
     el("span", { class: "grow" }),
     s.status !== "todo" && !running() ? btn("從這段重拍", () => rerun(i), "akey sm", "這段和後面的段全部重拍（後面的段是接這段拍的）") : null,
-    !lock && !(s.takes || []).length && i > lastDone() && chain.segments.length > 1 ? btn("×", () => { chain.segments.splice(i, 1); paintSegs(); changed(); }, "h3-x", "刪掉這一段") : null);
+    !lock && !(s.takes || []).length && i > lastDone() && chain.segments.length > 1 ? btn("×", () => { chain.segments.splice(i, 1); paintSegs(); paintRun(); changed(); }, "h3-x", "刪掉這一段") : null);
   const lines = el("div", { class: "h3-lines" }, ...(s.lines || []).map((ln, j) => lineEl(s, ln, j, lock)));
-  const out = [hd, text, lines];
+  const start = i ? el("div", {class:"hc-link"}, `接續第 ${i} 段結尾`) :
+    el("div", {class:"row gap wrap"}, el("b", {}, "首幀"),
+      chain.first ? el("img",{class:"hc-last", src:"/input/"+encodeURIComponent(chain.first),alt:"首幀"}) : "選用",
+      ...(!lock ? ["gallery","file"].map(from => btn(from === "gallery" ? "圖庫" : "電腦", () =>
+        pickInto(name => { chain.first = name; paint(); changed(); }, from))) : []),
+      !lock && chain.first ? btn("×", () => { chain.first = null; paint(); changed(); }, "h3-x", "移除首幀") : null);
+  const out = [hd, el("div",{class:"hc-write"},
+    el("div",{}, el("label",{for:text.id}, `第 ${i+1} 段提示詞`), text,
+      el("div",{class:"muted sm"},"直接寫畫面、動作與運鏡。開拍時會加上共用設定和台詞。")),
+    el("div",{class:"hc-frames"}, start, lastEl(s,lock))), lines];
   if (!lock) out.push(el("div", { class: "row gap wrap" }, btn("＋ 台詞", () => { (s.lines ||= []).push({ at: 1, lang: "Chinese", text: "" }); paintSegs(); changed(); })));
-  out.push(lastEl(s, lock));
   if (Array.isArray(s.refs)) out.push(el("div", { class: "muted sm" }, `參考圖：這段只送 ${s.refs.length}／${(chain.refs || []).length} 張（在拍攝單改）`));
   if (s.error) out.push(el("div", { class: "warn-text sm" }, s.error));
   if (s.status === "done") out.push(resultEl(s, i));
@@ -327,7 +373,7 @@ function lineEl(s, ln, j, lock) {
 
 /** 可選的尾幀：預設不釘（釘了不同狀態的尾幀，模型會在半路瞬移） */
 function lastEl(s, lock) {
-  if (!s.last) return lock ? el("span") : el("div", { class: "row gap wrap muted sm" }, "尾幀（可不放；放了模型會趕著到這張，容易跳）",
+  if (!s.last) return lock ? el("span", {}, "尾幀 · 自動") : el("div", { class: "row gap wrap sm" }, el("b", {}, "尾幀"), "選用",
     btn("圖庫", () => pickInto((n) => { s.last = n; paintSegs(); changed(); }, "gallery")), btn("電腦", () => pickInto((n) => { s.last = n; paintSegs(); changed(); }, "file")));
   return el("div", { class: "row gap" }, el("span", { class: "sub" }, "尾幀"), el("img", { class: "hc-last", src: `/input/${encodeURIComponent(s.last)}`, alt: "" }),
     lock ? null : btn("×", () => { s.last = null; paintSegs(); changed(); }, "h3-x", "拿掉尾幀"));
@@ -371,7 +417,7 @@ function paintCloud() {
       ? "用 RunningHub 拍：不用開雲端；每段一個任務，上一段最後約 0.9 秒的畫面和聲音當下一段的開頭（RefMod 不能用）"
       : "還沒填 RunningHub 的 API Key：到「H3 影片」分頁「在哪跑 → RunningHub」填";
     F("hcGoCloud").hidden = !!rhub?.has_key;
-    F("hcGoCloud").textContent = "到「H3 影片」分頁填金鑰";
+    F("hcGoCloud").textContent = "到短片設定 RunningHub";
     paintEst();
     return;
   }
@@ -381,12 +427,12 @@ function paintCloud() {
     paintEst();
     return;
   }
-  F("hcGoCloud").textContent = "到「H3 影片」分頁開雲端";
+  F("hcGoCloud").textContent = "到短片設定雲端";
   const st = cloud;
   const packs = st?.pod_packs || st?.packs || {};
   const ok = st?.phase === "ready" && packs.h3;
   F("hcCloud").textContent = !st ? "讀不到雲端狀態" : ok ? `雲端好了（${st.gpu || "雲端"}）${st.idle_left != null ? `・再閒置 ${st.idle_left} 分鐘自動關` : ""}`
-    : st.phase === "ready" ? "雲端這台沒裝 H3 影片包" : `雲端${{ off: "沒開", starting: "開機中…", stopping: "關機中…" }[st.phase] || st.phase}：要先開雲端，或在「在哪拍」改用 RunningHub`;
+    : st.phase === "ready" ? "雲端這台沒裝 H3 影片包" : `雲端${{ off: "沒開", starting: "開機中…", stopping: "關機中…" }[st.phase] || st.phase}。請開啟雲端，或在「在哪拍」選本機或 RunningHub。`;
   F("hcGoCloud").hidden = ok;
   paintEst();
 }
@@ -408,6 +454,7 @@ function paintRun() {
     : hits.length ? el("span", { class: "warn-text sm" }, `⚠ 接縫跳了：${hits.map((h) => `第 ${h.seam}→${h.seam + 1} 段（第 ${h.frame} 格）`).join("、")}`)
     : el("span", { class: "muted sm" }, "接縫檢查：沒有跳");
   F("hcFinal").replaceChildren(...(fin?.id ? [el("div", { class: "row gap wrap" }, btn(`看接好的長片 #${fin.id}`, () => openFinal(fin.id), "akey sm go"),
+    btn("送到剪輯台", async () => (await import("./studio.js")).sendToEditor(fin.id)),
     seamNote, ck?.sid ? btn("拆幀台看", () => openFramesSess(ck.sid), "akey sm", "在拆幀台逐格看接好的整支") : null)] : [el("span")]));
   F("hcMsg").textContent = r ? lastMsg : "";
 }
@@ -487,7 +534,7 @@ export async function show() {
 
 export function init() {
   F("hcList").onchange = () => open(F("hcList").value);
-  F("hcNew").onclick = create;
+  F("hcNew").onclick = F("hcCreate").onclick = () => create();
   F("hcDel").onclick = remove;
   F("hcTitle").oninput = () => { if (chain) { chain.title = F("hcTitle").value; changed(); } };
   for (const [id, k] of [["hcLook", "look"], ["hcScene", "scene"], ["hcStyle", "style"], ["hcVoice", "voice"], ["hcSound", "sound"]]) {
@@ -497,9 +544,12 @@ export function init() {
     F(id).onchange = () => { if (chain) { chain[k] = F(id).value; changed(); paintCloud(); } };
   }
   F("hcAddSeg").onclick = () => {
-    if (!chain) return;
-    chain.segments.push({ secs: 10, text: "", lines: [], last: null, status: "todo" });
+    if (!chain || running() || chain.segments.length >= 30) return;
+    // 存檔回來會帶空版本清單。初值一致才不會當成拍攝結果更新、重畫後丟失輸入焦點。
+    chain.segments.push({ secs: 10, text: "", lines: [], last: null, status: "todo", takes: [] });
     paintSegs();
+    paintRun();
+    F("hcText"+(chain.segments.length-1)).focus();
     changed();
   };
   F("hcRun").onclick = () => {
@@ -508,6 +558,9 @@ export function init() {
   };
   F("hcStop").onclick = stop;
   F("hcJoin").onclick = join;
-  F("hcGoCloud").onclick = async () => (await import("./studio.js")).openTab("h3");
+  F("hcGoCloud").onclick = async () => {
+    (await import("./studio.js")).openTab("h3");
+    F("h3CapRow").querySelector('[data-cap="where"]').click();
+  };
   paint();
 }

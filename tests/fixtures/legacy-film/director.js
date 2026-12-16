@@ -311,10 +311,14 @@ function renderSegs() {
   box.innerHTML = "";
   slotControls.clear();
   const segs = P?.segments || [];
+  F("dirToLong").disabled = running || !segs.length;
   const done = segs.filter((s) => s.status === "done").length;
   const total = segs.reduce((n, s) => n + Number(s.seconds ?? P.settings?.seconds ?? 5), 0);
   F("dirCount").textContent = segs.length ? `${segs.length} 段・完成 ${done}・約 ${Math.round(total * 10) / 10} 秒` : "";
-  if (!segs.length) box.append(el("div", { class: "muted pad" }, "還沒有段落。左邊寫好劇情，按「AI 分段＋寫提示詞」。"));
+  if (!segs.length) box.append(el("div", { class:"dir-start" },
+    el("b", {}, "從劇情開始"), el("p", {}, "在劇情欄貼上故事，按「AI 分段＋寫提示詞」。在這裡檢查每一鏡，再決定要分開生成或接續拍攝。"),
+    el("button", { class:"akey sm", type:"button", onclick:() => F("dirStory").focus() }, "寫劇情"),
+    el("button", { class:"akey sm", type:"button", onclick:async () => (await import("./studio.js")).openVideo("long") }, "已有提示詞，直接拍長片")));
   segs.forEach((s, i) => box.append(segCard(s, i)));
   const needsReview = segs.some((s) => !!s.pending_take);
   F("dirConcat").disabled = running || needsReview || segs.some((s) => !s.video_id || s.stale || s.status !== "done");
@@ -323,7 +327,9 @@ function renderSegs() {
   fin.hidden = !P?.final?.id;
   fin.innerHTML = "";
   if (P?.final?.id) {
-    fin.append(el("div", { class: "row gap" }, el("b", {}, "成片"), el("span", { class: "muted sm" }, `${P.final.segments || segs.length} 段接成一支，已存進圖庫`)),
+    const finalId = P.final.id;
+    fin.append(el("div", { class: "row gap wrap" }, el("b", {}, "成片"), el("span", { class: "muted sm" }, `${P.final.segments || segs.length} 段接成一支，已存進圖庫`),
+      el("button", { class:"akey sm", type:"button", onclick:async () => (await import("./studio.js")).sendToEditor(finalId) }, "送到剪輯台")),
       el("video", { src: galleryImgUrl(P.final.id), poster: galleryThumbUrl(P.final.id), controls: true, preload: "metadata", playsinline: true }));
   }
 }
@@ -346,6 +352,7 @@ function lockFrame(i) {
 // ---------------------------------------------------------------- 背景工作
 function setRunning(on) {
   running = on;
+  F("dirToLong").disabled = on || !P?.segments?.length;
   F("dirStop").hidden = !on;
   for (const id of ["dirRun", "dirConcat", "dirPlan", "dirShots", "dirImgUse", "dirNew", "dirDel", "dirRename", "dirProj"]) F(id).disabled = on;
   for (const id of ["dirStory", "dirSegN", "dirSecs", "dirRes", "dirWhere", "dirStyle", "dirVisual", "dirExtra", "dirReview"]) if (F(id)) F(id).disabled = on;
@@ -562,6 +569,16 @@ export function init() {
     toast("第一格會用：" + b.model, "ok");
   };
   F("dirPlan").onclick = () => write("plan");
+  F("dirToLong").onclick = async () => {
+    if (running || !P?.segments?.length) return;
+    const project = P;
+    F("dirToLong").disabled = true;
+    try {
+      const { fromStoryboard } = await import("./h3chain.js");
+      if (P !== project || running || !(await save()) || P !== project) return;
+      if (await fromStoryboard(project)) (await import("./studio.js")).openVideo("long");
+    } finally { F("dirToLong").disabled = running || !P?.segments?.length; }
+  };
   F("dirShots").onclick = () => write("shots");
   F("dirRun").onclick = () => run();
   F("dirConcat").onclick = async () => {

@@ -1,0 +1,272 @@
+--- a/src/kohakumoss_data/cache/build.py
++++ b/src/kohakumoss_data/cache/build.py
+@@ -97,8 +97,11 @@
+     """Every caption variant the planner draws for every live row, plus the empty
+     prompt, deduplicated."""
+     out = {""}
+-    variants = dataset.planner.caption_variants
++    count_variants = getattr(dataset, "caption_variant_count", None)
+     for row_id in dataset.catalog.live_ids().tolist():
++        variants = (
++            dataset.planner.caption_variants if count_variants is None else count_variants(row_id)
++        )
+         for variant in range(variants):
+             out.add(dataset.caption(row_id, variant))
+     return sorted(out)
+--- a/src/kohakumoss_data/dataset.py
++++ b/src/kohakumoss_data/dataset.py
+@@ -4,7 +4,9 @@
+ 
+ import math
+ import os
++from bisect import bisect_right
+ from functools import partial
++from itertools import accumulate
+ 
+ import numpy as np
+ import torch
+@@ -35,7 +37,7 @@
+ from kohakumoss_data.seeds import rng_of
+ from kohakumoss_data.types import HostBatch, PlanItem, RowGeometry
+ 
+-DATASET_KEYS = ("weight", "caption", "loss_weight", "catalog", "import_to")
++DATASET_KEYS = ("weight", "caption", "loss_weight", "catalog", "import_to", "caption_mix")
+ log = get_logger(__name__)
+ 
+ 
+@@ -81,6 +83,31 @@
+     )
+ 
+ 
++def weighted_captions(row) -> tuple[tuple[str, ...], tuple[float, ...]] | None:
++    """Read explicit variants from folder JSON metadata and normalize their weights."""
++    if not row.json or "captions" not in row.json:
++        return None
++    variants = row.json["captions"]
++    error = f"{row.locator}: captions must be a non-empty list of text/positive-weight objects"
++    if not isinstance(variants, list) or not variants:
++        raise ValueError(error)
++    texts, weights = [], []
++    for variant in variants:
++        if not isinstance(variant, dict):
++            raise ValueError(error)
++        text, weight = variant.get("text"), variant.get("weight")
++        if not isinstance(text, str) or not text.strip():
++            raise ValueError(error)
++        if type(weight) not in (int, float) or not 0 < weight <= np.finfo(float).max:
++            raise ValueError(error)
++        texts.append(text.strip())
++        weights.append(float(weight))
++    cumulative = tuple(accumulate(weights))
++    if not math.isfinite(cumulative[-1]):
++        raise ValueError(f"{row.locator}: sum of caption weights must be finite")
++    return tuple(texts), tuple(w / cumulative[-1] for w in cumulative)
++
++
+ def first_captions(
+     entry: dict, caption: dict, n: int = 1, seed: int = 0, limit: int = 64
+ ) -> list[str]:
+@@ -97,7 +124,8 @@
+         rows = source.scan()
+     out = []
+     for i, row in enumerate(rows):
+-        text = render(row, rng_of("caption", seed, i, 0), i)
++        mixed = weighted_captions(row) if entry.get("caption_mix") else None
++        text = mixed[0][0] if mixed else render(row, rng_of("caption", seed, i, 0), i)
+         if text:
+             out.append(text)
+         if len(out) == n or i + 1 == limit:
+@@ -165,6 +193,17 @@
+             build_template(entry.get("caption", cfg.caption)) for entry in cfg.datasets
+         ]
+         self._text_est = text_estimate(cfg, self.catalog, self.templates)
++        self._caption_mix = {}
++        enabled = [bool(entry.get("caption_mix")) for entry in cfg.datasets]
++        if any(enabled):
++            for row_id in self.catalog.live_ids().tolist():
++                if enabled[int(self.catalog.source[row_id])]:
++                    mixed = weighted_captions(self.catalog[row_id])
++                    if mixed is not None:
++                        self._caption_mix[row_id] = mixed
++                        self._text_est[row_id] = max(
++                            self.estimate_text_tokens(text) for text in mixed[0]
++                        )
+         self.loss_weight = np.array(
+             [float(entry.get("loss_weight", 1.0)) for entry in cfg.datasets]
+         )
+@@ -259,11 +298,26 @@
+             batch_size=cfg.batch_size,
+             balance=cfg.grad_acc if cfg.data_balance else 0,
+         )
++        if self._caption_mix:
++            kwargs["caption_draw"] = self.draw_caption
+         kwargs.update(cfg.planner_kwargs)
+         return PLANNERS.get(cfg.resolution_mode)(**kwargs)
+ 
++    def caption_variant_count(self, row_id: int) -> int:
++        """Number of variants to enumerate for this row in the offline text pass."""
++        mixed = self._caption_mix.get(row_id)
++        return len(mixed[0]) if mixed else self.planner.caption_variants
++
++    def draw_caption(self, row_id: int, rng: np.random.Generator, variants: int) -> int:
++        """Choose a cached variant for one occurrence of the row."""
++        mixed = self._caption_mix.get(row_id)
++        return bisect_right(mixed[1], rng.random()) if mixed else int(rng.integers(variants))
++
+     def caption(self, row_id: int, variant: int) -> str:
+         """Caption variant `variant` of row `row_id` (fixed per seed, row, variant)."""
++        mixed = self._caption_mix.get(row_id)
++        if mixed:
++            return mixed[0][variant]
+         row = self.catalog[row_id]
+         render = self.renderers[int(self.catalog.source[row_id])]
+         return render(row, rng_of("caption", self.cfg.seed, row_id, variant), row_id)
+--- a/src/kohakumoss_data/resolution/base.py
++++ b/src/kohakumoss_data/resolution/base.py
+@@ -88,6 +88,7 @@
+         drop_last: bool = True,
+         balance: int = 0,
+         attn_tokens: int = 18432,
++        caption_draw: Callable[[int, np.random.Generator, int], int] | None = None,
+     ):
+         if batching not in BATCHINGS:
+             raise ValueError(f"batching must be one of {sorted(BATCHINGS)}")
+@@ -97,6 +98,7 @@
+         self.geometry = geometry
+         self.seed = seed
+         self.caption_variants = max(1, caption_variants)
++        self.caption_draw = caption_draw
+         self.text_len = text_len or no_text
+         self.limits = BatchLimits(
+             max_tokens, batch_size, window, max_samples, drop_last
+@@ -134,7 +136,11 @@
+         rng = rng_of("item", self.seed, epoch, position, row_id)
+         box = self._box(w, h, target, rng)
+         flip = self._flip(rng)
+-        variant = int(rng.integers(self.caption_variants))
++        variant = (
++            int(rng.integers(self.caption_variants))
++            if self.caption_draw is None
++            else self.caption_draw(row_id, rng, self.caption_variants)
++        )
+         return PlanItem(row_id, tuple(target), box, flip, variant)
+ 
+     def sizes(self, item: PlanItem) -> tuple[int, int]:
+--- /dev/null
++++ b/tests/data/loader/test_caption_mix.py
+@@ -0,0 +1,115 @@
++"""CPU coverage for weighted folder captions and offline text lookup."""
++
++import gc
++import json
++import pickle
++from collections import Counter
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from unittest import TestCase
++
++import torch
++from PIL import Image
++
++from kohakumoss_data.cache.build import build_text, caption_set
++from kohakumoss_data.config import DataConfig
++from kohakumoss_data.dataset import MossDataset, first_captions
++
++
++CAPTIONS = {
++    "soft light, forest": 0.30,
++    "柔光，森林": 0.25,
++    "Soft light falls across the forest.": 0.25,
++    "柔和的光線灑落在林間。": 0.20,
++}
++
++
++class TestCaptionMix(TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        # Planner callbacks form cycles that keep Windows cache handles open until GC.
++        self.addCleanup(gc.collect)
++        self.root = Path(tmp.name)
++        for name in ("a", "b"):
++            Image.new("RGB", (16, 16)).save(self.root / f"{name}.png")
++            (self.root / f"{name}.txt").write_text(f"caption {name}", encoding="utf-8")
++        self.write_metadata([
++            {"text": text, "weight": weight} for text, weight in CAPTIONS.items()
++        ])
++        self.entry = {
++            "source": "folder", "path": str(self.root),
++            "txt_as": "nl", "caption_mix": True,
++        }
++
++    def write_metadata(self, captions):
++        (self.root / "a.json").write_text(
++            json.dumps({"captions": captions}, ensure_ascii=False), encoding="utf-8"
++        )
++
++    def dataset(self, **overrides):
++        args = dict(
++            datasets=[self.entry],
++            caption={"template": "nl"},
++            caption_variants=2,  # Explicit variants are independent of the fallback count.
++            cache_dir=str(self.root / "cache"),
++            target_area=256,
++            latent_factor=2,
++            size_step=2,
++            data_scan_workers=1,
++            batching="count",
++            batch_size=1,
++            max_tokens=256,
++            latent_cache="off",
++            text_drop=0.0,
++            text_cache="offline",
++            text_encoder_id="cpu-test",
++        )
++        return MossDataset(DataConfig(**(args | overrides)))
++
++    def test_planner_draws_weighted_variants_and_keeps_legacy_rows(self):
++        ds = self.dataset()
++        target = ds.planner.targets[0]
++        counts = Counter(
++            ds.caption(0, ds.planner.item(0, epoch, 0, target).caption_variant)
++            for epoch in range(4000)
++        )
++        self.assertEqual(set(counts), set(CAPTIONS))
++        for text, probability in CAPTIONS.items():
++            self.assertAlmostEqual(counts[text] / 4000, probability, delta=0.025)
++        self.assertEqual(ds.caption_variant_count(1), 2)
++        self.assertEqual(ds.caption(1, 1), "caption b")
++        self.assertEqual(first_captions(self.entry, {"template": "nl"}), [next(iter(CAPTIONS))])
++        worker = pickle.loads(pickle.dumps(ds))
++        self.assertEqual(worker.planner.plan(31, 0, 1), ds.planner.plan(31, 0, 1))
++
++    def test_prebuild_enumerates_every_variant_and_training_uses_cached_embeddings(self):
++        ds = self.dataset()
++        texts = sorted({"", "caption b", *CAPTIONS})
++        self.assertEqual(caption_set(ds), texts)
++        by_text = {text: i for i, text in enumerate(texts)}
++
++        def encode(batch):
++            return [torch.full((1, 2), by_text[text], dtype=torch.float32) for text in batch]
++
++        encode.encoder_id = "cpu-test"
++        self.assertEqual(build_text(ds, encode, batch_size=2), len(texts))
++        self.assertEqual(build_text(ds, encode), 0)
++
++        ds = self.dataset(token_budget="exact")
++        sampled = set()
++        for index in range(50):
++            item, = ds.planner.plan(index, 0, 1).items
++            text = ds.caption(item.row_id, item.caption_variant)
++            batch = ds.materialize(index)
++            self.assertEqual(batch.text_len.tolist(), [1])
++            self.assertEqual(batch.text[0, 0].item(), by_text[text])
++            sampled.add(text)
++        self.assertEqual(sampled, set(texts) - {""})
++
++    def test_invalid_mix_is_reported_only_when_enabled(self):
++        self.write_metadata([{"text": "bad", "weight": 0}])
++        with self.assertRaisesRegex(ValueError, "a.png: captions"):
++            self.dataset()
++        ds = self.dataset(datasets=[self.entry | {"caption_mix": False}])
++        self.assertEqual(ds.caption(0, 0), "caption a")

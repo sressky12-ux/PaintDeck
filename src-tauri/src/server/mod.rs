@@ -35,6 +35,8 @@ mod api_posewear;
 mod api_pwproxy;
 mod api_runninghub;
 mod api_sdapi;
+mod api_film;
+mod api_tela;
 mod api_studio;
 mod api_video;
 mod api_video_review;
@@ -785,6 +787,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/h3/info", get(api_h3::info))
         // 素材用 base64 包在 JSON 裡送（影片 15 秒以內、網頁擋 150MB 的檔，base64 多三分之一）：放寬全站 64MB 的限制。再大要改成串流上傳（大 JSON 很吃記憶體）
         .route("/api/h3/media", post(api_h3::media).layer(DefaultBodyLimit::max(220 * 1024 * 1024)))
+        .route("/api/h3/preview-graph", post(api_h3::preview_graph))
         .route("/api/h3/generate", post(api_h3::generate))
         .route("/api/h3/stop", post(api_h3::stop))
         .route("/mixdesk", get(api_mixdesk::page))
@@ -849,6 +852,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/voices/{id}/file", get(api_voice::file))
         .route("/api/voices/{id}", delete(api_voice::remove))
         // 影音工作台（剪輯台＝FableCut、拆幀台）
+        .route("/api/film/tela", get(api_tela::info).post(api_tela::shoot))
+        .route("/api/film/tela/{id}", get(api_tela::result).delete(api_tela::stop))
+        .route("/api/film/scan", post(api_film::scan::analyze).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
+        .route("/api/film/render", post(api_film::render).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
         .route("/api/studio/status", get(api_studio::status))
         .route("/api/studio/start", post(api_studio::start))
         .route("/api/studio/stop", post(api_studio::stop))

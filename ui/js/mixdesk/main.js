@@ -109,7 +109,7 @@ function renderAll() {
   $("#mdRedo").disabled = !S.edits.undone.length;
   const v = S.song.video;
   vs.set(v ? `/api/mixdesk/video?song=${api.q(S.path)}&v=${encodeURIComponent(v.path)}` : null, v ? v.offset_sec : 0);
-  $("#mdVideoCap").textContent = v ? `🎬 ${v.path.split(/[\\/]/).pop()}（從第 ${(v.offset_sec || 0).toFixed(2)} 秒開始）` : "沒有影片：按上面的「🎬 影片」選一支";
+  $("#mdVideoCap").textContent = v ? `🎬 ${v.path.split(/[\\/]/).pop()}（從第 ${(v.offset_sec || 0).toFixed(2)} 秒開始）` : "按「選配樂影片」載入畫面";
   showPending();
 }
 
@@ -601,7 +601,7 @@ async function boot() {
   }
   const songs = await fillSongs();
   poll();
-  if (!songs.length) return showEmpty("還沒有曲子：按上面的「＋」新增一首，或請小克寫一首放在 mixdesk 的 songs 資料夾。");
+  if (!songs.length) return showEmpty("按「＋ 新曲」建立配樂，再選影片對照畫面調音。已有譜檔也可以放進 mixdesk 的 songs 資料夾。");
   const last = store.get("mixdesk.song");
   await loadSong(songs.some((s) => s.path === last) ? last : songs[0].path);
 }

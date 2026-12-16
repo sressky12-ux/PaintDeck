@@ -19,8 +19,8 @@ test('tab_button_and_section_exist', () => {
 test('studio_js_wires_mixdesk', () => {
   const js = read('ui/js/studio.js');
   // 公開版匯出時預演台被切掉，"previz" 這格不在
-  assert.match(js, /\["plan", "edit", "frames", "video", (?:"previz", )?"mixdesk"\]\.includes\(t\)/);
-  assert.match(js, /if \(t === "mixdesk"\) mixdeskShow\(\);/);
+  assert.match(js, /\["frames",(?:"previz",)?"mixdesk"\]\.includes\(t\)/);
+  assert.match(js, /if \(tab === "mixdesk"\) mixdeskShow\(\);/);
   const fn = js.slice(js.indexOf('function mixdeskShow'), js.indexOf('\n}\n', js.indexOf('function mixdeskShow')));
   assert.match(fn, /fr\.src = "\/mixdesk"/);
   assert.match(fn, /requestFullscreen/);
@@ -43,6 +43,7 @@ function findPython() {
   return null;
 }
 const TANGLED = ['src-tauri/src/lib.rs', 'src-tauri/src/server/mod.rs', 'src-tauri/tests/api_routes.rs', 'ui/index.html', 'ui/js/studio.js',
+  'ui/js/llm.js', 'tests/llm.test.cjs',
   'resources/extras/fablecut/anima-guide.md', 'resources/extras/fablecut/anima-tools.js', 'src-tauri/src/setup.rs', 'src-tauri/src/brains.rs', 'src-tauri/src/agent_tools.rs', 'ui/manual.html'];
 
 test('public_export_keeps_mixdesk_drops_previz', (t) => {
@@ -61,8 +62,8 @@ test('public_export_keeps_mixdesk_drops_previz', (t) => {
   for (const rel of ['ui/index.html', 'ui/js/studio.js', 'src-tauri/src/server/mod.rs']) assert.ok(!/previz/i.test(txt(rel)), `${rel} 還有預演台`);
   assert.match(txt('ui/index.html'), /data-t="mixdesk"/);
   assert.match(txt('ui/index.html'), /<!-- 混音台：/);
-  assert.match(txt('ui/js/studio.js'), /\["plan", "edit", "frames", "video", "mixdesk"\]/);
-  assert.match(txt('ui/js/studio.js'), /if \(t === "mixdesk"\) mixdeskShow\(\);/);
+  assert.match(txt('ui/js/studio.js'), /\["frames","mixdesk"\]/);
+  assert.match(txt('ui/js/studio.js'), /if \(tab === "mixdesk"\) mixdeskShow\(\);/);
   assert.match(txt('ui/js/studio.js'), /混音台（ui\/mixdesk\.html/);
   assert.equal((txt('src-tauri/src/server/mod.rs').match(/api_mixdesk::/g) || []).length, 15);
   assert.match(txt('resources/extras/fablecut/anima-guide.md'), /## 混音台：/);

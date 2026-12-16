@@ -1,23 +1,19 @@
-// 影音工作台：導演頁的四個分頁（分鏡／剪輯台／拆幀台／影片：拍攝單（js/shotsheet.js）＋H3 短片（js/h3.js）或長片（js/h3chain.js））、剪輯台（嵌開源的 FableCut）、拆幀台、給外面 AI 操作的設定
-// 後端在 src-tauri\src\studio.rs、server\api_studio.rs；工具（Node.js、ffmpeg）由安裝精靈下載（/api/setup/run {only: "tools"}）
+// 導演首頁只掛新版影音工作台。預演、混音、拆幀共用原本的素材服務。
 import { $, $$, el, api, toast, openModal, closeModal, pickFile, store, copyText, typing, fmtBytes } from "./util.js";
 import { pickFromGallery, openLightbox } from "./gallery.js";
 import * as gen from "./gen.js";
 import { app } from "./state.js";
 import * as i18n from "./i18n.js";
-import * as h3 from "./h3.js";
-import * as h3chain from "./h3chain.js";
-
 const F = (id) => document.getElementById(id);
-let tab = store.get("dirTab", "plan");
-let videoSub = store.get("videoSub", "short");
-
-// ================================================================ 分頁
+let tab = "film";
+// 取用首頁已加上本次啟動前綴的網址，內嵌與獨立視窗共用同一版模組。
+const filmUrl = () => F("filmWindow")?.href || "/static/film.html";
 export function init() {
   $("#dirTabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-t]"); if (b) setTab(b.dataset.t); });
-  // 頁首列的「短片／長片」
-  $("#videoSub").addEventListener("click", (e) => { const b = e.target.closest("button[data-sub]"); if (!b) return; e.preventDefault(); openVideo(b.dataset.sub); });
   F("stAiOpen").onclick = openAi;
+  F("mdEdit").onclick = () => setTab("film");
+  F("frPickGallery").onclick = () => F("frNew").click();
+  F("frPickFile").onclick = () => F("frFile").click();
   // 標題列的「AI MCP」：每一頁都看得到（同樣開這個視窗）
   const top = F("aiBtn");
   if (top) top.onclick = openAi;
@@ -32,46 +28,36 @@ export function init() {
   refreshAiLink();
   const aiTimer = setInterval(refreshAiLink, 10000);
   if (aiTimer.unref) aiTimer.unref();
-  initEdit();
+
   initFrames();
   setTab(tab, true);
 }
 
-// 每次切到導演頁（main.js 的 showPage）
-export function show() { setTab(tab); }
-// 別的地方直接打開某個分頁（生成頁的「動起來」選了 H3）；舊名 h3／chain 等於影片分頁的短片／長片
+export function show() { setTab("film"); }
+window.openFilmTool=(tool)=>{
+  if(tool==="ai")return openAi();
+  if(tool==="window")return window.open(filmUrl(),"_blank","noopener");
+  if([...F("dirTabs").querySelectorAll("button")].some(b=>b.dataset.t===tool))setTab(tool);
+};
 export function openTab(t) { setTab(t); }
-/** 打開影片分頁的短片（short）或長片（long） */
-export function openVideo(sub) { setTab(sub === "long" ? "chain" : "h3"); }
-/** 長片分頁的「拆幀台看」：打開拆幀台的某一份 */
+export function openVideo() { setTab("film"); }
 export function openFramesSession(sid) { setTab("frames", true); framesShow(sid); }
-
-function setTab(t, quiet = false) {
-  // 2026-10-24 起 H3 影片和長片合成「影片」一個分頁；舊值（存在 localStorage 的、別處呼叫的）換成子區塊
-  if (t === "h3" || t === "chain") { videoSub = t === "chain" ? "long" : "short"; t = "video"; }
-  if (!["plan", "edit", "frames", "video", "mixdesk"].includes(t)) t = "plan";
-  if (!["short", "long"].includes(videoSub)) videoSub = "short";
-  tab = t;
-  store.set("dirTab", t);
-  store.set("videoSub", videoSub);
-  $$("#dirTabs button").forEach((b) => { const on = b.dataset.t === t; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
-  $$("#videoSub button").forEach((b) => { const on = b.dataset.sub === videoSub; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
-  // 頁首列只亮目前這一種的狀態燈
-  F("h3Status").hidden = videoSub !== "short";
-  F("hcStatus").hidden = videoSub !== "long";
-  $$("#page-director > section[data-tab]").forEach((s) => (s.hidden = s.dataset.tab !== t || (t === "video" && s.dataset.sub !== "sheet" && s.dataset.sub !== videoSub)));
-  $("#page-director").classList.toggle("video", t === "video");
-  if (t !== "frames") stopPlay();
-  if (quiet || app.page !== "director") return;
-  if (t === "edit") editShow();
-  if (t === "frames") framesShow();
-  if (t === "mixdesk") mixdeskShow();
-  if (t === "video") {
-    if (videoSub === "long") h3chain.show(); else h3.show();
-    import("./shotsheet.js").then((m) => m.show()).catch(() => {});
+function setTab(t, quiet=false) {
+  tab=["frames","mixdesk"].includes(t)?t:"film";
+  for(const b of $$("#dirTabs button")) {
+    const on=b.dataset.t===tab;
+    b.classList.toggle("on",on);
+    b.setAttribute("aria-selected",String(on));
   }
+  for(const s of $$("#page-director > section[data-tab]")) s.hidden=s.dataset.tab!==tab;
+  if(tab!=="frames") stopPlay();
+  if(quiet||app.page!=="director")return;
+  const frame=F("filmWorkspace");
+  F("dirTabs").parentElement.hidden=tab==="film";
+  if(tab==="film"&&!frame.hasAttribute("src"))frame.src=filmUrl();
+  if(tab==="frames")framesShow();
+  if (tab === "mixdesk") mixdeskShow();
 }
-
 // ================================================================ 混音台（ui/mixdesk.html；同一個伺服器的獨立頁面）
 function mixdeskShow() {
   const fr = F("mdFrame");
@@ -87,154 +73,9 @@ function mixdeskShow() {
   };
 }
 
-// ================================================================ 剪輯台（FableCut）
-let st = null;          // /api/studio/status
-let toolsPoll = null;
-
-function initEdit() {
-  F("stAdd").onclick = () => pickFromGallery(addToEditor, { video: "also", title: "選一張圖或一支影片放進剪輯台" });
-  F("stExp").onclick = openExports;
-  F("stTips").onclick = () => openModal("#stTipsModal");
-  F("stFull").onclick = () => full(true);
-  F("stUnfull").onclick = () => full(false);
-  F("stStop").onclick = stopEditor;
-  F("stGetTools").onclick = downloadTools;
-  F("stExpOpen").onclick = () => openFolder("exports");
-  F("stOpenSfx").onclick = () => openFolder("sfx");
-}
-
-const setStatus = (s) => (F("stStatus").textContent = s);
-
-async function editShow() {
-  try { st = await api("/api/studio/status"); } catch (e) { return off("讀不到剪輯台的狀態：" + e.message, []); }
-  if (st.running) return showFrame();
-  if (!st.installed) return off("找不到剪輯台的程式檔（resources\\extras\\fablecut），請重新安裝生圖站。", []);
-  if (!st.node) return needTools();
-  start();
-}
-
-function off(msg, btns) {
-  F("stFrame").hidden = true;
-  F("stOff").hidden = false;
-  F("stOffMsg").textContent = msg;
-  F("stOffBtns").replaceChildren(...btns);
-  F("stStop").hidden = true;
-  F("stGetTools").hidden = true;
-  setStatus("剪輯台沒開");
-}
-
-function needTools() {
-  off("剪輯台要用 Node.js 和 ffmpeg（免費的開源工具，約 150MB）。按下面的按鈕自動下載，放在生圖站自己的資料夾裡，不會動到電腦的其他程式。",
-    [el("button", { class: "akey go", type: "button", onclick: downloadTools }, "下載剪輯工具（約 150MB）")]);
-}
-
-async function downloadTools() {
-  try {
-    await api("/api/setup/run", { json: { only: "tools" }, headers: { "X-Anima-Setup": "1" } });
-  } catch (e) {
-    return toast(/404/.test(e.message) ? "這裡找不到安裝精靈：請從系統列選單打開「安裝與修復」，再按一次開始安裝" : e.message, "err");
-  }
-  F("stOffBtns").replaceChildren();
-  F("stOffMsg").textContent = "下載中，好了會自動打開剪輯台…";
-  F("stProg").hidden = false;
-  clearInterval(toolsPoll);
-  toolsPoll = setInterval(async () => {
-    let s;
-    try { s = await api("/api/setup/status"); } catch { return; }
-    F("stProg").replaceChildren(...(s.items || []).map((it) => el("div", { class: "st-prog-row" },
-      el("span", {}, it.label),
-      el("span", { class: "muted" }, it.status === "done" || it.status === "skip" ? "✓ 好了" : it.status === "error" ? "✗ " + (it.error || "失敗")
-        : it.total ? `${fmtBytes(it.done)} / ${fmtBytes(it.total)}` : it.status === "run" ? "處理中…" : "等待"))));
-    if (!s.finished) return;
-    clearInterval(toolsPoll);
-    F("stProg").hidden = true;
-    if (s.problems?.length) {
-      off("工具沒裝好：" + s.problems.join("；"), [el("button", { class: "akey", type: "button", onclick: downloadTools }, "再試一次")]);
-    } else {
-      toast("剪輯工具裝好了", "ok");
-      editShow();
-    }
-  }, 1000);
-}
-
-async function start() {
-  off("剪輯台啟動中…", []);
-  setStatus("啟動中…");
-  try {
-    st = await api("/api/studio/start", { json: {} });
-    showFrame();
-  } catch (e) {
-    off("剪輯台開不起來：" + e.message, [el("button", { class: "akey", type: "button", onclick: start }, "再試一次")]);
-  }
-}
-
-function showFrame() {
-  const fr = F("stFrame");
-  // 剪輯台的介面語言跟著生圖站（resources\extras\fablecut\anima-i18n.js 讀 ?lang=）
-  const url = st.url + "?lang=" + i18n.current();
-  if (fr.dataset.url !== url) { fr.src = url; fr.dataset.url = url; }
-  F("stOff").hidden = true;
-  fr.hidden = false;
-  F("stStop").hidden = !st.ours;
-  F("stGetTools").hidden = !!st.ffmpeg;
-  setStatus(`剪輯台開著（${st.url}）` + (st.ffmpeg ? "" : "・沒有 ffmpeg：拆幀台不能用、匯出比較慢"));
-}
-
-async function stopEditor() {
-  if (!confirm("關掉剪輯台？（專案會自動存，下次打開還在）")) return;
-  try { await api("/api/studio/stop", { json: {} }); } catch (e) { return toast(e.message, "err"); }
-  const fr = F("stFrame");
-  fr.src = "about:blank";
-  delete fr.dataset.url;
-  off("剪輯台已經關了", [el("button", { class: "akey go", type: "button", onclick: start }, "打開剪輯台")]);
-}
-
-function full(on) {
-  F("stBody").classList.toggle("full", on);
-  F("stUnfull").hidden = !on;
-  if (on) toast("右下角的紅色按鈕可以縮回來", "ok");
-}
-
-async function addToEditor(rec) {
-  setStatus("放進剪輯台中…");
-  try {
-    await api("/api/studio/import", { json: { id: rec.id } });
-    toast("已放進剪輯台的素材區（左上 Project），拖到時間軸就能剪", "ok");
-  } catch (e) { toast(e.message, "err"); }
-  editShow();
-}
-
-async function openFolder(which) {
-  try { await api("/api/studio/open", { json: { which } }); } catch (e) { toast(e.message, "err"); }
-}
-
-async function openExports() {
-  const box = F("stExpList");
-  box.textContent = "讀取中…";
-  openModal("#stExpModal");
-  let r;
-  try { r = await api("/api/studio/exports"); } catch (e) { box.textContent = e.message; return; }
-  box.replaceChildren();
-  if (!r.exports.length) { box.textContent = "還沒有匯出的影片。"; return; }
-  for (const x of r.exports) {
-    const b = el("button", { class: "akey sm go", type: "button" }, "存回圖庫");
-    b.onclick = async () => {
-      b.disabled = true;
-      try {
-        const s = await api("/api/studio/exports/save", { json: { name: x.name } });
-        toast(`已存進圖庫（#${s.image.id}）`, "ok");
-        b.textContent = "✓ 已存";
-      } catch (e) { toast(e.message, "err"); b.disabled = false; }
-    };
-    box.append(el("div", { class: "st-exp" },
-      el("span", { class: "grow" }, x.name),
-      el("span", { class: "muted sm" }, `${fmtBytes(x.size)}・${new Date(x.time * 1000).toLocaleString()}`), b));
-  }
-}
-
 // ---------------------------------------------------------------- 給 AI 操作
 /** 第一次接 AI 時貼給它的開場白（要它先看狀態、讀說明、動手前先問） */
-const AI_HELLO = "先用 anima_status 看生圖站的狀態，需要細節就用 anima_docs 讀說明。要花錢、刪東西、改設定之前一定要先問我；每做完一步就跟我說結果，不要自己一直往下做。";
+const AI_HELLO = "請用 anima_docs 查 paintdeck 學習繪匣功能與提示詞。只寫提示詞時不用送件，要執行再用 anima_status 確認本機狀態。要花錢、刪東西、改設定之前一定要先問我；每做完一步就跟我說結果，不要自己一直往下做。";
 const AI_HINT_KEY = "aiHintSeen";
 
 /** 關掉導引橫幅，並記住（之後不再跳） */
@@ -263,12 +104,42 @@ async function refreshAiLink() {
 }
 
 /** 「給 AI 操作」視窗（影音工作台、設定頁、標題列的 AI MCP 共用） */
+export async function sendToEditor(id) {
+  app.showPage("director");
+  setTab("film");
+  try {
+    const frame=F("filmWorkspace");
+    for(let i=0;i<200;i++) {
+      if(frame.contentWindow?.importFilmVideo) return await frame.contentWindow.importFilmVideo(id);
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    throw Error("工作台尚未就緒");
+  } catch(e) { toast(e.message,"err"); }
+}
 export async function openAi() {
   refreshAiLink();
   openModal("#stAiModal");
   F("stAiNote").textContent = "";
   let r;
   try { r = await api("/api/studio/ai"); } catch (e) { return toast(e.message, "err"); }
+  const skill = r.skill?.trim();
+  F("stSkill").hidden = !skill;
+  F("stSkillNote").textContent = skill ? "支援技能的工具可放入 paintdeck/SKILL.md。接上 MCP 可用 anima_docs 查 paintdeck，另可選讀官方文件（需連網）。" : "目前版本找不到技能檔，仍可使用下方說明。";
+  if (skill) {
+    F("stSkillCopy").onclick = async () => {
+      try {
+        await copyText(r.skill);
+        F("stSkillNote").textContent = "已複製技能全文，可貼給 AI。";
+      } catch { F("stSkillNote").textContent = "複製失敗，請改用下載。"; }
+    };
+    F("stSkillSave").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([r.skill], {type:"text/markdown;charset=utf-8"}));
+      a.download = "SKILL.md";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    };
+  }
   F("stAiMcp").value = r.mcp_json;
   F("stAiGuide").value = r.guide;
   F("stAiHello").value = AI_HELLO;
@@ -279,7 +150,7 @@ export async function openAi() {
   copy("stAiCopyGuide", r.guide, "說明，貼給 AI 就行");
   copy("stAiCopyHello", AI_HELLO, "開場白，貼進 AI 的第一個訊息就行");
   if (!r.mcp.mcpServers[r.mcp_name].command.toLowerCase().endsWith("node.exe")) {
-    F("stAiNote").textContent = "還沒有 Node.js：到「剪輯台」分頁按「下載剪輯工具」，或打開「安裝與修復」再跑一次安裝，設定裡的路徑才會是對的";
+    F("stAiNote").textContent = "還沒有 Node.js：打開「安裝與修復」再跑一次安裝，設定裡的路徑才會是對的";
   }
 }
 
@@ -539,9 +410,8 @@ async function splitRec(rec) {
 
 // 圖庫／預覽區的「拆幀修片」
 export async function openFrames(rec) {
-  tab = "frames";
-  store.set("dirTab", "frames");
   app.showPage("director");
+  setTab("frames",true);
   await splitRec(rec);
 }
 
@@ -609,9 +479,7 @@ async function build() {
     setFrStatus(`接好了：圖庫 #${r.image.id}`);
     toast(`接好了，存進圖庫（#${r.image.id}）`, "ok");
     F("frInfo").append(" ", el("button", { class: "akey sm", type: "button", onclick: () => openLightbox([r.image], 0) }, "看影片"),
-      " ", el("button", { class: "akey sm", type: "button", onclick: async () => {
-        try { await api("/api/studio/import", { json: { id: r.image.id } }); toast("已放進剪輯台的素材區", "ok"); } catch (e) { toast(e.message, "err"); }
-      } }, "送到剪輯台"));
+      " ", el("button", { class: "akey sm", type: "button", onclick: () => sendToEditor(r.image.id) }, "送到剪輯台"));
   } catch (e) {
     toast(e.message, "err");
     setFrStatus("接回失敗");

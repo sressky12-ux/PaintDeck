@@ -23,7 +23,7 @@ export function canInstall(s) {
 let announced = "";
 async function welcome(version) {
   const box = F("releaseWelcome");
-  if (!box || version !== "26.1214.5" || announced === version) return;
+  if (!box || version !== "26.1216.1" || announced === version) return;
   announced = version;
   const key = "paintdeck.release." + version;
   try { if (localStorage.getItem(key)) return; } catch {}

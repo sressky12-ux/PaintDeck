@@ -165,6 +165,7 @@ pub async fn ai(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
     let mcp = app.studio.mcp_config(&station);
     ok(json!({
         "guide": ai_guide(&app, &host),
+        "skill": std::fs::read_to_string(app.paths.res.join("extras/fablecut/paintdeck/SKILL.md")).ok(),
         "mcp": mcp,
         "mcp_json": serde_json::to_string_pretty(&mcp).unwrap_or_default(),
         "dsh_yaml": app.studio.mcp_dsh_yaml(&station),

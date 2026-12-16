@@ -7,14 +7,43 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
 function element(tag,attrs={},...children){return Object.assign({tag,children:children.flat(),value:'',options:[],checked:false,disabled:false,classList:{add(){},remove(){},toggle(){}},append(...x){this.children.push(...x);},replaceChildren(...x){this.children=x;},before(){},remove(){}},attrs);}
 function subject(api,extra={}){
  const elements=new Map();
- const source=fs.readFileSync(path.join(__dirname,'../ui/js/h3chain.js'),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'').replace(/import\("\.\/shotsheet\.js"\)/g,'Promise.resolve(shotSheet)');
+ const source=fs.readFileSync(path.join(__dirname,'fixtures/legacy-film/h3chain.js'),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'').replace(/import\("\.\/shotsheet\.js"\)/g,'Promise.resolve(shotSheet)');
  const context=vm.createContext({structuredClone,console,setTimeout,clearTimeout,el:element,api,toast(){},confirm:()=>true,
   store:{get:(_,d)=>d,set(){}},document:{getElementById(id){if(!elements.has(id))elements.set(id,element('div'));return elements.get(id);}},
   pickFromGallery(){},openLightboxRecord(){},shotSheet:{offerLoad(){},precheck:async()=>true},...extra});
  vm.runInContext(source+`\npaint=()=>{};paintEst=()=>{};paintRun=()=>{};paintSegs=()=>{};setStatus=()=>{};
- globalThis.subject={open,loadList,save,run,join,pickInto,takesEl,running,sizeLocked,get:()=>chain,set:(x)=>{chain=x;}};`,context);
+ globalThis.subject={open,loadList,save,run,join,pickInto,takesEl,running,sizeLocked,fromStoryboard,get:()=>chain,set:(x)=>{chain=x;}};`,context);
  return context.subject;
 }
+test('分鏡另存接續長片只送文字與秒數，保留原稿，不開拍',async()=>{
+ const requests=[];
+ let prompt;
+ const s=subject(async (url,options)=>{
+   requests.push(url);
+   if(url.endsWith('/save')){
+     const draft=options.json.chain;
+     assert.deepEqual(JSON.parse(JSON.stringify(draft)),{title:'森林 · 接續版',review:true,segments:[{text:'A',secs:5},{text:'B',secs:7.5},{text:'C',secs:15}]});
+     return {id:'next'};
+   }
+   if(url.endsWith('/chains'))return {chains:[{id:'next'}]};
+   return {id:'next'};
+ },{confirm:msg=>{prompt=msg;return true;}});
+ const project={title:'森林',settings:{seconds:7.5},segments:[{video:' A ',seconds:3,video_id:4},{video:'B'},{video:'C',seconds:20}]};
+ const copy=structuredClone(project);
+ const result=await s.fromStoryboard(project);
+ assert.equal(result,true);
+ assert.deepEqual(project,copy);
+ assert.match(prompt,/3 → 5/);
+ assert.match(prompt,/20 → 15/);
+ assert.deepEqual(requests,['/api/h3/chain/save','/api/h3/chains','/api/h3/chain/next']);
+});
+test('分鏡空白、缺詞、超量與取消皆不建長片',async()=>{
+ const calls=[],notes=[];
+ const s=subject(async url=>calls.push(url),{confirm:()=>false,toast:m=>notes.push(m)});
+ for(const segments of [[],[{video:' '}],Array(31).fill({video:'a'}),[{video:'ok'}]])await s.fromStoryboard({segments});
+ assert.equal(notes.length,3);
+ assert.deepEqual(calls,[]);
+});
 test('late open response cannot replace another H3 project',async()=>{
  const a=deferred(),b=deferred();const s=subject(url=>url.endsWith('/A')?a.promise:b.promise);
  const one=s.open('A');const two=s.open('B');b.resolve({id:'B'});await two;a.resolve({id:'A'});await one;

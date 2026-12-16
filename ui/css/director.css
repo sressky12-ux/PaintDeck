@@ -1,0 +1,99 @@
+/* 導演台：編輯區可捲動，拍攝控制依內容換行，工作與成品沿用可收合的側欄。 */
+#page-director .dir-tabs, #dirTabs, #page-director .toolbar { flex-wrap:wrap; }
+#page-director .toolbar, #page-director .dir-cols > *, #page-director .fr-cols > * { min-width:0; }
+#page-director .vstage-sec { padding:.65rem; }
+#page-director .h3-host {
+  grid-template-areas:"l sl t sr r" "l sl st sr r" "l sl m sr r" "l sl sb sr r" "b b b b b";
+  grid-template-rows:0 0 minmax(0,1fr) .55rem auto;
+}
+#page-director .h3-host .dock-main { grid-template-rows:minmax(0,1fr); gap:0; }
+#page-director .h3-host [data-zone=bottom] { min-height:0; max-height:35vh; }
+#page-director .h3-host [data-zone=bottom] .dock-panel { min-width:0; flex:1 1 auto; }
+#page-director .v-compose { display:flex; flex-direction:column; width:100%; min-width:0; }
+#page-director .v-run { position:static; flex-wrap:wrap; gap:.5rem; padding:.25rem .5rem .45rem; }
+#page-director .v-params { flex:1 1 27rem; gap:.5rem; }
+#page-director .v-go { margin-left:auto; }
+#page-director .chip-sel .k { display:inline; }
+#page-director .v-run .chip-sel, #page-director .cap-chip { max-width:100%; }
+#page-director .chip-sel select { min-width:0; }
+#page-director .vhead .dir-status { font-size:.8rem; overflow-wrap:anywhere; white-space:normal; }
+#page-director .v-stage { width:100%; max-width:1280px; }
+#h3Stage { display:flex; flex-direction:column; overflow:auto; background:var(--case-2); }
+#h3Stage > * { flex:none; }
+#h3Stage .v-screen { flex:1 0 9rem; background:var(--screen); }
+#h3Stage video { max-height:50vh; }
+.short-write { padding:.7rem; }
+.short-write .box { margin:.65rem 0; }
+.short-write summary,.fr-options summary { cursor:pointer; font-weight:700; }
+#h3Prompt { min-height:6rem; max-height:50vh; resize:vertical; margin-block:.5rem; }
+#h3IdeaTool { padding:.4rem; }
+#h3IdeaTool[open] summary { margin-bottom:.6rem; }
+#h3IdeaTool select { width:auto; max-width:100%; }
+#hcStage { container-type:inline-size; }
+.hc-top,.dir-transfer,#hcStage .h3-shot-hd { display:flex; align-items:center; flex-wrap:wrap; gap:.55rem; }
+.hc-top b,.dir-transfer b { font-size:1.05rem; }
+#hcRail { display:flex; gap:.35rem; overflow:auto; padding:.55rem 0; position:sticky; top:0; background:var(--case-2); z-index:2; }
+#hcRail:empty { display:none; }
+.hc-step { background:var(--screen); color:var(--ph-amber); border:1px solid var(--groove); padding:.36rem .8rem; border-radius:.3rem; white-space:nowrap; cursor:pointer; }
+.hc-step.done { color:var(--ph-green); }
+.hc-step.error { color:var(--ph-red); }
+.hc-step:hover,.hc-step:focus-visible { border-color:var(--acc); }
+#hcStage .h3-shot { padding:.8rem; scroll-margin-top:3.5rem; min-width:0; }
+#hcStage .h3-shot:focus-within { border-color:var(--acc); }
+#hcStage .h3-shot-hd select { width:auto; min-width:5rem; }
+.hc-write { display:grid; grid-template-columns:minmax(0,1fr) minmax(11rem,26%); gap:1rem; margin:.6rem 0; }
+.hc-write label { display:block; font-weight:700; margin-bottom:.35rem; }
+.hc-write textarea { width:100%; min-height:6.2rem; resize:vertical; line-height:1.5; }
+.hc-frames { display:grid; align-content:start; gap:.65rem; padding:.7rem; border-left:2px solid var(--case-lo); font-size:.85rem; }
+.hc-frames > * { flex-wrap:wrap; }
+.hc-link { font-weight:bold; }
+.hc-empty { text-align:center; padding:2rem .4rem; }
+.hc-empty button { margin:.3rem; }
+.dir-start { max-width:34rem; margin:clamp(.5rem,6vh,5rem) auto; padding:1rem; text-align:center; line-height:1.7; }
+.dir-start b { font-size:1.25rem; }
+.dir-start button { margin:.3rem; }
+.dir-start p { color:var(--label-dim); }
+#page-director .dir-right > * { flex-shrink:0; }
+#hcEst { line-height:1.6; overflow-wrap:anywhere; }
+#hcOptions { margin-block:1rem; border-top:1px solid var(--groove); }
+#hcOptions .film-review-mode { line-height:1.5; }
+@container (max-width: 540px) {
+  .hc-write { grid-template-columns:minmax(0,1fr); gap:.45rem; }
+  .hc-frames { display:flex; flex-wrap:wrap; align-items:center; padding:.35rem; }
+}
+#page-director .dir-transfer { position:sticky; top:0; background:var(--case-2); padding:.55rem; z-index:2; }
+#page-director .dir-right > .dir-run { flex-wrap:wrap; }
+#page-director .fr-options { min-width:0; max-width:100%; }
+.fr-settings,.fr-settings .fr-range { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+.fr-settings { padding:.6rem 0; }
+#page-director [data-tab=frames] .fr-main { overflow:auto; }
+#page-director .fr-empty { text-align:center; padding:1rem; }
+#page-director .fr-empty b { font-size:1.25rem; }
+#page-director .fr-empty button { margin:.3rem; }
+#page-director .fr-ops { gap:.45rem; }
+#page-director .st .toolbar { gap:.5rem; }
+#page-director #stAdd, #page-director #stExp { border-bottom:2px solid var(--acc); }
+@media (max-width:1100px) {
+  #page-director .dir-cols { grid-template-columns:minmax(16rem,36%) minmax(0,1fr); }
+  #page-director .dir-seg .row { flex-wrap:wrap; }
+}
+@media (max-width:840px) {
+  #page-director .dir-cols { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(12rem,42%) minmax(14rem,1fr); overflow:auto; }
+  #page-director .v-params { flex-basis:100%; }
+  #page-director .v-run { gap:.25rem; }
+  #page-director .vhead .dir-status { max-width:100%; }
+}
+@media (max-width:900px) {
+  #page-director .h3-host .dock-main { display:contents; }
+  #page-director .h3-host:not([hidden]) { display:flex; flex-direction:column; overflow:auto; gap:.5rem; }
+  #page-director .h3-host .v-stage { overflow:visible; flex:none; }
+  #page-director .h3-host > [data-zone=bottom] { order:-1; flex:none; max-height:none; }
+  #page-director .vstage-sec { min-height:0; }
+  #page-director .h3-host > [data-zone=right] { flex:none; overflow:visible; }
+  #page-director .h3-host [data-zone=bottom] .dock-panel { flex:none; }
+}
+#filmPane:not([hidden]) { display:flex; flex:1; min-height:0; height:calc(100dvh - 10rem); overflow:hidden; }
+#filmWorkspace { display:block; width:100%; min-height:0; flex:1; border:0; border-radius:10px; }
+#page-director .dir-tabs[hidden] { display:none !important; }
+#filmPane:not([hidden]) { height:calc(100dvh - 6.4rem); }
+#filmWorkspace[data-immersive]{position:fixed;inset:0;width:100vw;height:100dvh;z-index:10000;border-radius:0;background:#111316}

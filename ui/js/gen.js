@@ -95,6 +95,7 @@ let snapEnabled = false;
 let snapSettings = { mode: "cs", fidelity: 1 };
 let snapCaps = null;
 let snapVisible = false, snapFamily = "", snapRequest = 0;
+let snapOnline = false;
 let samplerSpecified = {};
 let beforeSnap = null;
 function snapSamplerDefaults() {
@@ -111,6 +112,7 @@ function drawSnapControls() {
   const moss = fam() === "moss";
   const adapters = snapCaps?.adapters || [];
   if (!reason && snapSettings.adapter && !adapters.includes(snapSettings.adapter)) reason = "原權重未安裝，請到進階設定選取可用權重。";
+  F("snapRetry").hidden = !snapCaps || !reason;
   const select = F("snapAdapter");
   select.replaceChildren(el("option", { value:"" }, adapters.length ? "自動 · " + adapters[0] : "尚無可用權重"),
     ...adapters.map(a=>el("option",{value:a},a)));
@@ -140,6 +142,32 @@ function drawSnapControls() {
   }
   F("snapFidelity").value = snapSettings.fidelity;
   F("snapFidelityOut").textContent = snapSettings.fidelity;
+}
+
+// 只重讀節點，保留取樣設定和進入 SnapRef 前的快照。
+async function loadSnapCaps(retry = true) {
+  const seq = ++snapRequest;
+  snapCaps = null;
+  drawSnapControls();
+  try {
+    const caps = await api("/api/snapref?family=" + snapFamily);
+    if (seq !== snapRequest) return;
+    snapCaps = caps;
+  } catch (e) {
+    if (seq !== snapRequest) return;
+    snapCaps = { error: e.message };
+    // 上線通知可能比舊請求的錯誤更早到。已連線時補試一次，避免持續輪詢。
+    if (retry && snapOnline) setTimeout(() => {
+      if (seq === snapRequest && snapOnline) loadSnapCaps(false);
+    }, 1500);
+  }
+  drawSnapControls();
+}
+
+export function onSnapConnection(online) {
+  const recovered = online && !snapOnline;
+  snapOnline = online;
+  if (recovered && snapVisible && snapCaps?.error) loadSnapCaps(false);
 }
 
 // 同一份草稿共用圖片順序，但兩套 SnapRef 的權重與單張用途要各自保留。
@@ -173,16 +201,16 @@ function syncSnapPanel() {
   F("snapPanel").hidden = !active;
   if (!active) {
     F("snapStatus").hidden = true;
+    F("snapRetry").hidden = true;
     if (snapVisible) ++snapRequest;
   }
   if (active && (!snapVisible || snapFamily !== fam())) {
     snapFamily = fam();
-    const seq = ++snapRequest;
     beforeSnap = { model: F("model").value, steps: F("steps").value, cfg: F("cfg").value };
     if (fam() === "anima") snapSamplerDefaults();
-    snapCaps = null;
-    api("/api/snapref?family=" + fam()).then(c => { if (seq !== snapRequest) return; snapCaps = c; drawSnapControls(); })
-      .catch(e => { if (seq !== snapRequest) return; snapCaps = { error: e.message }; drawSnapControls(); });
+    loadSnapCaps();
+  } else if (active) {
+    drawSnapControls();
   }
   if (!active && snapVisible && beforeSnap?.model === F("model").value) {
     for (const k of ["steps", "cfg"]) if (!samplerSpecified[k]) F(k).value = beforeSnap[k];
@@ -190,7 +218,6 @@ function syncSnapPanel() {
   snapVisible = active;
   F("refTray").hidden = S.mode !== "img2img";
   refs.syncView();
-  if (active) drawSnapControls();
 }
 
 const F = (id) => $("#" + id);
@@ -458,6 +485,7 @@ export function init() {
 
   // 圖生圖／改圖統一參考匣（單一事實來源：refs[0] 單向投影到 S.init）
   F("refMethod").onchange = e => { snapEnabled = e.target.value === "snap"; refs.render(); save(); };
+  F("snapRetry").onclick = () => loadSnapCaps();
   for (const b of $$("[data-snap]")) b.onclick = () => {
     snapSettings.mode = b.dataset.snap;
     if (snapSettings.mode === "style") delete snapSettings.two_characters;

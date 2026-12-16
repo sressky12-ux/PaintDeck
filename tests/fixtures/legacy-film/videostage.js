@@ -52,6 +52,9 @@ export function showLatest(rec) {
   const video = el("video", { src: galleryImgUrl(rec.id), controls: "", loop: "", playsinline: "", preload: "metadata" });
   $("#h3StageView").replaceChildren(video);
   $("#h3StageTag").textContent = `#${rec.id}`;
+  const edit = $("#h3EditLatest");
+  edit.hidden = false;
+  edit.onclick = async () => (await import("./studio.js")).sendToEditor(rec.id);
 }
 
 export function initShort(api) {

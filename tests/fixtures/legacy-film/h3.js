@@ -1229,6 +1229,8 @@ async function write() {
   if (!board) start(STARTS[0]);
   const idea = F("h3Idea").value.trim();
   if (!idea) return toast("先用中文寫想要的畫面、動作、台詞或聲音", "err");
+  const original = F("h3Prompt").value;
+  if (manual && original.trim() && !confirm("AI 分鏡會取代手寫的短片提示詞，要繼續嗎？")) return;
   const b = F("h3Write");
   b.disabled = true;
   setStatus("AI 寫分鏡中…", "");
@@ -1239,6 +1241,8 @@ async function write() {
       seconds: secs(), media: writerMedia(), plan, brain: F("h3Brain").value }, timeout: 10 * 60 * 1000 });
     // 寫的這段時間換了一支：不要蓋到別支
     if (board !== was) { setStatus("AI 寫好了，但已經換了一支：沒有填進去", ""); return; }
+    if (F("h3Prompt").value !== original) { setStatus("等待期間提示詞已修改，已保留你的內容", ""); return; }
+    F("h3PromptFold").open = true;
     if (r.plan) {
       applyPlan(r.plan, labels());
       manual = false;
@@ -1418,7 +1422,11 @@ export function init() {
     if (e.data === "@") openAt(F("h3Prompt"), true);
   });
   F("h3At").onclick = () => openAt(F("h3At"), false);
-  F("h3Reset").onclick = () => { manual = false; compose(); };
+  F("h3Reset").onclick = () => {
+    if (manual && F("h3Prompt").value.trim() && !confirm("用分鏡重新組合會取代手寫的提示詞，確定重組？")) return;
+    manual = false;
+    compose();
+  };
   F("h3Secs").onchange = () => { paintBoard(); paintRuler(); compose(); paintSize(); };
   F("h3Quality").onchange = paintSize;
   // 二采跟 SelfLift 只能選一個

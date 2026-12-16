@@ -365,7 +365,7 @@ pub fn auto_params(fam: &Fam, kind: &str, images: usize, level: &str) -> Value {
     } else {
         10
     };
-    why.push_str(&format!("；每 {} 步存一版，共 {epochs} 版", steps / epochs));
+    why.push_str(&format!("；每 {} 步存一版，共 {epochs} 版", save_interval(steps, epochs)));
     json!({
         "steps": steps,
         "epochs": epochs,
@@ -690,7 +690,8 @@ pub fn lora_name(p: &Value) -> &str {
 pub fn toolkit_config(p: &Value, fam: &Fam, data_dir: &str, out_dir: &str, model: &str, vram_gb: f64) -> String {
     let steps = (pnum(p, "steps", 1000.0) as u64).max(1);
     let epochs = (pnum(p, "epochs", 5.0) as u64).max(1);
-    let every = (steps / epochs).max(1);
+    // ai-toolkit 結束時另存成品，間隔向上取整，讓最後一版留給成品。
+    let every = save_interval(steps, epochs);
     let rank = pnum(p, "rank", f64::from(fam.rank)) as u64;
     let alpha = pnum(p, "alpha", rank as f64) as u64;
     let res: Vec<String> = p
@@ -841,12 +842,12 @@ fn kohaku_bounded_int(value: &Value, default: u64, max: u64) -> u64 {
         .unwrap_or(default)
 }
 
-fn kohaku_save_every(steps: u64, saves: u64) -> u64 {
+fn save_interval(steps: u64, saves: u64) -> u64 {
     steps.div_ceil(saves).max(1)
 }
 
 pub(crate) fn kohaku_save_summary(steps: u64, saves: u64) -> String {
-    let every = kohaku_save_every(steps, saves);
+    let every = save_interval(steps, saves);
     // 引擎會在最後一步補存剩下不足一個間隔的步數。
     format!("每 {every} 步存一版，共 {} 版", steps.div_ceil(every))
 }
@@ -927,7 +928,7 @@ pub fn kohaku_configs(p: &Value, k: &KohakuPaths) -> (String, String) {
         format!(r#"{{"mode": "cosine", "warmup": {warmup}, "end": -1, "min_value": 0.1}}"#)
     };
     let grad_acc = kohaku_grad_acc(params);
-    let save_every = kohaku_save_every(steps, kohaku_saves(params));
+    let save_every = save_interval(steps, kohaku_saves(params));
     let flip = params["flip"].as_bool().unwrap_or_else(|| defaults["flip"].as_bool().unwrap());
     let base = params["base"].as_str().unwrap_or(HEAL_FILE);
     let filename = base.rsplit(['/', '\\']).next().unwrap_or(base);
@@ -1071,7 +1072,8 @@ pub fn execution_summary(p: &Value, fam: &Fam, vram_gb: f64, engine: &str) -> Ve
         }
     } else {
         let steps = (pnum(p, "steps", 1000.0) as u64).max(1);
-        let epochs = (pnum(p, "epochs", 5.0) as u64).max(1);
+        let every = save_interval(steps, (pnum(p, "epochs", 5.0) as u64).max(1));
+        let epochs = steps.div_ceil(every);
         let rank = pnum(p, "rank", f64::from(fam.rank)) as u64;
         let alpha = pnum(p, "alpha", rank as f64) as u64;
         let lr = pnum(p, "lr", fam.lr);
@@ -1079,7 +1081,7 @@ pub fn execution_summary(p: &Value, fam: &Fam, vram_gb: f64, engine: &str) -> Ve
         let low_vram = vram_gb < fam.min_vram_gb * 1.5;
         let samples = p.get("samples").and_then(Value::as_array).map(|a| a.iter().filter(|s| !s.as_str().unwrap_or("").trim().is_empty()).count()).unwrap_or(0);
         out.push("引擎：ai-toolkit（只煉主模型，文字編碼器凍結；排程沿用引擎預設 constant）".into());
-        out.push(format!("步數：{steps} 步、每 {} 步存一版（共 {epochs} 版）；Rank {rank} / Alpha {alpha}、{optimizer}、學習率 {lr}", (steps / epochs).max(1)));
+        out.push(format!("步數：{steps} 步、每 {every} 步存一版（共 {epochs} 版）；Rank {rank} / Alpha {alpha}、{optimizer}、學習率 {lr}"));
         if low_vram || fam.quant.is_some() {
             out.push(format!("省顯存：low_vram={}、量化={}", if low_vram { "開" } else { "關" }, if fam.quant.is_some() { "開（快取文字編碼）" } else { "關" }));
         }
@@ -1087,7 +1089,7 @@ pub fn execution_summary(p: &Value, fam: &Fam, vram_gb: f64, engine: &str) -> Ve
             out.push(format!("追加訓練起點：{prev}（會以新一輪存檔，不覆蓋原 LoRA）"));
         }
         if samples > 0 {
-            out.push(format!("樣張：每 {} 步畫 {samples} 張（固定種子 42，略過第 0 步）", (steps / epochs).max(1)));
+            out.push(format!("樣張：每 {every} 步畫 {samples} 張（固定種子 42，略過第 0 步）"));
         } else {
             out.push("樣張：未填寫預覽提示詞，訓練中不會產出樣張".into());
         }
@@ -1816,6 +1818,20 @@ mod tests {
         assert!(caption_system("style", false).contains("art style"));
         assert!(caption_system("style", true).contains("motion"));
         assert!(!caption_system("concept", false).contains("motion"));
+    }
+
+    #[test]
+    fn toolkit_reserves_last_version_for_final_save() {
+        for (steps, epochs, every, count) in [(1650, 8, 207, 8), (1600, 8, 200, 8), (501, 1, 501, 1), (100, 30, 4, 25)] {
+            let p = json!({"id":"t1234567890ab", "trigger":"test", "params":{"steps":steps,"epochs":epochs},"samples":["test"]});
+            let f = fam("qwen21").unwrap();
+            let cfg = toolkit_config(&p, f, "/data", "/out", "model", 16.0);
+            for key in ["save_every", "sample_every"] {
+                assert!(cfg.lines().any(|line| line.trim() == format!("{key}: {every}")));
+            }
+            assert_eq!((steps - 1) / every + 1, count);
+            assert!(execution_summary(&p, f, 16.0, "toolkit").iter().any(|s| s.contains(&format!("每 {every} 步存一版（共 {count} 版）"))));
+        }
     }
 
     #[test]

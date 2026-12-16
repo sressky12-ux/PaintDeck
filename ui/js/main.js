@@ -1,5 +1,5 @@
 // 進入點：分頁切換、websocket、載入伺服器狀態
-import { $, $$, api, toast } from "./util.js";
+import { $, $$, api, toast, debounce } from "./util.js";
 import * as gen from "./gen.js";
 import * as gallery from "./gallery.js";
 import * as posewear from "./posewear.js";
@@ -16,7 +16,6 @@ import * as queue from "./queue.js";
 import * as system from "./system.js";
 import { app } from "./state.js";
 import * as deck from "./deck.js";
-import * as director from "./director.js";
 import * as studio from "./studio.js";
 import * as comic from "./comic.js";
 import * as colorbook from "./colorbook.js";
@@ -25,17 +24,13 @@ import { mountModelSearch } from "./choice.js";
 import { fromAI as previewRecipe } from "./recipes.js";
 import { onAgentUi } from "./agentui.js";
 import * as play from "./play.js";
-import * as h3 from "./h3.js";
-import * as h3chain from "./h3chain.js";
 import * as train from "./train.js";
-import * as shotsheet from "./shotsheet.js";
 import * as framepick from "./framepick.js";
 import * as charsheet from "./charsheet.js";
 import * as i18n from "./i18n.js";
 import * as diagnostics from "./diagnostics.js";
 import * as stage from "./stage.js";
 import * as finder from "./finder.js";
-import * as videostage from "./videostage.js";
 import * as pagehead from "./pagehead.js";
 import { mountToc } from "./formtoc.js";
 import * as topbar from "./topbar.js";
@@ -63,7 +58,7 @@ function showPage(p) {
   if (p === "civitai") hub.show();
   if (p === "settings") settings.show();
   if (p === "api") llm.show();
-  if (p === "director") { director.show(); studio.show(); }
+  if (p === "director") { studio.show(); }
   if (p === "comic") { comic.show(); colorbook.show(); }
   if (p === "agent") agent.show();
   if (p === "train") train.show();
@@ -102,6 +97,7 @@ function setOnline(on, remaining) {
   $("#comfyDot").title = on ? "ComfyUI 已連線" : "ComfyUI 沒有連線：點狀態列的系統狀態，按「重開 ComfyUI」";
   $("#comfyDot").setAttribute("aria-label", $("#comfyDot").title);
   deck.setOnline(!!on);
+  gen.onSnapConnection(!!on);
   if (remaining !== undefined) queue.onQueue(remaining);
 }
 
@@ -127,16 +123,13 @@ function connect() {
       case "queue": setOnline(true, m.remaining); if (!m.remaining) { $("#topProg > div").style.width = "0"; deck.idle(); } break;
       case "start": gen.onStart(m.job); queue.onStart(m.job); deck.onStart(m.job, gen.S.pending.has(m.job)); break;
       case "progress": gen.onProgress(m); queue.onProgress(m); deck.onProgress(m); $("#topProg > div").style.width = `${(100 * m.value) / m.max}%`; break;
-      case "image": if (gen.S.pending.has(m.job)) queue.onImage(m.job, m.image); play.onImage(m.job, m.image); gen.onImage(m.job, m.image); gallery.onNewImage(m.image); charsheet.onImage(m.job, m.image); h3.onImage(m.job, m.image); framepick.onImage(m.job, m.image); train.onImage(m.job, m.image); break;
-      case "director": case "director_llm": director.onEvent(m); break;
+      case "image": if (gen.S.pending.has(m.job)) queue.onImage(m.job, m.image); play.onImage(m.job, m.image); gen.onImage(m.job, m.image); gallery.onNewImage(m.image); charsheet.onImage(m.job, m.image); framepick.onImage(m.job, m.image); train.onImage(m.job, m.image); break;
       case "comic": comic.onEvent(m); break;
       case "colorbook": colorbook.onEvent(m); break;
       case "agent": case "agent_llm": case "agent_lora": agent.onEvent(m); break;
       case "recipe_preview": previewRecipe(m.id); break;
       case "agent_ui": onAgentUi(m); break;
-      case "agent_cloud": agent.onEvent(m); h3.onEvent(m); h3chain.onEvent(m); break;
-      case "h3": h3.onEvent(m); break;
-      case "h3chain": h3chain.onEvent(m); break;
+      case "agent_cloud": agent.onEvent(m); break;
       case "train": train.onEvent(m); break;
       case "finish": {
         const mine = gen.S.pending.has(m.job);
@@ -205,30 +198,6 @@ const stageDock = mountDock($("#page-gen"), {
   ],
   sizes: { left: 300, right: 300, bottom: 300, top: 160 },   // 下區 300：標題列＋提示詞＋負面詞＋膠囊列剛好放得下，不用在卡裡捲
 });
-// 影片分頁（中央舞台第二期）：短片、長片跟生成頁同一副骨架；舊的 dock_h3、dock_h3long 存檔不讀也不刪
-const h3Dock = mountDock($("#h3Work"), {
-  name: "h3stage", inset: true, caps: videostage.shortCaps(), main: $("#h3Stage"),
-  panels: [
-    { id: "start", title: "起手式", zone: "cap" },
-    { id: "board", title: "素材板", zone: "cap" },
-    { id: "shots", title: "分鏡與完整提示詞", zone: "cap" },
-    { id: "where", title: "在哪跑", zone: "cap" },
-    { id: "adv", title: "進階（模型、LoRA、低顯存）", zone: "cap" },
-    { id: "h3compose", title: "提示詞卡", zone: "bottom", min: 200 },
-    { id: "h3tasks", title: "工作與成品", zone: "right", min: 280 },
-  ],
-  sizes: { left: 360, right: 330, bottom: 300, top: 160 },
-});
-const hcDock = mountDock($("#hcHost"), {
-  name: "hcstage", inset: true, caps: videostage.longCaps(), main: $("#hcStage"),
-  panels: [
-    { id: "film", title: "長片", zone: "cap" },
-    { id: "shared", title: "整條共用", zone: "cap" },
-    { id: "hcrun", title: "開拍", zone: "bottom", min: 100 },
-    { id: "hcshoot", title: "開拍與成品", zone: "right", min: 280 },
-  ],
-  sizes: { left: 360, right: 330, bottom: 120, top: 160 },
-});
 // 助手頁（中央舞台第三期）：主區＝對話螢幕＋輸入框，右邊＝每輪的圖，其他設定收進輸入框下面的膠囊
 const agText = (id) => (document.getElementById(id)?.textContent || "").replace(/\s+/g, " ").trim();
 const agDock = mountDock($("#agHost"), {
@@ -256,7 +225,7 @@ const agDock = mountDock($("#agHost"), {
     mountDock($(host), { name, inset: true, main: c[mainAt], panels: panels.map((p) => ({ ...p, el: c[p.at] })), sizes: { top: 220, left: 380, right: 340, bottom: 260, ...sizes } });
   };
   // 資產庫由 .as-wrap 直接切換清單和編輯頁，避免窄螢幕的自動收合藏起編輯表單。
-  dockCols("director", "#page-director section[data-tab=plan] > .dir-cols", 1, [{ id: "story", title: "劇情與設定", zone: "left", at: 0, min: 300 }], { left: 400 });
+  // 分鏡的劇情輸入和結果並列，窄版上下排列，避免自動收合把入口藏起來。
   dockCols("frames", "#frCols", 0, [{ id: "frames", title: "全部的幀", zone: "right", at: 1 }], { right: 420 });
 }
 
@@ -282,20 +251,22 @@ import { initHealth } from "./health.js";
 initHealth();
 llm.init();
 queue.init();
-director.init();
 studio.init();
-h3.init();
-h3chain.init();
-shotsheet.init();
-videostage.init();
-videostage.initShort(h3Dock);
-videostage.initLong(hcDock);
-videostage.watchCaps(agDock, $("#agHost"), [$("#agBrainR"), $("#agBaseInfo"), $("#agBModel"), $("#agCloudMsg")]);
+function watchAgentCaps(api,host,nodes) {
+  const refresh=debounce(()=>api.refreshCaps(),100);
+  for(const el of $$(".dock-grp",host)) {
+    el.addEventListener("input",refresh);
+    el.addEventListener("change",refresh);
+  }
+  const observer=new MutationObserver(refresh);
+  for(const node of nodes) observer.observe(node,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:["class"]});
+  refresh();
+}
+watchAgentCaps(agDock, $("#agHost"), [$("#agBrainR"), $("#agBaseInfo"), $("#agBModel"), $("#agCloudMsg")]);
 // 中央舞台第三～五期：頁首列的專案膠囊（選單和新增／改名／刪除收成一顆）、ⓘ、表單頁的段落目錄
 // 外框只管外觀：哪一個掛不上就略過（console 留紀錄），不能讓後面各頁的初始化跟著停掉
 const safe = (name, fn) => { try { fn(); } catch (e) { console.error(`版面外框「${name}」掛不上`, e); } };
 safe("ⓘ與彈出窗", () => pagehead.initPageHead());
-safe("導演專案膠囊", () => pagehead.projPill($("#dirProj"), [$("#dirNew"), $("#dirRename"), $("#dirDel")], { label: "專案" }));
 safe("拆幀台膠囊", () => pagehead.projPill($("#frSess"), [$("#frStorage"), $("#frDel")], { label: "影片" }));
 safe("漫畫作品膠囊", () => pagehead.projPill($("#cmProj"), [$("#cmNew"), $("#cmRename"), $("#cmDel"), $("#cmExample")], { label: "作品" }));
 safe("助手對話膠囊", () => pagehead.projPill($("#agSess"), [$("#agNew"), $("#agDel")], { label: "對話" }));

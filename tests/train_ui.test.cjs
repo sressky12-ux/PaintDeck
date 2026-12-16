@@ -139,7 +139,7 @@ function localStep(vram, confirm) {
       elements.push(node);
       return node;
     },
-    confirm, api,
+    confirm, api, bumpTrainer() {}, refreshTrainer() {},
   };
   vm.runInNewContext(
     ['export function needsConfirm(', 'export function startBody(', 'async function call(', 'async function startTrain(', 'function step5(']
@@ -297,4 +297,15 @@ test('雲端 SSH：授權那行只在有公鑰時產生，網址欄填 SSH 位�
   assert.ok(T.looksLikeSsh('http://i-2.gpushare.com:46623/'));
   assert.ok(T.looksLikeSsh('connect.westb.seetacloud.com'));
   assert.ok(!T.looksLikeSsh('http://192.168.1.50:8000'));
+});
+
+test('樣張依存檔步數分版，舊版倒數第二批與成品不混在一起', () => {
+  const pick = vm.runInNewContext('(' + grab('function epochSamples(') + ')');
+  for (const [n, step] of [[8, 1648], [7, 1449], [7, 1400]]) {
+    const samples = [step, 1650].flatMap(step => [0, 1, 2, 3].map(idx => ({ step, idx })));
+    const src = 'x/x_' + String(step).padStart(9, '0') + '.safetensors';
+    assert.deepEqual(pick({ n, src }, samples, 1650), samples.slice(0, 4));
+    assert.deepEqual(pick({ n: n + 1, src: 'x/x.safetensors' }, samples, 1650), samples.slice(4));
+    assert.equal(pick({ n, src }, samples.slice(4), 1650).length, 0);
+  }
 });

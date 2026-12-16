@@ -105,10 +105,46 @@ async function call(path, json, method) {
   }
 }
 
+// 訓練器狀態快照的序號：每個會帶回 trainer 的請求發出前領號（trainerTicket）。
+// 事件（安裝開始／結束、開練被擋）把門檻拉到最新號（bumpTrainer）；套用某個快照也會把門檻拉到它的號。
+// 號碼低於門檻的回應一律丟掉：事件之前發出的、或比已套用的快照更舊的，都不能把舊的 busy／installed 蓋回去
+let trainerSeq = 0;
+let trainerFloor = 0;
+// KohakuMoss 自己的門檻：整份快照被 ai-toolkit 事件擋掉時，只在沒落後於已套用的 Kohaku 資料時才合併那一段
+let kohakuFloor = 0;
+const trainerTicket = () => ++trainerSeq;
+function bumpTrainer() { trainerFloor = ++trainerSeq; }
+// 安裝狀態一變（不管是哪個請求或事件帶來的）就局部更新：只換「訓練器框」和本機「開始訓練」的停用狀態。
+// 不整頁 render()：那會清掉雲端／SSH 沒存的欄位，也會把本機選好的底模重設回第一個
+function paintTrainer() {
+  const box = F("trToolkitBox");
+  if (box) box.replaceWith(trainerBox());
+  const go = F("trLocalGo");
+  if (go) go.disabled = go.dataset.lock === "1" || !(S.trainer && S.trainer.installed && !S.trainer.busy);
+}
+function takeTrainer(t, ticket) {
+  if (!t || ticket < trainerFloor) return false;
+  const before = S.trainer;
+  // KohakuMoss 那段有比這份快照更新的資料（它的開始安裝事件或較新的回應）就保留
+  if (ticket < kohakuFloor && before?.engines?.kohakumoss) t = { ...t, engines: { ...(t.engines || {}), kohakumoss: before.engines.kohakumoss } };
+  trainerFloor = ticket;
+  kohakuFloor = Math.max(kohakuFloor, ticket);
+  S.trainer = t;
+  if (!before || ["installed", "busy", "error"].some((k) => before[k] !== t[k])) paintTrainer();
+  else if ((before.log || []).join("\n") !== (t.log || []).join("\n")) {
+    // 狀態沒變、只有日誌多了幾行（例如失敗後補到最後的診斷）：只同步日誌框
+    const pre = F("trInstallLog");
+    if (pre) { pre.hidden = !(t.log || []).length; pre.textContent = (t.log || []).join("\n"); pre.scrollTop = pre.scrollHeight; }
+  }
+  return true;
+}
+
 async function loadList() {
+  const ticket = trainerTicket();
   const r = await call("/api/train");
   if (!r) return;
-  Object.assign(S, { list: r.projects, fams: r.families, trainer: r.trainer, vram: r.vram_gb, loaded: true });
+  Object.assign(S, { list: r.projects, fams: r.families, vram: r.vram_gb, loaded: true });
+  takeTrainer(r.trainer, ticket);
 }
 
 let openRequest = 0;
@@ -471,12 +507,32 @@ function step4() {
 // ---------------------------------------------------------------- 5 在哪煉
 function trainerBox() {
   const t = S.trainer || {};
-  if (t.installed && !t.busy) return note("訓練器已經裝好。");
-  return el("div", { class: "tr-install" },
+  if (t.installed && !t.busy) return el("div", { id: "trToolkitBox" }, note("訓練器已經裝好。"));
+  return el("div", { class: "tr-install", id: "trToolkitBox" },
     t.busy ? note("正在安裝訓練器…可以先去做別的，裝好這裡會變。") : note(`本機要先裝訓練器（ai-toolkit 和它自己的 PyTorch，約下載 ${t.download_gb || 8}GB，裝在繪匣的資料夾裡，不會動到 ComfyUI）。`),
     t.error ? el("div", { class: "tr-warn" }, `上次安裝失敗：${t.error}`) : null,
-    el("div", { class: "toolbar" }, el("button", { class: "akey", type: "button", disabled: !!t.busy, onclick: async () => { if (await call("/api/train/trainer/install", {})) { S.trainer = { ...t, busy: true, error: "", log: [] }; render(); } } }, t.busy ? "安裝中…" : "安裝訓練器")),
+    el("div", { class: "toolbar" }, el("button", { class: "akey", type: "button", disabled: !!t.busy, onclick: async () => {
+      // 安裝可能秒失敗：開始／結束事件比這個 POST 先回來時，事件已經把狀態設好了，不能再把 busy 蓋回 true
+      const ticket = trainerTicket();
+      if (await call("/api/train/trainer/install", {}) && ticket > trainerFloor) { bumpTrainer(); S.trainer = { ...S.trainer, busy: true, error: "", log: [] }; paintTrainer(); }
+    } }, t.busy ? "安裝中…" : "安裝訓練器")),
     (t.log || []).length ? el("pre", { class: "tr-log", id: "trInstallLog" }, t.log.join("\n")) : el("pre", { class: "tr-log", id: "trInstallLog", hidden: true }));
+}
+
+// 重抓訓練器狀態；抓失敗隔幾秒再試（最多 3 次）。等待期間門檻變了（有新事件或別的請求已拿到新狀態）就不用再抓
+async function refreshTrainer(tries = 3) {
+  const floor = trainerFloor;
+  for (let i = 0; i < tries; i++) {
+    if (i > 0 && trainerFloor !== floor) return;
+    const ticket = trainerTicket();
+    try {
+      takeTrainer(await api("/api/train/trainer"), ticket); // 有變就由 takeTrainer 重畫；被擋代表已有更新的快照
+      return;
+    } catch {
+      if (i === tries - 1) return;
+      await new Promise((ok) => setTimeout(ok, 2000 * (i + 1)));
+    }
+  }
 }
 
 async function startTrain(target, opts, confirmText) {
@@ -485,7 +541,11 @@ async function startTrain(target, opts, confirmText) {
   const body = startBody(target, opts, !!confirmText);
   if (!body) return;
   const r = await call(`/api/train/${p.id}/start`, body);
-  if (!r) return;
+  if (!r) {
+    // 本機開練被擋可能是後端發現訓練器缺套件、撤了「裝好了」：先讓之前發出的快照失效，再重抓，讓「安裝訓練器」按鈕回來
+    if (target === "local") { bumpTrainer(); refreshTrainer(); }
+    return;
+  }
   if (r.manual) { S.quote = { ms: r }; render(); return; }
   S.prog = applyEvent(null, { state: "starting", msg: "準備中…" });
   await open(p.id, 6);
@@ -603,7 +663,8 @@ function step5() {
       f.gate ? el("div", { class: "tr-warn" }, `這個底模要先到 Hugging Face 按同意才能下載：${f.gate}`) : null,
       model ? el("label", { class: "tr-f" }, "底模", model) : note(`底模：${f.base}（第一次會自動下載）`),
       trainerBox(),
-      el("div", { class: "toolbar" }, el("button", { class: "akey go", type: "button", disabled: running || (!enough && !force) || !(S.trainer && S.trainer.installed),
+      el("div", { class: "toolbar" }, el("button", { class: "akey go", type: "button", id: "trLocalGo", "data-lock": running || (!enough && !force) ? "1" : "0",
+        disabled: running || (!enough && !force) || !(S.trainer && S.trainer.installed && !S.trainer.busy),
         onclick: () => startTrain("local", { model: model ? model.value : "", force: force || undefined }, force ? `${warning}\n\n確定要開始本機訓練嗎？` : "") }, "開始訓練")));
   } else if (S.target === "cloud") {
     const sub = el("div", { class: "tr-targets" }, ...CLOUD_WAYS.map(([id, name, tip]) => el("button", { type: "button", class: `tr-target${S.cloud === id ? " on" : ""}`, onclick: () => { S.cloud = id; render(); } }, el("b", {}, name), el("span", { class: "muted sm" }, tip))));
@@ -691,6 +752,13 @@ function step5() {
 }
 
 // ---------------------------------------------------------------- 6 訓練與驗收
+// 舊版可能在收尾前幾步又存一次，兩批樣張要按實際步數分開。
+function epochSamples(e, samples, total) {
+  const saved = e.src?.match(/_(\d{9})\.safetensors$/);
+  const step = e.step || (saved ? Number(saved[1]) : e.src ? total : 0);
+  return step ? samples.filter((s) => s.step === step) : [];
+}
+
 function step6() {
   const p = cur();
   const run = p.run || {};
@@ -699,7 +767,7 @@ function step6() {
   const pc = percent(prog);
   const epochs = [...(run.epochs || [])].sort((a, b) => a.n - b.n);
   const samples = run.samples || [];
-  const every = p.params && p.params.steps && p.params.epochs ? Math.max(1, Math.floor(p.params.steps / p.params.epochs)) : 0;
+  const total = run.total || Number(p.params?.steps);
   const strength = el("select", {}, ...[0.6, 0.7, 0.8, 0.9, 1.0].map((s) => el("option", { value: s, selected: s === 0.8 }, `強度 ${s}`)));
   const where = { local: "本機", remote: "自己的訓練機", ssh: "雲端主機（SSH）", runpod: "RunPod", civitai: "C 站" }[run.target] || "";
   const isKohaku = p.engine === "kohakumoss" && run.engine === "kohakumoss" && (run.target === "local" || run.target === "remote");
@@ -726,7 +794,7 @@ function step6() {
     lossSvg(run.loss_history),
     (prog.log || []).length ? el("pre", { class: "tr-log", id: "trRunLog" }, prog.log.slice(-12).join("\n")) : null);
   const cards = el("div", { class: "tr-epochs" }, ...epochs.map((e) => {
-    const mine = samples.filter((s) => every && Math.round(s.step / every) === e.n);
+    const mine = epochSamples(e, samples, total);
     const adopted = p.adopted && p.adopted.file === e.file;
     return el("div", { class: `tr-epoch${adopted ? " on" : ""}` },
       el("b", {}, `第 ${e.n} 版${e.step ? `（${e.step} 步）` : ""}${adopted ? "（採用中）" : ""}`),
@@ -795,8 +863,15 @@ function paintKohakuInstall() {
 }
 
 async function refreshKohakuTrainer() {
+  const ticket = trainerTicket();
   const t = await call("/api/train/trainer");
-  if (t) { S.trainer = t; paintKohakuInstall(); }
+  if (!t) return;
+  // 整份快照被 ai-toolkit 的安裝事件擋掉時，KohakuMoss 那段若不比已套用的舊，就單獨換新（兩個引擎可以同時安裝）
+  if (!takeTrainer(t, ticket) && S.trainer && t.engines?.kohakumoss && ticket >= kohakuFloor) {
+    kohakuFloor = ticket;
+    S.trainer.engines = { ...(S.trainer.engines || {}), kohakumoss: t.engines.kohakumoss };
+  }
+  paintKohakuInstall();
 }
 
 export function onEvent(m) {
@@ -804,7 +879,11 @@ export function onEvent(m) {
   if (m.phase === "install" && m.engine === "kohakumoss") {
     const view = S.trainer?.engines?.kohakumoss;
     if (m.state === "running" && view) {
-      if (m.stage !== "buildtools") { view.busy = true; view.stage = m.stage; }
+      if (m.stage !== "buildtools") {
+        if (!view.busy) kohakuFloor = ++trainerSeq; // 轉成安裝中：之前發出的快照不能把這段蓋回沒在裝
+        view.busy = true;
+        view.stage = m.stage;
+      }
       view.log = [...(view.log || []),m.msg].slice(-15);
       paintKohakuInstall();
     } else if (m.state !== "running") {
@@ -814,15 +893,29 @@ export function onEvent(m) {
     return;
   }
   if (m.phase === "install") {
-    if (!S.trainer) return;
+    // 第一次載入還沒回來：先建一份最小狀態，下面照一般事件處理（開始／結束都會讓那個可能過時的請求失效），再重抓細節
+    const fresh = !S.trainer;
+    if (fresh) S.trainer = { installed: false, busy: false, error: "", log: [] };
     if (m.state === "running") {
+      const was = S.trainer.busy;
+      // 只在「轉成安裝中」那一下作廢舊請求並清掉上一輪的錯誤和日誌；逐行訊息不作廢，免得重抓永遠落空
+      if (!was) { bumpTrainer(); S.trainer.error = ""; S.trainer.log = []; }
       S.trainer.busy = true;
       S.trainer.log = [...(S.trainer.log || []), m.msg].slice(-15);
+      if (fresh) refreshTrainer();
+      // 別的視窗或 API 開始安裝：局部更新一次，「開始訓練」才會跟著停用
+      if (!was) { paintTrainer(); return; }
       const pre = F("trInstallLog");
       if (pre) { pre.hidden = false; pre.textContent = S.trainer.log.join("\n"); pre.scrollTop = pre.scrollHeight; }
       return;
     }
-    api("/api/train/trainer").then((t) => { S.trainer = t; if (app.page === "train") render(); }).catch(() => {});
+    // 先就地更新：後面重抓狀態就算失敗，按鈕也不會卡在停用或要求重裝
+    bumpTrainer();
+    S.trainer.busy = false;
+    if (m.state === "done") Object.assign(S.trainer, { installed: true, error: "" });
+    else if (m.state === "error") S.trainer.error = m.msg || S.trainer.error;
+    paintTrainer();
+    refreshTrainer();
     toast(m.state === "done" ? "訓練器裝好了" : `訓練器安裝失敗：${m.msg}`, m.state === "done" ? "" : "err");
     return;
   }

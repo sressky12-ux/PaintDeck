@@ -18,7 +18,7 @@ function element(tag, attrs = {}, ...children) {
   }, attrs);
 }
 function sheetModule({ api, confirmAnswer = true, extras = {} } = {}) {
-  const source = fs.readFileSync(path.join(__dirname, '../ui/js/shotsheet.js'), 'utf8')
+  const source = fs.readFileSync(path.join(__dirname, 'fixtures/legacy-film/shotsheet.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const asked = [], opened = [];
   const saved = {};
@@ -218,7 +218,7 @@ test('framepick_ignores_other_jobs', async () => {
 });
 
 function chainModule({ api, confirmAnswer }) {
-  const source = fs.readFileSync(path.join(__dirname, '../ui/js/h3chain.js'), 'utf8')
+  const source = fs.readFileSync(path.join(__dirname, 'fixtures/legacy-film/h3chain.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const asked = [];
   const context = vm.createContext({ structuredClone, console, setTimeout, clearTimeout, api, el: element, toast() {},

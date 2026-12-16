@@ -12,7 +12,7 @@ function element(tag, attrs = {}, ...children) {
   }, attrs);
 }
 function load(filename, globals, expose) {
-  const source = fs.readFileSync(path.join(__dirname, '../ui/js', filename), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  const source = fs.readFileSync(path.join(__dirname, filename === 'director.js' ? 'fixtures/legacy-film' : '../ui/js', filename), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const context = vm.createContext({ console, setTimeout, clearTimeout, ...globals });
   vm.runInContext(source + `\nglobalThis.subject = ${expose};`, context, { filename });
   return context.subject;

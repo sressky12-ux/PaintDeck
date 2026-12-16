@@ -1,0 +1,819 @@
+/* 繪匣影音工作台 · 多軌時間軸元件樣式（嚴格限定在 #trackView 內，延續 film.css 米色風格） */
+#trackView {
+  --tv-loaded: 1;
+  --tv-bg: #e4dcc9;
+  --tv-surface: #ede7d8;
+  --tv-surface-hi: #f6f1e5;
+  --tv-lane: #dfd7c4;
+  --tv-lane-alt: #d8cfb9;
+  --tv-border: #b0a58e;
+  --tv-border-soft: #c7bda7;
+  --tv-ink: #342f25;
+  --tv-ink-soft: #635b4e;
+  --tv-accent: #e07129;
+  --tv-accent-hi: #f3843f;
+  --tv-accent-dark: #9e4616;
+  --tv-video: #405765;
+  --tv-video-hi: #4f6b7c;
+  --tv-audio: #325a53;
+  --tv-audio-hi: #3e6f66;
+  --tv-main-bg: #d7ceba;
+  --tv-main-clip: #fffdf5;
+  --tv-head-w: 184px;
+  --tv-ruler-h: 28px;
+  --tv-main-h: 34px;
+  --tv-sub-h: 26px;
+  --tv-track-h: 58px;
+
+  position: relative;
+  overflow: auto;
+  min-height: 140px;
+  max-height: 360px;
+  background: var(--tv-bg);
+  border: 1px solid var(--tv-border);
+  border-radius: 6px;
+  color: var(--tv-ink);
+  font: 12px/1.35 system-ui, "Microsoft JhengHei", sans-serif;
+  user-select: none;
+  scrollbar-width: thin;
+  scrollbar-color: #9e937c var(--tv-bg);
+}
+
+#trackView *,
+#trackView *::before,
+#trackView *::after {
+  box-sizing: border-box;
+}
+
+#trackView .tv-canvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+  min-height: 100%;
+}
+
+/* ── 頂部尺規列 ── */
+#trackView .tv-ruler-row {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: stretch;
+  height: var(--tv-ruler-h);
+  background: #eae3d2;
+  border-bottom: 1px solid var(--tv-border);
+}
+
+#trackView .tv-corner {
+  position: sticky;
+  left: 0;
+  z-index: 36;
+  flex: 0 0 var(--tv-head-w);
+  width: var(--tv-head-w);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  background: #e2dac6;
+  border-right: 1px solid var(--tv-border);
+}
+
+#trackView .tv-corner-tc {
+  font: 600 12px/1 "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  color: var(--tv-accent-dark);
+  letter-spacing: 0.3px;
+}
+
+#trackView .tv-corner-meta {
+  font-size: 11px;
+  color: var(--tv-ink-soft);
+  white-space: nowrap;
+}
+
+#trackView .tv-ruler {
+  position: relative;
+  flex: 1 0 auto;
+  height: 100%;
+  cursor: ew-resize;
+  overflow: hidden;
+  background: linear-gradient(#f3eee1, #e7dfd0);
+  touch-action: none;
+}
+
+#trackView .tv-ruler-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#trackView .tv-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 6px;
+  background: #9f947e;
+  pointer-events: none;
+}
+
+#trackView .tv-tick.major {
+  height: 13px;
+  background: #6c6352;
+}
+
+#trackView .tv-tick-label {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font: 10px/1 "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  color: var(--tv-ink-soft);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ── 播放頭（尺規帽 + 貫穿紅橘線） ── */
+#trackView .tv-playhead-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 34;
+  width: 0;
+  height: 100%;
+  will-change: transform;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+#trackView .tv-playhead-cap {
+  position: absolute;
+  top: 0;
+  left: -6px;
+  width: 13px;
+  height: 14px;
+  background: var(--tv-accent);
+  border: 1px solid #fffdf5;
+  border-radius: 2px 2px 0 0;
+  clip-path: polygon(0 0, 100% 0, 100% 58%, 50% 100%, 0 58%);
+  box-shadow: 0 1px 3px rgba(34, 24, 12, 0.35);
+}
+
+#trackView .tv-playhead-stem {
+  position: absolute;
+  top: 13px;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--tv-accent);
+}
+
+#trackView .tv-body-overlay {
+  position: absolute;
+  top: var(--tv-ruler-h);
+  bottom: 0;
+  left: var(--tv-head-w);
+  right: 0;
+  z-index: 28;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#trackView .tv-playhead-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--tv-accent);
+  box-shadow: 0 0 0 1px rgba(255, 253, 245, 0.32);
+  will-change: transform;
+}
+
+#trackView .tv-snap-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  border-left: 1.5px dashed #d65b16;
+  display: none;
+  z-index: 27;
+}
+
+#trackView .tv-snap-guide.is-visible {
+  display: block;
+}
+
+#trackView .tv-drag-tip {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  z-index: 40;
+  display: none;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #2c2b25;
+  color: #ffe3a4;
+  border: 1px solid #6b5f4b;
+  font: 11px/1.3 "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(20, 18, 12, 0.35);
+}
+
+#trackView .tv-drag-tip.is-visible {
+  display: block;
+}
+
+/* ── 列結構（主片參考列 & 各軌道列） ── */
+#trackView .tv-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--tv-border-soft);
+}
+
+#trackView .tv-row-main {
+  position: sticky;
+  top: var(--tv-ruler-h);
+  z-index: 20;
+  height: var(--tv-main-h);
+  background: var(--tv-main-bg);
+  border-bottom: 1px solid var(--tv-border);
+}
+
+#trackView .tv-row-sub {
+  position: sticky;
+  top: calc(var(--tv-ruler-h) + var(--tv-main-h));
+  z-index: 19;
+  height: var(--tv-sub-h);
+  background: #dfd5be;
+  border-bottom: 1px solid var(--tv-border);
+}
+
+#trackView .tv-row-sub .tv-head {
+  z-index: 24;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  background: #e8dfcb;
+  padding: 0 8px;
+}
+
+#trackView .tv-row-sub .tv-lane {
+  overflow: hidden;
+  background: #e3d9c3;
+  cursor: pointer;
+}
+
+#trackView .tv-badge-sub {
+  background: #8c6730;
+  color: #fffdf5;
+}
+
+#trackView .tv-sub-item {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid #b89862;
+  border-radius: 4px;
+  background: #fbf5e6;
+  color: #3a2e1b;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: left;
+  box-shadow: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+#trackView .tv-sub-item:hover {
+  background: #fffdf5;
+  border-color: #ad4b19;
+}
+
+#trackView .tv-sub-item:focus-visible {
+  outline: 2px solid var(--tv-accent);
+  outline-offset: 1px;
+  z-index: 5;
+}
+
+#trackView .tv-row-track {
+  position: relative;
+  height: var(--tv-track-h);
+}
+
+#trackView .tv-row-track.is-drag-origin {
+  z-index: 16;
+}
+
+#trackView .tv-head {
+  position: sticky;
+  left: 0;
+  z-index: 15;
+  flex: 0 0 var(--tv-head-w);
+  width: var(--tv-head-w);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--tv-surface);
+  border-right: 1px solid var(--tv-border);
+}
+
+#trackView .tv-row-main .tv-head {
+  z-index: 25;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  background: #e3dbc8;
+  padding: 0 8px;
+}
+
+#trackView .tv-main-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--tv-ink);
+  white-space: nowrap;
+}
+
+#trackView .tv-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.2px;
+  flex-shrink: 0;
+}
+
+#trackView .tv-badge-main {
+  background: #776d5b;
+  color: #fffdf5;
+}
+
+#trackView .tv-badge-video {
+  background: var(--tv-video);
+  color: #fffdf5;
+}
+
+#trackView .tv-badge-audio {
+  background: var(--tv-audio);
+  color: #eef8f4;
+}
+
+#trackView .tv-main-dur {
+  font: 11px/1 "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  color: var(--tv-ink-soft);
+}
+
+/* ── 軌道標題與按鈕 ── */
+#trackView .tv-head-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+#trackView .tv-track-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tv-ink);
+  padding: 1px 3px;
+  border-radius: 3px;
+  cursor: text;
+}
+
+#trackView .tv-track-name:hover {
+  background: rgba(176, 165, 142, 0.28);
+}
+
+#trackView .tv-track-name:focus-visible {
+  outline: 2px solid var(--tv-accent);
+  outline-offset: 1px;
+}
+
+#trackView .tv-name-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 20px;
+  padding: 1px 4px;
+  font-size: 12px;
+  background: #fffdf5;
+  color: var(--tv-ink);
+  border: 1px solid var(--tv-accent);
+  border-radius: 3px;
+  outline: none;
+}
+
+#trackView .tv-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+#trackView .tv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  margin: 0;
+  border: 1px solid #afa48d;
+  border-radius: 4px;
+  background: linear-gradient(#fffdf5, #e8e0cc);
+  color: var(--tv-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+#trackView .tv-btn:hover:not(:disabled) {
+  border-color: #ad4b19;
+  background: #fffdf5;
+}
+
+#trackView .tv-btn:focus-visible {
+  outline: 2px solid var(--tv-accent);
+  outline-offset: 1px;
+}
+
+#trackView .tv-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+#trackView .tv-btn.is-on {
+  background: #373932;
+  color: #fffdf5;
+  border-color: #252621;
+}
+
+#trackView .tv-btn[data-action="mute"].is-on {
+  background: #9c3e1b;
+  border-color: #7c2f13;
+  color: #fffdf5;
+}
+
+#trackView .tv-btn[data-action="lock"].is-on {
+  background: #8d5524;
+  border-color: #6b3e17;
+  color: #fffdf5;
+}
+
+#trackView .tv-btn[data-action="hide"].is-on {
+  background: #5c5649;
+  border-color: #413c32;
+  color: #fffdf5;
+}
+
+/* ── 軌道內跑道 ── */
+#trackView .tv-lane {
+  position: relative;
+  flex: 1 0 auto;
+  overflow: visible;
+  background: var(--tv-lane);
+}
+
+#trackView .tv-row-main .tv-lane {
+  overflow: hidden;
+  background: var(--tv-main-bg);
+  cursor: pointer;
+}
+
+#trackView .tv-row-track:nth-of-type(even) .tv-lane {
+  background: var(--tv-lane-alt);
+}
+
+#trackView .tv-row-track[data-locked="true"] .tv-lane {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 8px,
+    rgba(99, 91, 78, 0.1) 8px,
+    rgba(99, 91, 78, 0.1) 14px
+  );
+}
+
+#trackView .tv-row-track[data-hidden="true"] .tv-lane {
+  opacity: 0.52;
+}
+
+#trackView .tv-row-track[data-muted="true"] .tv-clip-canvas {
+  opacity: 0.5;
+}
+
+#trackView .tv-lane.is-drop-target {
+  background: #efe0c2 !important;
+  box-shadow: inset 0 0 0 2px var(--tv-accent);
+}
+
+#trackView .tv-lane.is-drop-invalid {
+  opacity: 0.62;
+}
+
+#trackView .tv-empty-lane-hint {
+  position: sticky;
+  left: calc(var(--tv-head-w) + 12px);
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding-left: 12px;
+  color: #847a68;
+  font-size: 11px;
+  font-style: italic;
+  pointer-events: none;
+}
+
+/* ── 主片唯讀參考片段 & 空白填黑 ── */
+#trackView .tv-main-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  background: var(--tv-main-clip);
+  border: 1px solid #a79c86;
+  border-radius: 4px;
+  color: var(--tv-ink);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+#trackView .tv-main-clip.is-pending {
+  background: #ece5d5;
+  border-style: dashed;
+  color: var(--tv-ink-soft);
+}
+
+#trackView .tv-main-clip-idx {
+  color: var(--tv-accent-dark);
+  font: 600 10px/1 "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  flex-shrink: 0;
+}
+
+#trackView .tv-main-clip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#trackView .tv-main-black {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #252622,
+    #252622 6px,
+    #2e2f2a 6px,
+    #2e2f2a 12px
+  );
+  border: 1px dashed #6b6557;
+  border-radius: 4px;
+  color: #c2baa8;
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ── 可編輯軌道片段 ── */
+#trackView .tv-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(25, 22, 16, 0.38);
+  box-shadow: 0 1px 2px rgba(34, 28, 18, 0.24);
+  cursor: grab;
+  touch-action: none;
+  z-index: 2;
+}
+
+#trackView .tv-clip-video {
+  background: var(--tv-video);
+  color: #fffdf5;
+}
+
+#trackView .tv-clip-audio {
+  background: var(--tv-audio);
+  color: #eef8f4;
+}
+
+#trackView .tv-row-track[data-locked="true"] .tv-clip {
+  cursor: default;
+}
+
+#trackView .tv-clip:hover {
+  border-color: rgba(255, 253, 245, 0.65);
+}
+
+#trackView .tv-clip:focus-visible {
+  outline: 2px solid #e0732b;
+  outline-offset: 1px;
+  z-index: 8;
+}
+
+#trackView .tv-clip.is-selected {
+  outline: 2px solid #ee762c;
+  outline-offset: -1px;
+  border-color: #fffdf5;
+  box-shadow: 0 0 0 2px rgba(238, 118, 44, 0.32);
+  z-index: 6;
+}
+
+#trackView .tv-clip.is-dragging {
+  opacity: 0.9;
+  cursor: grabbing;
+  z-index: 14;
+  box-shadow: 0 4px 12px rgba(24, 20, 12, 0.38);
+}
+
+#trackView .tv-clip.is-conflict {
+  outline: 2px solid #d13828 !important;
+  box-shadow: 0 0 0 2px rgba(209, 56, 40, 0.38);
+}
+
+#trackView .tv-clip-media {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#trackView .tv-clip-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: auto;
+  height: 100%;
+  border-radius: 0;
+  pointer-events: none;
+}
+
+#trackView .tv-clip-fade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+#trackView .tv-clip-fade-l {
+  left: 0;
+  background: linear-gradient(to right, rgba(20, 18, 14, 0.62), rgba(20, 18, 14, 0));
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+#trackView .tv-clip-fade-r {
+  right: 0;
+  background: linear-gradient(to left, rgba(20, 18, 14, 0.62), rgba(20, 18, 14, 0));
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+#trackView .tv-clip-label {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 2px 3px 0;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(24, 24, 20, 0.62);
+  color: #fffdf5;
+  font-size: 11px;
+  line-height: 1.3;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#trackView .tv-clip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#trackView .tv-clip-tag {
+  flex-shrink: 0;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(255, 193, 106, 0.25);
+  color: #ffe3a4;
+  font: 600 10px/1.2 "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+
+#trackView .tv-clip-tag.is-warn {
+  background: rgba(209, 56, 40, 0.78);
+  color: #fffdf5;
+}
+
+#trackView .tv-clip-keys {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 10px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+#trackView .tv-key {
+  position: absolute;
+  bottom: 1px;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  background: #ffc16a;
+  border: 1px solid #3c260d;
+  transform: rotate(45deg);
+}
+
+/* ── 左右裁切把手 ── */
+#trackView .tv-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 5;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+#trackView .tv-handle-l {
+  left: 0;
+}
+
+#trackView .tv-handle-r {
+  right: 0;
+}
+
+#trackView .tv-handle::after {
+  content: "";
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(255, 253, 245, 0.42);
+  transition: background-color 0.12s ease;
+}
+
+#trackView .tv-handle-l::after {
+  left: 2px;
+}
+
+#trackView .tv-handle-r::after {
+  right: 2px;
+}
+
+#trackView .tv-clip:hover .tv-handle::after,
+#trackView .tv-clip.is-selected .tv-handle::after,
+#trackView .tv-handle:hover::after {
+  background: #ffc16a;
+}
+
+/* ── 無軌道時的空狀態 ── */
+#trackView .tv-empty-tracks {
+  position: sticky;
+  left: 0;
+  padding: 20px 16px;
+  text-align: center;
+  color: var(--tv-ink-soft);
+  font-size: 12px;
+  background: var(--tv-bg);
+}

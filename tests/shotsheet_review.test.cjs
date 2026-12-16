@@ -8,7 +8,7 @@ function sheet(api,extra={}){
  const nodes=new Map(),saved={},asked=[];
  const node=id=>{if(!nodes.has(id))nodes.set(id,el('div'));return nodes.get(id);};
  const c=vm.createContext({structuredClone,Event,console,setTimeout,clearTimeout,api,el,toast(){},store:{get:(_,d)=>d,set:(k,v)=>saved[k]=structuredClone(v)},debounce:()=>()=>{},confirm:m=>{asked.push(m);return true;},studio:{openVideo(){}},assets:{list:async()=>[]},openModal:s=>node(s.slice(1)).hidden=false,closeModal:s=>node(s.slice(1)).hidden=true,document:{getElementById:node,addEventListener(){},activeElement:null},...extra});
- const src=fs.readFileSync(root+'ui/js/shotsheet.js','utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
+ const src=fs.readFileSync(root+'tests/fixtures/legacy-film/shotsheet.js','utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
  vm.runInContext(src+'\nglobalThis.s={load,current,composeNow,save,polish,applyTo,offerLoad,promptsEl,issuesDialog,addRef,setSegCount};',c);
  return {s:c.s,node,saved,asked};
 }

@@ -1,0 +1,517 @@
+diff --git a/src/kohakumoss/diffusion/objective/normalize.py b/src/kohakumoss/diffusion/objective/normalize.py
+--- a/src/kohakumoss/diffusion/objective/normalize.py
++++ b/src/kohakumoss/diffusion/objective/normalize.py
+@@ -20,7 +20,7 @@
+ 
+ 
+ class TokenNormalizer:
+-    """Turns a local token count into the global denominator (int64, on device)."""
++    """Turns a local token count or mask-weight sum into a global denominator."""
+ 
+     def __init__(
+         self,
+@@ -30,18 +30,23 @@
+         self.reduce = reduce
+         self.world_factor = world_factor
+ 
+-    def denominator(self, local_count: int | Tensor, device) -> Tensor:
++    def denominator(self, local_count: int | float | Tensor, device) -> Tensor:
+         """The global count on `device`; a host count reaches an accelerator through
+         pinned memory without a host sync."""
+         device = torch.device(device)
++        fractional = isinstance(local_count, float) or (
++            isinstance(local_count, Tensor) and local_count.is_floating_point()
++        )
++        dtype = torch.float32 if fractional else torch.int64
+         if isinstance(local_count, Tensor) and local_count.device.type != "cpu":
+-            t = local_count.to(device, torch.int64).reshape(1).clone()
++            t = local_count.to(device, dtype).reshape(1).clone()
+         elif streamed_type(device.type):
+-            host = torch.tensor([int(local_count)], dtype=torch.int64).pin_memory()
++            host = torch.tensor([local_count], dtype=dtype).pin_memory()
+             t = host.to(device, non_blocking=True)
+         else:
+-            t = torch.as_tensor(local_count, dtype=torch.int64).reshape(1).clone()
+-        return self.reduce(t).clamp_min(1)
++            t = torch.as_tensor(local_count, dtype=dtype).reshape(1).clone()
++        total = self.reduce(t)
++        return torch.where(total > 0, total, 1)
+ 
+     def __call__(self, loss_sum: Tensor, denom: Tensor) -> Tensor:
+         return loss_sum * self.world_factor / denom.to(loss_sum.dtype)
+diff --git a/src/kohakumoss/parallel/pipeline/distributed.py b/src/kohakumoss/parallel/pipeline/distributed.py
+--- a/src/kohakumoss/parallel/pipeline/distributed.py
++++ b/src/kohakumoss/parallel/pipeline/distributed.py
+@@ -110,6 +110,7 @@
+     target: Tensor
+     weight: Tensor
+     img_keep: list[Tensor | None] | None = None
++    loss_mask: Tensor | None = None
+ 
+     def img_counts(self) -> Tensor:
+         """Image tokens of each sample after token drop (int64, host)."""
+@@ -128,14 +129,12 @@
+ def microbatch_to(mb: MicroBatch, device) -> MicroBatch:
+     """Data tensors to `device`; the layout fields (`hw`, `text_len`, `img_keep`) stay
+     on the host."""
+-    moved = {
+-        f.name: (
+-            getattr(mb, f.name)
+-            if f.name in HOST_FIELDS
+-            else getattr(mb, f.name).to(device, non_blocking=True)
+-        )
+-        for f in fields(MicroBatch)
+-    }
++    moved = {}
++    for f in fields(MicroBatch):
++        value = getattr(mb, f.name)
++        if f.name not in HOST_FIELDS and value is not None:
++            value = value.to(device, non_blocking=True)
++        moved[f.name] = value
+     return MicroBatch(**moved)
+ 
+ 
+@@ -537,5 +536,5 @@
+         self.scaler = scaler
+ 
+     def __call__(self, pred: Tensor, data: MicroBatch, seg: Tensor) -> Tensor:
+-        loss = self.token_loss(pred, data.target, seg, data.weight, None)
++        loss = self.token_loss(pred, data.target, seg, data.weight, data.loss_mask)
+         return loss * self.scaler.scale
+diff --git a/src/kohakumoss/training/checks/objective.py b/src/kohakumoss/training/checks/objective.py
+--- a/src/kohakumoss/training/checks/objective.py
++++ b/src/kohakumoss/training/checks/objective.py
+@@ -42,10 +42,12 @@
+ def objective_problems(k: dict) -> list[str]:
+     """LOSS, FP16_FIX='weights', and the components a single-file WEIGHTS needs."""
+     p = []
+-    if k["LOSS"] == "masked_mse":
++    if k["LOSS"] == "masked_mse" and not any(
++        entry.get("source") == "folder" and entry.get("loss_mask") is True
++        for entry in k["DATASETS"]
++    ):
+         p.append(
+-            "LOSS='masked_mse' needs a per-token loss mask, and no dataset source "
+-            "produces one: use LOSS='mse' | 'huber' | 'l1'"
++            "LOSS='masked_mse' needs a folder dataset with loss_mask=True"
+         )
+     if k["FP16_FIX"] == "weights":
+         p.append(
+diff --git a/src/kohakumoss/training/drivers/common.py b/src/kohakumoss/training/drivers/common.py
+--- a/src/kohakumoss/training/drivers/common.py
++++ b/src/kohakumoss/training/drivers/common.py
+@@ -36,7 +36,7 @@
+     return (False,) * (n - 1) + (True,)
+ 
+ 
+-def loss_count(group: list, count_fn: Callable = image_token_count) -> int:
++def loss_count(group: list, count_fn: Callable = image_token_count) -> int | float:
+     """A group's loss-token count (`count_fn` per host batch)."""
+     return sum(count_fn(hb) for hb in group)
+ 
+diff --git a/src/kohakumoss/training/drivers/native.py b/src/kohakumoss/training/drivers/native.py
+--- a/src/kohakumoss/training/drivers/native.py
++++ b/src/kohakumoss/training/drivers/native.py
+@@ -65,7 +65,7 @@
+         return state
+ 
+     def run_group(
+-        self, step, group: list, count: int, bundle, state: TrainState, ema=None
++        self, step, group: list, count: int | float, bundle, state: TrainState, ema=None
+     ):
+         """Forward + backward of one optimiser step's micro-batches; the last StepOut."""
+         denom = self.normalizer.denominator(count, self.device)
+diff --git a/src/kohakumoss/training/drivers/pipeline.py b/src/kohakumoss/training/drivers/pipeline.py
+--- a/src/kohakumoss/training/drivers/pipeline.py
++++ b/src/kohakumoss/training/drivers/pipeline.py
+@@ -86,7 +86,7 @@
+         )
+         getattr(ema, "join", nothing)()
+         with step.autocast():
+-            loss = self.engine.step(mbs, float(max(count, 1)))
++            loss = self.engine.step(mbs, float(count or 1))
+         total = loss / bundle.scaler.scale
+         bundle.observe(total)
+         out = StepOut(
+@@ -107,6 +107,7 @@
+             p.target,
+             p.weight,
+             img_keep=hb.img_keep,
++            loss_mask=p.mask,
+         )
+ 
+ 
+diff --git a/src/kohakumoss/training/step.py b/src/kohakumoss/training/step.py
+--- a/src/kohakumoss/training/step.py
++++ b/src/kohakumoss/training/step.py
+@@ -25,6 +25,8 @@
+ 
+ 
+ def _mask_move(hb, device) -> Tensor:
++    if hb.loss_mask is None:
++        return torch.ones(image_token_count(hb), dtype=torch.float32, device=device)
+     return hb.loss_mask.to(device, non_blocking=True)
+ 
+ 
+@@ -194,9 +196,11 @@
+     return sum(image_tokens_per_sample(hb))
+ 
+ 
+-def mask_token_count(hb) -> int:
++def mask_token_count(hb) -> float:
+     """Loss-mask weight of a host batch (masked losses)."""
+-    return int(hb.loss_mask.sum())
++    if hb.loss_mask is None:
++        return float(image_token_count(hb))
++    return float(hb.loss_mask.sum(dtype=torch.float64))
+ 
+ 
+ def token_counter(masked: bool) -> Callable:
+@@ -347,12 +351,16 @@
+         task = self.loss(pred, p, denom)
+         loss = task * self.hard_weight
+         probed = {"task": task}
+-        parts = {"sigma_mean": p.sigma.mean(), "loss_task": (task / share).detach()}
++        report_share = torch.where(share > 0, share, 1.0)
++        parts = {
++            "sigma_mean": p.sigma.mean(),
++            "loss_task": (task / report_share).detach(),
++        }
+         if self.teacher is not None:
+             distill = self.distill_loss(pred, batch, p, denom)
+             loss = loss + distill * self.distill_weight
+             probed["distill"] = distill
+-            parts["loss_distill"] = (distill / share).detach()
++            parts["loss_distill"] = (distill / report_share).detach()
+         if self.penalty is not None:
+             penalty, stream, terms = self.penalty.take(p, step)
+             loss = loss + penalty * share
+diff --git a/src/kohakumoss_data/dataset.py b/src/kohakumoss_data/dataset.py
+--- a/src/kohakumoss_data/dataset.py
++++ b/src/kohakumoss_data/dataset.py
+@@ -154,6 +154,7 @@
+             raise ValueError("DATASETS is empty")
+         self.cfg = cfg
+         self.sources = [build_source(entry) for entry in cfg.datasets]
++        self.has_loss_masks = any(getattr(src, "loss_mask", False) for src in self.sources)
+         parts = [
+             scan_source(entry, src, cfg, writer)
+             for entry, src in zip(cfg.datasets, self.sources)
+@@ -365,11 +366,24 @@
+         )
+         self._fill_latents(self, batch, items)
+         self._fill_text(self, batch, captions)
++        if self.has_loss_masks:
++            batch.loss_mask = self._gather(
++                [self.loss_mask(it) for it in items], batch.img_keep
++            )
+         return batch
++
++    def loss_mask(self, item: PlanItem) -> torch.Tensor:
++        """Full-grid weights for a planned crop, independent of the latent cache."""
++        row = self.catalog[item.row_id]
++        source = self.sources[int(self.catalog.source[item.row_id])]
++        mask_path = getattr(source, "mask_path", nothing)(row.locator)
++        return self.decode.loss_mask(
++            mask_path, (row.w, row.h), item, self.cfg.latent_factor
++        )
+ 
+     @staticmethod
+     def _gather(found: list, keeps: list) -> torch.Tensor:
+-        """Concatenate full-grid latents, keeping only `keeps[i]` rows of sample i."""
++        """Concatenate full-grid tensors, keeping only `keeps[i]` rows of sample i."""
+         return torch.cat(
+             [t if k is None else t.index_select(0, k) for t, k in zip(found, keeps)]
+         )
+diff --git a/src/kohakumoss_data/loader/decode.py b/src/kohakumoss_data/loader/decode.py
+--- a/src/kohakumoss_data/loader/decode.py
++++ b/src/kohakumoss_data/loader/decode.py
+@@ -2,11 +2,16 @@
+ background colour and resampling filter are resolved once per `Decoder`."""
+ 
+ import io
++import os
++from functools import lru_cache
+ 
+ import numpy as np
++import torch
+ from PIL import Image, ImageOps
++from torch import Tensor
+ 
+ from kohakumoss_data.format.header import has_alpha
++from kohakumoss_data.types import PlanItem
+ 
+ BACKGROUNDS = {"white": (255, 255, 255), "black": (0, 0, 0), "gray": (127, 127, 127)}
+ RESAMPLE = {
+@@ -50,12 +55,56 @@
+         with Image.open(io.BytesIO(data)) as raw:
+             ImageOps.exif_transpose(raw, in_place=True)
+             img = to_rgb(raw.crop(crop_ltrb), self.background)
+-        th, tw = target_hw
+-        if img.size != (tw, th):
+-            img = img.resize((tw, th), self.resample, reducing_gap=3.0)
+-        if flip:
+-            img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+-        return np.array(img, dtype=np.uint8)
++        return np.array(
++            _resize_flip(img, target_hw, flip, self.resample), dtype=np.uint8
++        )
++
++    def loss_mask(
++        self, path: str | None, size: tuple[int, int], item: PlanItem, factor: int
++    ) -> Tensor:
++        """Cached row-major token weights for this image geometry, or all ones."""
++        h, w = item.target_hw
++        if path is not None:
++            try:
++                st = os.stat(path)
++            except FileNotFoundError:
++                pass
++            else:
++                return _mask_tokens(
++                    os.path.abspath(path),
++                    (st.st_size, st.st_mtime_ns, st.st_ctime_ns),
++                    size,
++                    item.crop_ltrb,
++                    item.target_hw,
++                    item.flip,
++                    self.resample,
++                    factor,
++                )
++        return torch.ones((h // factor) * (w // factor), dtype=torch.float32)
++
++
++def _resize_flip(img, target_hw, flip, resample):
++    th, tw = target_hw
++    if img.size != (tw, th):
++        img = img.resize((tw, th), resample, reducing_gap=3.0)
++    if flip:
++        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
++    return img
++
++
++@lru_cache(maxsize=512)
++def _mask_tokens(path, stamp, size, crop, target_hw, flip, resample, factor):
++    """Cache full-grid weights per loader process; the file stamp invalidates edits."""
++    with Image.open(path) as raw:
++        ImageOps.exif_transpose(raw, in_place=True)
++        if raw.size != size:
++            raise ValueError(f"loss mask {path!r} has size {raw.size}, expected {size}")
++        img = _resize_flip(raw.convert("L").crop(crop), target_hw, flip, resample)
++    h, w = target_hw
++    pixels = np.array(img, dtype=np.float32).reshape(
++        h // factor, factor, w // factor, factor
++    )
++    return torch.from_numpy((pixels.mean(axis=(1, 3)) / 255.0).reshape(-1))
+ 
+ 
+ def decode_image(
+diff --git a/src/kohakumoss_data/sources/folder.py b/src/kohakumoss_data/sources/folder.py
+--- a/src/kohakumoss_data/sources/folder.py
++++ b/src/kohakumoss_data/sources/folder.py
+@@ -1,4 +1,4 @@
+-"""Plain folder tree: every image with `.txt` / `.caption` / `.json` sidecars."""
++"""Plain folder tree: images with caption sidecars and optional `.mask.png` weights."""
+ 
+ import os
+ from collections.abc import Iterator
+@@ -20,11 +20,13 @@
+         recursive: bool = True,
+         txt_as: str = "tags",
+         hash_content: bool = False,
++        loss_mask: bool = False,
+     ):
+         self.path = path
+         self.recursive = recursive
+         self.txt_as = txt_as
+         self.hash_content = hash_content
++        self.loss_mask = loss_mask
+ 
+     def _items(self, rel: str, out: list[WalkItem]) -> None:
+         """Files of `rel` (sorted), then its subdirectories depth first (os.walk's
+@@ -32,7 +34,11 @@
+         folder = os.path.join(self.path, rel) if rel else self.path
+         entries = listing(folder)
+         for name in entries.names:
+-            if name in entries.dirs and self.recursive or not is_image(name):
++            if (
++                name in entries.dirs and self.recursive
++                or not is_image(name)
++                or name.lower().endswith(".mask.png")
++            ):
+                 continue
+             locator = f"{rel}/{name}" if rel else name
+             full = os.path.join(folder, name)
+@@ -56,3 +62,9 @@
+ 
+     def open(self, locator: str) -> bytes:
+         return read_bytes(os.path.join(self.path, locator))
++
++    def mask_path(self, locator: str) -> str | None:
++        """The optional loss-mask sidecar for this image."""
++        if not self.loss_mask:
++            return None
++        return os.path.join(self.path, os.path.splitext(locator)[0] + ".mask.png")
+diff --git a/tests/data/loader/test_loss_mask.py b/tests/data/loader/test_loss_mask.py
+new file mode 100644
+--- /dev/null
++++ b/tests/data/loader/test_loss_mask.py
+@@ -0,0 +1,158 @@
++"""CPU coverage for folder masks, cache hits and the masked objective."""
++
++from dataclasses import replace
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from types import SimpleNamespace
++from unittest import TestCase
++
++import numpy as np
++import torch
++from PIL import Image
++
++from kohakumoss.diffusion.objective import TokenNormalizer
++from kohakumoss.parallel.pipeline.distributed import MicroBatch, TokenLoss, microbatch_to
++from kohakumoss.training.build.objective import build_loss
++from kohakumoss.training.checks.objective import objective_problems
++from kohakumoss.training.drivers.common import loss_count
++from kohakumoss.training.step import token_counter
++from kohakumoss_data.config import DataConfig
++from kohakumoss_data.dataset import MossDataset
++from kohakumoss_data.loader.decode import Decoder
++from kohakumoss_data.resolution.keep import keep_indices
++from kohakumoss_data.sources.folder import FolderSource
++from kohakumoss_data.types import BatchPlan, PlanItem
++from kohakumoss_kernels.backends.eager.loss import token_mse
++
++
++class TestFolderMasks(TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++
++    def test_read_crop_resize_average_and_flip(self):
++        # Crop the white margins; BOX resize then 2x2 average from 8x4 to two tokens.
++        pixels = np.tile([255, 255, 0, 0, 0, 0, 0, 64, 128, 255, 255, 255], (4, 1))
++        image = Image.fromarray(pixels.astype(np.uint8))
++        image.convert("RGB").save(self.root / "a.jpg")
++        path = self.root / "a.mask.png"
++        image.save(path)
++        Image.new("RGB", image.size).save(self.root / "b.png")
++        source = FolderSource(str(self.root), loss_mask=True)
++        self.assertEqual([row.locator for row in source.scan()], ["a.jpg", "b.png"])
++        self.assertEqual(len(FolderSource(str(self.root)).walk()), 2)
++
++        item = PlanItem(0, (2, 4), (2, 0, 10, 4))
++        decoder = Decoder(resample="box")
++        mask = decoder.loss_mask(source.mask_path("a.jpg"), image.size, item, 2)
++        # PIL BOX rounds each pair; pooled cells average the resized pixels.
++        torch.testing.assert_close(mask, torch.tensor([0.0, 112.0 / 255]))
++        flipped = decoder.loss_mask(str(path), image.size, replace(item, flip=True), 2)
++        torch.testing.assert_close(flipped, mask.flip(0))
++        self.assertIs(decoder.loss_mask(str(path), image.size, item, 2), mask)
++        white = decoder.loss_mask(source.mask_path("b.png"), image.size, item, 2)
++        torch.testing.assert_close(white, torch.ones(2))
++        Image.new("L", image.size, 255).save(path)
++        torch.testing.assert_close(
++            decoder.loss_mask(str(path), image.size, item, 2), white
++        )
++        with self.assertRaisesRegex(ValueError, "expected"):
++            decoder.loss_mask(str(path), (2, 2), item, 2)
++
++    def test_packed_mask_on_offline_latent_hit(self):
++        Image.new("RGB", (4, 4)).save(self.root / "a.png")
++        Image.new("RGB", (4, 4)).save(self.root / "b.png")
++        pixels = np.repeat(np.repeat([[0, 64], [128, 255]], 2, axis=0), 2, axis=1)
++        Image.fromarray(pixels.astype(np.uint8)).save(self.root / "a.mask.png")
++        entry = {"source": "folder", "path": str(self.root), "loss_mask": True}
++        cfg = DataConfig(
++            datasets=[entry],
++            cache_dir=str(self.root / "cache"),
++            target_area=16,
++            size_step=2,
++            latent_factor=2,
++            text_cache="off",
++            data_scan_workers=1,
++        )
++        ds = MossDataset(cfg)
++        a = PlanItem(0, (4, 4), (0, 0, 4, 4), flip=True, img_keep=3, keep_seed=2)
++        b = PlanItem(1, (4, 4), (0, 0, 4, 4))
++        ds.planner = SimpleNamespace(plan=lambda *args: BatchPlan(0, [a, b]))
++        rows = torch.arange(4, dtype=torch.float32).reshape(4, 1)
++        for item in [a, b]:
++            ds.latents.put(ds.latents.key(ds.catalog[item.row_id], item), rows)
++        ds.latents.store.flush()
++        hb = ds.materialize(0)
++        self.assertIsNone(hb.pixels)
++        keep = keep_indices(a, 4)
++        expected = torch.tensor([64 / 255, 0, 1, 128 / 255])[keep]
++        torch.testing.assert_close(hb.loss_mask, torch.cat([expected, torch.ones(4)]))
++        torch.testing.assert_close(hb.latents.float(), torch.cat([rows[keep], rows]))
++
++    def test_config_requires_an_enabled_folder(self):
++        knobs = {"LOSS": "masked_mse", "FP16_FIX": "none", "WEIGHTS": ""}
++        entry = {"source": "folder", "path": str(self.root)}
++        self.assertTrue(objective_problems({**knobs, "DATASETS": [entry]}))
++        self.assertEqual(
++            objective_problems({**knobs, "DATASETS": [{**entry, "loss_mask": True}]}),
++            [],
++        )
++
++
++class TestMaskedMSE(TestCase):
++    def test_all_white_is_exactly_mse(self):
++        pred = torch.tensor([[1.0, 3], [2, 4], [7, 5]], requires_grad=True)
++        mask = torch.ones(3)
++        plain = self.evaluate(pred, None, "mse")
++        masked = self.evaluate(pred, mask, "masked_mse")
++        self.assertTrue(torch.equal(plain, masked))
++        self.assertTrue(torch.equal(
++            torch.autograd.grad(plain, pred)[0], torch.autograd.grad(masked, pred)[0]
++        ))
++
++    def test_black_and_gray_tokens_reduce_gradients(self):
++        pred = torch.ones(3, 2, requires_grad=True)
++        plain = self.evaluate(pred, None, "mse")
++        mask = torch.tensor([0.0, 0.125, 1.0])
++        masked = self.evaluate(pred, mask, "masked_mse")
++        ref = torch.autograd.grad(plain, pred)[0]
++        grad = torch.autograd.grad(masked, pred)[0]
++        self.assertTrue(torch.all(grad[0] == 0))
++        self.assertTrue(torch.all((grad[1] > 0) & (grad[1] < ref[1])))
++        black = self.evaluate(pred, torch.zeros(3), "masked_mse")
++        self.assertEqual(float(black.detach()), 0)
++        self.assertTrue(torch.all(torch.autograd.grad(black, pred)[0] == 0))
++
++    def test_fractional_weight_survives_gradient_accumulation(self):
++        batches = [SimpleNamespace(loss_mask=torch.tensor([0.125])) for _ in range(2)]
++        total = loss_count(batches, token_counter(True))
++        normalizer = TokenNormalizer()
++        self.assertEqual(normalizer.denominator(total, "cpu").item(), 0.25)
++        self.assertEqual(normalizer.denominator(torch.tensor(total), "cpu").item(), 0.25)
++
++    def test_pipeline_passes_the_optional_mask(self):
++        pred = torch.ones(2, 1)
++        seg = torch.zeros(2, dtype=torch.int64)
++        mb = MicroBatch(
++            pred, torch.empty(0, 1), torch.zeros(1), torch.tensor([[1, 2]]),
++            torch.zeros(1), torch.zeros_like(pred), torch.ones(1),
++        )
++        loss = TokenLoss(token_mse, scaler=SimpleNamespace(scale=1.0))
++        self.assertEqual(loss(pred, microbatch_to(mb, "cpu"), seg).item(), 2)
++        mb.loss_mask = torch.tensor([0.0, 0.25])
++        self.assertEqual(loss(pred, microbatch_to(mb, "cpu"), seg).item(), 0.25)
++
++    @staticmethod
++    def evaluate(pred, mask, loss_name):
++        ops = SimpleNamespace(token_mse=token_mse)
++        built = SimpleNamespace(backbone=SimpleNamespace(ops=ops))
++        loss = build_loss({"LOSS": loss_name, "LOSS_KWARGS": {}}, built)
++        seg = torch.tensor([0, 0, 1])
++        weight = torch.tensor([0.75, 1.25])
++        normalizer = TokenNormalizer()
++        count = len(seg) if mask is None else token_counter(True)(
++            SimpleNamespace(loss_mask=mask)
++        )
++        denom = normalizer.denominator(count, "cpu")
++        return normalizer(loss(pred, torch.zeros_like(pred), seg, weight, mask), denom)

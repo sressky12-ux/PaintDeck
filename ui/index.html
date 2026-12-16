@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/static/css/compact-nav.css">
 <link rel="stylesheet" href="/static/css/studio.css">
 <link rel="stylesheet" href="/static/css/reference.css">
+<link rel="stylesheet" href="/static/css/director.css">
 <link rel="stylesheet" href="/static/css/fontscale.css">
 <link rel="stylesheet" href="/static/css/guide.css">
 <link rel="stylesheet" href="/static/css/choice.css">
@@ -145,10 +146,9 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p>最後一輪按需看圖，LoRA 可記住已選詞。到「設定 → 環境健檢」選記憶體模式或匯出診斷摘要。</p>
-        <p>助手的「生圖設定」可鎖定手寫正面詞、選擇 LoRA 服裝組合，也能在每輪出圖前修改並確認提示詞。</p>
-        <p>推理強度可選自動、關、低或高。在「API → 誰用哪顆腦袋」逐項調整，改寫和助手也能直接切換，重開仍會保留。</p>
-        <p>用 Strata 跑 Qwen？在「API」新增 Strata 連線，預設開啟「生圖前自動卸載 Strata 模型」。改寫前由 ComfyUI 讓出顯存，生圖時保留 Strata 程式。</p>
+        <p>到「導演」開啟新版影音工作台，在預覽下方編寫提示詞、比較多個版本，展開多軌剪輯加入字幕或配樂。匯入舊作前請保留原檔。</p>
+        <p>「設定 → 給 AI 操作」可下載繪匣技能交給 AI，內附各模型寫法。選讀官方文件需要連網。</p>
+        <p>SnapRef 支援重新偵測，訓練台改善安裝狀態更新。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -194,6 +194,7 @@
       <div class="stage-refs"><div class="ref-tray" id="refTray"></div></div>
       <div id="refQuickTools"></div>
       <p class="muted sm" id="snapStatus" role="status" hidden></p>
+      <button type="button" class="akey sm" id="snapRetry" hidden>重新偵測 SnapRef</button>
       <details id="refAdvanced">
         <summary>進階設定</summary>
         <div id="snapPanel" hidden>
@@ -924,126 +925,27 @@
 </main>
 
 <!-- ======================= 導演台 ======================= -->
-<!-- 四個分頁：分鏡（長劇情 → 分段影片，js/director.js）、剪輯台（開源 FableCut，嵌進來）、拆幀台（js/studio.js；後端 src-tauri\src\studio.rs、server\api_studio.rs）、
-     H3 影片（MiniMax H3 玩法牆，js/h3.js；後端 src-tauri\src\h3.rs、server\api_h3.rs） -->
 <main id="page-director" class="page">
   <div class="row gap dir-tabs">
     <div class="piano row" id="dirTabs" role="tablist" aria-label="導演台分頁">
-      <button data-t="plan" class="on" data-ic="clap" type="button" role="tab" title="長劇情 → AI 分段 → 每段一支影片 → 接成長片">分鏡</button>
-      <button data-t="edit" data-ic="tape" type="button" role="tab" title="剪片、配樂、字幕、轉場、調色（開源的 FableCut）">剪輯台</button>
+      <button data-t="film" class="on" data-ic="clap" type="button" role="tab" title="分鏡、拍攝、接續和多軌剪輯">影音工作台</button>
       <button data-t="frames" data-ic="slides" type="button" role="tab" title="影片拆成一張張，修掉壞掉的幀再接回去">拆幀台</button>
-      <button data-t="video" data-ic="rec" type="button" role="tab" title="影片：拍攝單＋H3（1 段＝短片，好幾段＝長片）">影片</button>
+
       <button data-t="mixdesk" data-ic="faders" type="button" role="tab" title="混音台：看小克寫的曲子在動、調推桿、改音符、配影片（要先裝 mixdesk）">混音台</button>
     </div>
     <span class="grow"></span>
+    <a id="filmWindow" class="akey sm" href="/static/film.html" target="_blank" rel="noopener" title="另開影音工作台">另開工作台</a>
     <button class="akey sm" id="stAiOpen" data-ic="chip" type="button" title="讓 Claude、Codex 這類 AI 操作整個生圖站（也能剪片、修幀）">給 AI 操作…</button>
   </div>
-  <section class="panel lib screws dir" data-tab="plan">
-  <div class="toolbar">
-    <select id="dirProj" aria-label="專案" style="max-width:260px"></select>
-    <button class="akey sm" id="dirNew" type="button">新專案</button>
-    <button class="akey sm" id="dirRename" type="button">改名</button>
-    <button class="akey sm warn" id="dirDel" type="button" data-ic="eject">移到待刪除</button>
-    <span class="grow"></span>
-    <span class="vfd g dir-status" id="dirStatus" role="status" aria-live="polite">待機</span>
-  </div>
-  <div class="dir-cols">
-    <div class="dir-left lib-scroll">
-      <section class="box">
-        <label for="dirStory">劇情</label>
-        <div class="muted sm">貼上整段故事或小說片段。AI 會照劇情的節奏切成一段一段的鏡頭，每段做成一支影片，最後接成一支。</div>
-        <div id="dirAssets" class="adr-slot"></div>
-        <textarea id="dirStory" rows="10" spellcheck="false" placeholder="例：黃昏的森林裡，精靈弓手艾拉追著一頭白鹿……"></textarea>
-        <div class="muted sm" id="dirStoryN"></div>
-      </section>
-      <section class="box">
-        <label>角色</label>
-        <div class="muted sm">點選這部片會出場的角色：外觀描述會寫進每段提示詞；有多視圖設定圖、又用 Qwen 2.1 畫第一格時，會拿設定圖當參考，長相比較穩。</div>
-        <div class="chips" id="dirChars"></div>
-        <div class="row gap"><button class="akey sm" id="dirCharsOpen" type="button">管理角色…</button></div>
-      </section>
-      <section class="box">
-        <label>節奏與分鏡</label>
-        <div class="grid2">
-          <div><span class="sub">鏡頭數（段數）</span><select id="dirSegN"><option value="0">AI 自動</option></select></div>
-          <div><span class="sub">每段長度</span><select id="dirSecs"><option value="3">3 秒</option><option value="5">5 秒</option><option value="8">8 秒</option><option value="10">10 秒</option></select></div>
-          <div><span class="sub">解析度</span><select id="dirRes"><option value="720p">高畫質（720p）</option><option value="480p">快速（480p）</option></select></div>
-          <div><span class="sub">在哪裡拍</span><select id="dirWhere" title="雲端要先在「導演 → H3 影片」開好雲端（勾 H3 影片包）"><option value="local">本機</option><option value="cloud">雲端</option></select></div>
-          <div><span class="sub">畫風</span><select id="dirStyle"><option value="anime">動漫</option><option value="realistic">寫實</option><option value="3d">3D CG</option></select></div>
-        </div>
-        <div class="muted sm" id="dirEst"></div>
-        <div class="muted sm" id="dirVidEngine"></div>
-      </section>
-      <section class="box">
-        <label for="dirVisual">視覺風格與要求</label>
-        <input type="text" id="dirVisual" placeholder="例：最終幻想 15 那種像真人的 3D、暖色調、電影感">
-        <span class="sub">運鏡（可不選，AI 依劇情決定）</span>
-        <div class="chips" id="dirCamera"></div>
-        <span class="sub">光影氛圍</span>
-        <div class="chips" id="dirLight"></div>
-        <span class="sub">額外要求</span>
-        <textarea id="dirExtra" rows="2" placeholder="例：保持人物服裝一致，避免突然切換時間和地點。"></textarea>
-      </section>
-      <section class="box">
-        <label>第一格的畫法</label>
-        <div class="muted sm" id="dirImgInfo">還沒設定</div>
-        <div class="row gap wrap"><button class="akey sm" id="dirImgUse" type="button">用生成頁目前的設定</button></div>
-        <div class="muted sm">接上一段的段落不另外畫，直接拿上一段影片的最後一格。</div>
-      </section>
-      <section class="box">
-        <div class="row gap wrap">
-          <button class="akey go" id="dirPlan" type="button">AI 分段＋寫提示詞</button>
-          <button class="akey sm" id="dirShots" type="button">補寫缺的提示詞</button>
-        </div>
-        <div class="muted sm">用 AI 改寫的通用模型（設定頁「通用模型」，有 35B 就用 35B）。重新分段會清掉現有段落。</div>
-      </section>
-    </div>
-    <div class="dir-right lib-scroll">
-      <div class="toolbar dir-run">
-        <button class="akey go" id="dirRun" type="button" data-ic="rec">全部生成</button>
-        <button class="akey sm warn" id="dirStop" type="button" hidden>停止</button>
-        <button class="akey sm" id="dirConcat" type="button">接成長片</button>
-        <label class="check inline"><input type="checkbox" id="dirRedo"> 已完成的段也重做</label>
-        <span class="grow"></span>
-        <span class="muted sm" id="dirCount"></span>
-      </div>
-      <div class="dir-final" id="dirFinal" hidden></div>
-      <div class="dir-segs" id="dirSegs"></div>
-    </div>
-  </div>
+  <section data-tab="film" id="filmPane" hidden>
+    <iframe title="繪匣影音工作台" id="filmWorkspace" allow="fullscreen"></iframe>
   </section>
-
-  <!-- 剪輯台：FableCut（https://github.com/ronak-create/FableCut，MIT）的網頁直接嵌進來 -->
-  <section class="panel lib screws st" data-tab="edit" hidden>
-    <div class="toolbar">
-      <span class="vfd g dir-status" id="stStatus" role="status" aria-live="polite">剪輯台還沒開</span>
-      <span class="grow"></span>
-      <button class="akey sm" id="stAdd" type="button" title="圖庫的圖或影片放進剪輯台的素材區">從圖庫加素材…</button>
-      <button class="akey sm" id="stExp" type="button" title="剪輯台匯出的影片，可以存回圖庫">匯出的影片…</button>
-      <button class="akey sm" id="stTips" type="button">操作提示</button>
-      <button class="akey sm" id="stFull" type="button" title="剪輯台放大到整個視窗（右下角的紅色按鈕縮回來）">放大</button>
-      <button class="akey sm go" id="stGetTools" type="button" title="拆幀台、剪輯台的快速匯出要用 ffmpeg" hidden>下載 ffmpeg</button>
-      <button class="akey sm warn" id="stStop" type="button" hidden>關掉剪輯台</button>
-    </div>
-    <div class="st-body" id="stBody">
-      <div class="st-off" id="stOff">
-        <div class="st-off-in">
-          <b>剪輯台</b>
-          <div class="muted" id="stOffMsg">檢查中…</div>
-          <div class="row gap wrap center" id="stOffBtns"></div>
-          <div class="st-prog" id="stProg" hidden></div>
-        </div>
-      </div>
-      <iframe id="stFrame" title="剪輯台" hidden allow="clipboard-read; clipboard-write; fullscreen"></iframe>
-      <button class="minikey red st-unfull" id="stUnfull" data-ic="min" type="button" aria-label="縮回來" title="縮回來" hidden></button>
-    </div>
-  </section>
-
   <!-- 混音台：小克的 mixdesk 譜檔 → 時間軸＋調音台＋鋼琴捲軸＋影片（ui/mixdesk.html、js/mixdesk/；後端 src-tauri\src\mixdesk.rs、server\api_mixdesk.rs） -->
   <section class="panel lib screws st" data-tab="mixdesk" hidden>
     <div class="toolbar">
-      <b class="ph-title">混音台</b><details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop">看小克寫的曲子在動、調推桿、改音符、對著影片配樂</div></details>
+      <b class="ph-title">影片配樂</b><span class="muted sm">選曲或新建 → 對畫面調音 → 渲染 → 送到剪輯台</span><details class="info-tip"><summary aria-label="說明" title="說明">ⓘ</summary><div class="info-pop">看小克寫的曲子在動、調推桿、改音符、對著影片配樂</div></details>
       <span class="grow"></span>
+      <button class="akey sm" id="mdEdit" type="button">前往剪輯台</button>
       <button class="akey sm" id="mdFull" type="button" title="混音台放大到整個視窗（右下角的紅色按鈕縮回來）">放大</button>
       <button class="akey sm" id="mdFs" type="button" title="蓋滿整個螢幕（按 Esc 退出）">全螢幕</button>
     </div>
@@ -1057,9 +959,10 @@
   <section class="panel lib screws st" data-tab="frames" hidden>
     <div class="toolbar">
       <select id="frSess" aria-label="拆過的影片" style="max-width:340px"></select>
-      <button class="akey sm go" id="frNew" type="button">拆一支影片…</button>
+      <button class="akey sm go" id="frNew" type="button">從圖庫拆片…</button>
       <button class="akey sm" id="frFile" type="button" title="電腦裡任何影片都可以（不用是生圖站做的）；原檔不會動">從電腦選影片…</button>
       <input type="file" id="frFilePick" accept="video/*,.mp4,.webm,.mov,.mkv,.avi,.m4v" hidden>
+      <details class="fr-options"><summary>範圍與取樣</summary><div class="fr-settings">
       <span class="fr-range" title="沒有幀數上限，只看硬碟夠不夠（1080p 一幀約 3MB）：太大就用秒數只拆一段、每秒只取幾幀，或限制最高像素；空白＝整支、每一幀、原尺寸">
         <input id="frStart" class="sm" type="number" min="0" step="0.1" placeholder="從（秒）" aria-label="從第幾秒" style="width:76px">
         <input id="frEnd" class="sm" type="number" min="0" step="0.1" placeholder="到（秒）" aria-label="到第幾秒" style="width:76px">
@@ -1067,6 +970,7 @@
         <input id="frMaxH" class="sm" type="number" min="160" step="10" placeholder="最高（像素）" aria-label="原圖最高幾像素" style="width:92px">
       </span>
       <label class="row gap sm" title="優先要求 NVIDIA CUDA 解碼；失敗自動改 CPU。PNG 壓縮和寫入仍由 CPU 處理，不保證每支影片更快。"><input id="frGpu" type="checkbox" checked>GPU 解碼優先</label>
+      <span class="muted sm">留空會拆整部影片的每一幀，保留原尺寸。</span></div></details>
       <button class="akey sm" id="frStorage" type="button">空間與清理…</button>
       <button class="akey sm warn" id="frDel" data-ic="eject" type="button">移到待刪除</button>
       <span class="grow"></span>
@@ -1074,7 +978,7 @@
     </div>
     <div class="fr-cols" id="frCols">
       <div class="fr-main lib-scroll">
-        <div class="fr-view" id="frView"><img id="frBig" alt="目前這一幀" hidden><div class="fr-empty muted" id="frEmpty">按「拆一支影片…」，從圖庫選一支 AI 影片。<br>拆開後每一幀都可以單獨修：閃一下的壞幀用前後平均補、整張壞掉的拿去局部重繪，再接回影片。</div></div>
+        <div class="fr-view" id="frView"><img id="frBig" alt="目前這一幀" hidden><div class="fr-empty muted" id="frEmpty"><b>逐幀修復</b><p>選影片 → 找到壞幀 → 修復 → 接回新影片</p><button type="button" class="akey" id="frPickGallery">從圖庫選影片</button> <button type="button" class="akey" id="frPickFile">從電腦選影片</button></div></div>
         <div class="row gap fr-nav">
           <button class="minikey" id="frPrev" type="button" aria-label="上一幀" title="上一幀（←）">◀</button>
           <button class="akey sm" id="frPlay" type="button" title="播放／暫停（空白鍵）">播放</button>
@@ -1098,7 +1002,7 @@
           <div class="muted sm" id="frEditInfo"></div>
         </div>
         <div class="row gap wrap">
-          <button class="akey go" id="frBuild" data-ic="rec" type="button" title="用目前的每一幀和原本的聲音接成新影片，存進圖庫（原本的影片不動）">接回影片</button>
+          <button class="akey go" id="frBuild" data-ic="rec" type="button" title="用目前的每一幀和原本的聲音接成新影片，存進圖庫（原本的影片不動）">接回新影片並存入圖庫</button>
           <span class="muted sm" id="frInfo"></span>
         </div>
       </div>
@@ -1107,248 +1011,6 @@
   </section>
   <!-- 影片分頁（2026-10-24；2026-11-22 中央舞台第二期）：頁首列（短片／長片、拍攝單、狀態燈）＋右邊滑出的拍攝單抽屜（js/shotsheet.js、js/videostage.js），
        下面是 H3 短片或長片其中一個 -->
-  <section class="panel lib dir vhead-sec" data-tab="video" data-sub="sheet" hidden>
-    <div class="toolbar vhead">
-      <span class="piano row" id="videoSub" role="tablist" aria-label="下面用哪一種">
-          <button data-sub="short" type="button" role="tab" title="一段的 H3 影片（素材板、玩法）">短片</button>
-          <button data-sub="long" type="button" role="tab" title="好幾段接著拍，自動接成一支">長片</button>
-        </span>
-      <button class="akey sm" id="shOpen" type="button" aria-controls="shDrawer" aria-expanded="false" title="填角色、首幀、場景、每段的時間軸，程式依影片引擎組提示詞">拍攝單 ▸</button>
-      <span class="grow"></span>
-      <span class="vfd g dir-status" id="h3Status" role="status" aria-live="polite">待機</span>
-      <span class="vfd g dir-status" id="hcStatus" role="status" aria-live="polite" hidden>待機</span>
-    </div>
-    <aside class="sh-drawer" id="shDrawer" aria-label="拍攝單" hidden>
-      <div class="toolbar sh-drawer-head"><b>拍攝單</b><span class="muted sm">填角色、首幀、場景、每段的時間軸，程式依影片引擎組提示詞</span><span class="grow"></span><button class="akey sm" id="shClose" type="button">關閉</button></div>
-      <div id="shBody" class="sh-body lib-scroll"></div>
-    </aside>
-  </section>
-  <!-- H3 短片（2026-10-23 大改；2026-11-22 中央舞台第二期，js/videostage.js）：舞台＝最新成品；膠囊＝起手式、素材板、分鏡、在哪跑、進階；
-       下面提示詞卡＝點子＋開拍列；右邊＝工作與成品。元素原樣搬，id 都沒變 -->
-  <section class="panel lib screws dir vstage-sec" data-tab="video" data-sub="short" hidden>
-    <div class="h3-host" id="h3Work">
-      <div class="v-stage" id="h3Stage">
-        <div class="v-readout"><b id="h3Title">MiniMax H3 影片</b><span class="grow"></span><span class="vfd sm" id="h3StageTag">—</span></div>
-        <div class="v-screen" id="h3StageView"><div class="v-empty">做好的影片會在這裡播</div></div>
-      </div>
-      <div class="dock-grp" data-dock="start" id="h3ColA">
-        <section class="box">
-          <label>起手式</label>
-          <div class="muted sm">按了只是先把素材格、分鏡、長度擺好，之後全部能改、能加、能刪。</div>
-          <div class="h3-starts" id="h3Starts"></div>
-          <div class="row gap"><select id="h3Tpl" class="sm" autocomplete="off" aria-label="舊範本"></select></div>
-          <div class="muted sm" id="h3Desc"></div>
-        </section>
-      </div>
-      <div class="dock-grp" data-dock="board">
-        <section class="box">
-          <label>素材板</label>
-          <div class="muted sm">丟進來、選用途就好：編號和「要保留什麼」程式會自己寫進提示詞。</div>
-          <div class="h3-count" id="h3Counts"></div>
-          <div class="h3-items" id="h3Items"></div>
-          <div class="row gap wrap">
-            <button class="akey sm" id="h3AddImage" type="button">＋ 圖</button>
-            <button class="akey sm" id="h3AddVideo" type="button">＋ 影片</button>
-            <button class="akey sm" id="h3AddAudio" type="button">＋ 聲音</button>
-          </div>
-          <div class="muted sm" id="h3BoardNote"></div>
-        </section>
-      </div>
-      <div class="dock-grp" data-dock="shots" id="h3ColB">
-        <section class="box">
-          <label>分鏡</label>
-          <div class="h3-ruler" id="h3Ruler"></div>
-          <div class="h3-shots" id="h3Shots"></div>
-          <div class="row gap wrap"><button class="akey sm" id="h3AddShot" type="button">＋ 加一鏡</button></div>
-          <div class="grid2">
-            <div><span class="sub">畫風</span><input type="text" id="h3Style" spellcheck="false" placeholder="例：2D-animated, soft cel shading"></div>
-            <div><span class="sub">一句話摘要</span><input type="text" id="h3Summary" spellcheck="false" placeholder="這支片在演什麼（AI 會填）"></div>
-            <div><span class="sub">整體環境音</span><input type="text" id="h3Soundscape" spellcheck="false" placeholder="例：quiet cafe ambience, espresso machine hiss"></div>
-            <div><span class="sub">背景音樂（空白＝沒有）</span><input type="text" id="h3Music" spellcheck="false" placeholder="例：soft acoustic guitar, slow tempo"></div>
-          </div>
-        </section>
-        <section class="box">
-          <details class="fold" id="h3PromptFold">
-            <summary>完整提示詞（官方格式，照分鏡自動組）</summary>
-            <textarea id="h3Prompt" rows="14" spellcheck="false"></textarea>
-            <div class="row gap wrap">
-              <button class="akey sm" id="h3At" type="button" title="插入素材的名字，例如 &lt;Picture 1&gt;（在提示詞裡打 @ 也會跳出來）">@ 插入素材</button>
-              <button class="akey sm" id="h3Reset" type="button" title="照分鏡卡重新組一次（手改的會被蓋掉）">照分鏡重組</button>
-            </div>
-          </details>
-          <div class="muted sm" id="h3PromptNote"></div>
-        </section>
-      </div>
-      <div class="dock-grp" data-dock="where">
-        <section class="box">
-          <label>在哪跑</label>
-          <div class="piano row" id="h3Where" role="tablist" aria-label="在哪跑">
-            <button data-w="cloud" type="button" role="tab">雲端顯卡</button>
-            <button data-w="local" type="button" role="tab">這台電腦</button>
-            <button data-w="runninghub" type="button" role="tab" title="整份節點圖丟上 RunningHub 跑：不用開機器，照秒扣 RH 幣">RunningHub</button>
-          </div>
-          <div id="h3Cloud">
-            <div class="ag-cloud-st"><span class="ag-dot" id="h3CloudDot"></span><span id="h3CloudMsg">沒開</span></div>
-            <div class="muted sm" id="h3CloudMeta"></div>
-            <div id="h3CloudGpuRow">
-              <div class="row"><select id="h3CloudGpu" class="sm" aria-label="租哪一張顯卡"></select><button class="akey sm" id="h3CloudGpuRe" type="button" title="從 RunPod 重抓顯卡清單、價格、有沒有貨（平常每 10 分鐘自動更新）">↻</button></div>
-              <div class="muted sm" id="h3CloudGpuNote"></div>
-            </div>
-            <div class="muted sm" id="h3CloudNote"></div>
-            <div class="ag-confirm" id="h3CloudConfirm" hidden>
-              <b id="h3CloudPrice"></b>
-              <div class="sm" id="h3CloudWarn"></div>
-              <div class="row gap wrap"><button class="akey sm go" id="h3CloudYes" type="button">確定開機，開始計費</button><button class="akey sm" id="h3CloudNo" type="button">先不要</button></div>
-            </div>
-            <div class="row gap wrap">
-              <button class="akey sm go" id="h3CloudStart" type="button">開雲端</button>
-              <button class="akey sm warn" id="h3CloudStop" type="button">關機刪除</button>
-              <button class="akey sm" id="h3CloudCfg" type="button" title="選連法、勾要裝的功能（H3 影片、H3 進階玩法、生圖助手）">雲端設定…</button>
-            </div>
-          </div>
-          <div class="muted sm" id="h3Local" hidden></div>
-          <div id="h3Rh" hidden>
-            <div class="ag-cloud-st"><span class="ag-dot" id="h3RhDot"></span><span id="h3RhMsg">還沒填 API Key</span></div>
-            <div class="muted sm" id="h3RhMeta"></div>
-            <div class="row gap wrap">
-              <input id="h3RhKey" type="password" class="sm" autocomplete="off" placeholder="貼上 API Key（存起來會加密）" aria-label="RunningHub API Key">
-              <select id="h3RhSite" class="sm" aria-label="RunningHub 站台"><option value="ai">國際版 runninghub.ai</option><option value="cn">中國版 runninghub.cn</option></select>
-              <select id="h3RhInst" class="sm" aria-label="RunningHub 機器"><option value="plus">48GB（plus）</option><option value="ultra">84GB（ultra）</option><option value="default">24GB（default）</option></select>
-            </div>
-            <details class="fold" id="h3RhMap">
-              <summary class="sm">模型對照（RunningHub 上的檔名跟這邊不一樣時填）</summary>
-              <textarea id="h3RhModels" rows="3" class="sm" placeholder="一行一個：這邊的檔名 => RunningHub 上的檔名" aria-label="模型對照"></textarea>
-            </details>
-            <div class="row gap wrap"><button class="akey sm" id="h3RhSave" type="button">存設定</button><button class="akey sm" id="h3RhTest" type="button" title="用金鑰問 RunningHub 帳號餘額（不花錢）">測試並看餘額</button></div>
-            <div class="muted sm">一支一個任務，照秒扣 RH 幣（官方價目：48GB 每秒 0.4 幣、24GB 每秒 0.2 幣；免費帳號一次跑一個）。長片要接上一段的 latent，只能用雲端顯卡；RefMod 也只能用雲端顯卡。</div>
-          </div>
-        </section>
-      </div>
-      <div class="dock-grp" data-dock="adv">
-        <section class="box">
-          <details class="fold" id="h3Adv">
-            <summary>進階</summary>
-            <div class="grid2">
-              <div><span class="sub">模型</span><select id="h3Model"></select><div class="muted sm" id="h3ModelNote"></div></div>
-              <div><span class="sub">低顯存（切塊算）</span><select id="h3Chunks"><option value="">自動（w4a8、GGUF 才切）</option><option value="8">開：切 8 塊（8～12GB 顯卡）</option><option value="1">關</option></select></div>
-              <div><span class="sub">兩段式省記憶體（本機）</span><select id="h3SplitEncode"><option value="">自動（w4a8、GGUF 自動切開）</option><option value="on">開：先編碼清記憶體再生片</option><option value="off">關（單圖直跑）</option></select></div>
-              <div><span class="sub">步數</span><input type="number" id="h3Steps" min="1" max="60" value="8"></div>
-              <div><span class="sub">取樣器</span><input type="text" id="h3Sampler" value="res_multistep" spellcheck="false"></div>
-              <div><span class="sub">排程</span><input type="text" id="h3Scheduler" value="simple" spellcheck="false"></div>
-              <div><span class="sub">種子（空白＝隨機）</span><input type="number" id="h3Seed" min="0" placeholder="隨機"></div>
-              <div id="h3CtlBox" hidden><span class="sub">控制強度</span><input type="number" id="h3CtlStrength" min="0" max="2" step="0.05" value="1"></div>
-            </div>
-            <label class="check"><input type="checkbox" id="h3TwoPass"> 高畫質二采（先用低解析度做，再放大 1.5 倍補細節；只有文生影片、多素材參考能用，比較久）</label>
-            <label class="check"><input type="checkbox" id="h3SelfLift"> SelfLift 兩段取樣（前一半步數用 0.6 倍解析度做、放大後再補完：比較快、構圖穩；取樣器會換成 euler，至少 4 步）<span class="muted sm" id="h3SelfLiftNote"></span></label>
-            <label class="check"><input type="checkbox" id="h3Speedup"> 加速（INT8 注意力＋稀疏注意力，ComfyUI 內建；解析度高、片長長時才明顯，畫面可能有一點差異）</label>
-            <div class="grid2">
-              <div><span class="sub">LoRA 組合包（YZ金鱼工作流的組合）</span><select id="h3LoraPack">
-                <option value="">不加</option>
-                <option value="repair">動作修復（Motion Repair 0.5）</option>
-                <option value="combat">武打（Combat 0.65＋動作修復 0.35＋Fight Flow 0.35＋速度 +3）</option>
-                <option value="adult">成人動作（MysticXXX 0.35）</option>
-              </select></div>
-            </div>
-            <div class="muted sm" id="h3PackNote"></div>
-            <span class="sub">LoRA（只列 H3 的）</span>
-            <div id="h3Loras"></div>
-            <div class="row gap wrap"><button class="akey sm" id="h3LoraAdd" type="button">加一顆 LoRA</button></div>
-          </details>
-        </section>
-      </div>
-      <div class="dock-grp v-compose" data-dock="h3compose">
-        <div class="v-refs"><span class="vfd sm" id="h3QCounts" title="素材板上的素材">—</span>
-          <button class="akey sm stage-add" id="h3QAddImage" type="button">＋圖</button>
-          <button class="akey sm stage-add" id="h3QAddVideo" type="button">＋影片</button>
-          <button class="akey sm stage-add" id="h3QAddAudio" type="button">＋聲音</button>
-        </div>
-          <label for="h3Idea">點子</label>
-          <div id="h3Assets" class="adr-slot"></div>
-          <textarea id="h3Idea" rows="3" placeholder="例：小克推門進咖啡廳，跟店員點一杯不加糖的拿鐵，店員笑著回她「馬上好」。溫暖午後、日系動畫。"></textarea>
-          <div class="row gap wrap">
-            <select id="h3Brain" autocomplete="off" class="sm" aria-label="用哪顆腦袋寫"><option value="35b">本機 35B</option><option value="9b">本機 9B 舊模型（沒有就用 35B）</option><option value="cloud">雲端的腦袋（要勾生圖助手）</option><option value="api">外接 API（API 頁的預設連線）</option></select>
-            <button class="akey sm go" id="h3Write" type="button" title="AI 會照素材板的用途寫，已經寫的分鏡會留著再補滿；寫完每一格都能改。放好的圖會一起給它看。">AI 幫我寫滿分鏡</button>
-          </div>
-        <div class="v-run" id="h3RunRow">
-          <div class="v-params">
-            <div class="v-caps" id="h3CapRow"></div>
-            <label class="chip-sel"><span class="k">長度</span><select id="h3Secs"></select></label>
-            <label class="chip-sel"><span class="k">比例</span><select id="h3Aspect" autocomplete="off"><option value="16:9">16:9 橫</option><option value="9:16">9:16 直</option><option value="1:1">1:1 方</option><option value="4:3">4:3</option><option value="3:4">3:4</option><option value="21:9">21:9 寬銀幕</option></select></label>
-            <label class="chip-sel"><span class="k">畫質</span><select id="h3Quality" autocomplete="off"><option value="fast">快</option><option value="std" selected>標準</option><option value="high">高</option></select></label>
-            <label class="chip-sel"><span class="k">支數</span><select id="h3Count" autocomplete="off" class="sm" aria-label="一次做幾支"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
-          </div>
-          <span class="grow"></span>
-          <span class="muted sm" id="h3Est"></span>
-          <button class="bigkey v-go" id="h3Go" type="button" data-ic="rec">開始做影片</button>
-        </div>
-        <div class="muted sm" id="h3SizeNote"></div>
-      </div>
-      <aside class="dock-grp v-tasks" data-dock="h3tasks" aria-label="工作與成品">
-        <section class="box"><label>這次的工作</label><div class="h3-jobs" id="h3Jobs"><div class="muted sm">還沒有</div></div></section>
-        <section class="box"><label>成品</label><div class="h3-out" id="h3Out"><div class="muted sm">做好的影片會出現在這裡，也會進圖庫</div></div></section>
-      </aside>
-    </div>
-  </section>
-  <!-- H3 長片（分段接續，js/h3chain.js；後端 src-tauri\src\h3chain.rs、server\api_h3chain.rs）。2026-11-22 中央舞台第二期：
-       舞台＝段落時間軸；膠囊＝長片、整條共用；下面＝開拍列；右邊＝開拍與成品 -->
-  <section class="panel lib screws dir vstage-sec" data-tab="video" data-sub="long" hidden>
-    <div class="h3-host" id="hcHost">
-      <div class="v-stage tl lib-scroll" id="hcStage">
-        <section class="box">
-          <label>段落（第 2 段起接著上一段的結尾拍）</label>
-          <div class="h3-shots" id="hcSegs"></div>
-          <div class="row gap wrap"><button class="akey sm" id="hcAddSeg" type="button">＋ 加一段</button></div>
-          <div class="muted sm">每段 10 秒最穩（5 秒接縫看得出來）。換場景、換姿勢寫成動作（轉身、起身、低頭擋住鏡頭），不要硬釘不同狀態的尾幀。</div>
-        </section>
-      </div>
-      <div class="dock-grp" data-dock="film">
-        <section class="box">
-          <label>長片</label>
-          <div class="row gap"><select id="hcList" class="grow" autocomplete="off" aria-label="選一條長片"></select><button class="akey sm" id="hcNew" type="button">＋ 新的</button><button class="akey sm warn" id="hcDel" type="button">刪除</button></div>
-          <span class="sub">片名</span><input type="text" id="hcTitle" spellcheck="false">
-        </section>
-      </div>
-      <div class="dock-grp" data-dock="shared">
-        <section class="box">
-          <label>整條共用（每段都會用）</label>
-          <div class="grid2"><div id="hcRef"></div><div id="hcFirst"></div></div>
-          <span class="sub">角色外觀（英文最穩；每段提示詞都從這句開始）</span>
-          <textarea id="hcLook" rows="3" spellcheck="false" placeholder="例：Xiaoke is a young woman in her early twenties with very long wavy orange hair, orange eyes…"></textarea>
-          <span class="sub">場景、鏡頭</span>
-          <textarea id="hcScene" rows="3" spellcheck="false" placeholder="例：One continuous first-person shot in a small bedroom at night; the camera never cuts."></textarea>
-          <div><span class="sub">畫風</span><input type="text" id="hcStyle" spellcheck="false" placeholder="例：Glossy semi-realistic 2.5D anime style"></div>
-          <div><span class="sub">角色的聲音（寫在每句台詞前面）</span><input type="text" id="hcVoice" spellcheck="false" placeholder="例：a slightly low, soft and sultry young female voice"></div>
-          <div><span class="sub">環境音</span><input type="text" id="hcSound" spellcheck="false" placeholder="例：soft rain on the window"></div>
-        </section>
-      </div>
-      <div class="dock-grp v-compose" data-dock="hcrun">
-        <div class="v-run">
-          <div class="v-params">
-            <div class="v-caps" id="hcCapRow"></div>
-            <label class="chip-sel"><span class="k">在哪拍</span><select id="hcWhere" autocomplete="off" title="雲端顯卡：直接接上一段的 latent，接縫最順，要先開機。本機：同一套 latent 接續，用這台電腦的顯卡，不花錢但慢（8GB 顯卡 10 秒一段約 12 分鐘）。RunningHub：一段一個任務，上一段最後約 0.9 秒的畫面和聲音當下一段的開頭，不用開機、照秒扣 RH 幣"><option value="runpod">雲端顯卡（接 latent）</option><option value="local">本機（接 latent，不花錢）</option><option value="runninghub">RunningHub（接著上一支拍）</option></select></label>
-            <label class="chip-sel"><span class="k">比例</span><select id="hcAspect" autocomplete="off"><option value="9:16">9:16 直</option><option value="16:9">16:9 橫</option><option value="1:1">1:1 方</option><option value="4:3">4:3</option><option value="3:4">3:4</option><option value="21:9">21:9 寬銀幕</option></select></label>
-            <label class="chip-sel"><span class="k">畫質</span><select id="hcQuality" autocomplete="off"><option value="fast">快</option><option value="std">標準</option><option value="high">高</option></select></label>
-          </div>
-          <span class="grow"></span>
-          <span class="muted sm" id="hcEst"></span>
-          <button class="akey warn" id="hcStop" type="button">停</button>
-          <button class="akey" id="hcJoin" type="button" title="把拍好的段再接一次（不花雲端的錢）">接成一支</button>
-          <button class="bigkey v-go" id="hcRun" type="button" data-ic="rec" title="從第一個還沒拍好的段開始，一路拍到最後，自動接成一支進圖庫（雲端計費）">開拍整條</button>
-        </div>
-        <div class="muted sm" id="hcSizeNote"></div>
-      </div>
-      <aside class="dock-grp v-tasks" data-dock="hcshoot" aria-label="開拍與成品">
-        <section class="box">
-          <label>開拍</label>
-          <div class="sm" id="hcCloud"></div>
-          <div class="row gap"><button class="akey sm" id="hcGoCloud" type="button">到「H3 影片」分頁開雲端</button></div>
-          <div class="sm" id="hcMsg" role="status" aria-live="polite"></div>
-          <div id="hcFinal"></div>
-          <div class="muted sm">每段拍完會自動切掉重疊的開頭和定住的尾巴，並用拆幀台檢查跳點（只標出來，不會自動重拍）。</div>
-        </section>
-      </aside>
-    </div>
-  </section>
 </main>
 
 <!-- ======================= 漫畫台 ======================= -->
@@ -2435,39 +2097,7 @@
   </div>
 </div>
 
-<div class="modal" id="dirCharModal" hidden>
-  <div class="dialog wide dir-charbox">
-    <div class="row between"><b>角色設定卡</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
-    <div class="dir-charcols">
-      <div class="dir-charlist">
-        <button class="akey sm go" id="dcNew" type="button">＋ 新角色</button>
-        <div class="dir-charitems" id="dcList"></div>
-      </div>
-      <div class="dir-chared">
-        <span class="sub">名字</span>
-        <input type="text" id="dcName" placeholder="例：艾拉">
-        <div class="grid2">
-          <div>
-            <span class="sub">角色原圖</span>
-            <div class="dir-pic" id="dcSrc"><span class="muted sm">還沒有圖</span></div>
-            <div class="row gap wrap"><button class="akey sm" id="dcSrcUp" type="button">上傳</button><button class="akey sm" id="dcSrcGal" type="button">從圖庫選</button></div>
-          </div>
-          <div>
-            <span class="sub">多視圖設定圖</span>
-            <div class="dir-pic" id="dcSheet"><span class="muted sm">還沒有</span></div>
-            <div class="row gap wrap"><button class="akey sm go" id="dcSheetGo" type="button">做多視圖設定圖</button><button class="akey sm" id="dcSheetGal" type="button">從圖庫選</button><button class="akey sm" id="dcSheetClear" type="button">拿掉</button></div>
-          </div>
-        </div>
-        <div class="muted sm">「做多視圖設定圖」會打開角色設定圖工坊：Qwen 2.1 照原圖畫全身轉身圖和臉部特寫表，存回這個角色。</div>
-        <div class="row gap wrap"><span class="sub">外觀描述（英文，會寫進每段提示詞）</span><span class="grow"></span><button class="akey sm" id="dcDescGo" type="button">AI 看圖寫外觀</button></div>
-        <textarea id="dcDesc" rows="4" spellcheck="false" placeholder="例：adult elf woman, short wavy blonde hair, blue eyes, pointed ears, dark green hooded cloak over a white corset…"></textarea>
-        <textarea id="dcDescZh" rows="2" spellcheck="false" placeholder="中文對照（給自己看）"></textarea>
-        <div class="pe-status" id="dcStatus" role="status" aria-live="polite"></div>
-        <div class="row gap"><button class="akey go" id="dcSave" type="button">儲存</button><button class="akey sm warn" id="dcDel" type="button">移到待刪除</button></div>
-      </div>
-    </div>
-  </div>
-</div>
+
 
 <div class="modal" id="csModal" hidden>
   <div class="dialog wide cs-box">
@@ -2654,14 +2284,16 @@
       <button class="akey sm go" id="aiHintOpen" type="button">怎麼接</button>
       <button class="akey sm" id="aiHintHide" type="button">知道了</button>
     </div>
-    <div class="muted sm">支援 MCP 的 AI 程式（Claude Desktop、Claude Code、Codex CLI、Cursor…）可以直接操作整個生圖站：生圖、看圖庫、漫畫台、導演台、H3 影片、生圖助手、提示詞庫、資產庫，也能剪片（你在「剪輯台」分頁看得到它即時改）和修幀。會花錢、刪東西、改設定的操作，AI 一定要先問過你才會做。<br>生圖站要開著 AI 才連得到。ChatGPT 網頁版、手機 App 連不到你電腦裡的程式，用不了。</div>
+    <div class="muted sm">只想寫提示詞或問操作方式，直接把技能檔交給 AI 即可。要操作本機繪匣，請開著繪匣並在可信任的 AI 程式設定 MCP。請先約定可用的素材、預算與操作範圍。</div>
+    <div class="row gap wrap" id="stSkill" hidden><button class="akey sm go" id="stSkillSave" type="button">下載 AI 技能（SKILL.md）</button><button class="akey sm" id="stSkillCopy" type="button">複製技能全文</button></div>
+    <div class="muted sm" id="stSkillNote" role="status"></div>
     <div class="muted sm">想讓 AI 查 Danbooru？接好 MCP 後，請它用 <code>anima_danbooru</code> 查本機標籤。線上搜圖需先到「線上畫廊 → 帳號與過濾」測試連線，金鑰只在畫廊填寫。</div>
     <label for="stAiMcp">1. 把生圖站接到 AI 程式（MCP 設定）</label>
     <div class="muted sm">Claude Desktop：設定 → 開發者 → 編輯設定，把下面 <code>anima</code> 那一段放進 <code>mcpServers</code>（以前貼過 <code>fablecut</code> 的，換成這一段），存檔後重開 Claude。Claude Code：存成專案資料夾裡的 <code>.mcp.json</code>，或跑 <code>claude mcp add</code>。Codex CLI：按「複製 Codex 版」貼進 <code>~/.codex/config.toml</code>。Cursor：貼進 <code>%USERPROFILE%\.cursor\mcp.json</code>。</div>
     <textarea id="stAiMcp" rows="9" readonly spellcheck="false"></textarea>
     <div class="row gap wrap"><button class="akey sm" id="stAiCopyMcp" type="button">複製 MCP 設定</button><button class="akey sm" id="stAiCopyToml" type="button" title="Codex CLI 的 ~/.codex/config.toml">複製 Codex 版（TOML）</button><button class="akey sm" id="stAiCopyDsh" type="button" title="DeepSeek Harness 的 profiles\desktop\cordis.patch.yml">複製 dsh 版（YAML）</button></div>
-    <label for="stAiGuide">2. 開工前把這段說明貼給 AI</label>
-    <div class="muted sm">接了 MCP 的 AI 會自己讀說明，這步可以跳過。沒辦法接 MCP 的 AI，把這段貼給它：裡面有主要功能的網址和用法；沒一條一條列到的用 <code>anima_api</code> 直接打，權限一樣（會花錢、刪東西、改設定的還是要先問你）。</div>
+    <label for="stAiGuide">2. 進階操作說明與 API</label>
+    <div class="muted sm">接上 MCP 後，可請 AI 用 anima_docs 查閱章節。能存取本機的工具也可依下方說明使用 HTTP API。</div>
     <textarea id="stAiGuide" rows="10" readonly spellcheck="false"></textarea>
     <div class="row gap wrap"><button class="akey sm go" id="stAiCopyGuide" type="button">複製說明</button><span class="muted sm" id="stAiNote"></span></div>
     <label for="stAiHello">3. 第一次跟它說什麼（複製貼上就好）</label>
@@ -2683,38 +2315,9 @@
   </div>
 </div>
 
-<div class="modal" id="stExpModal" hidden>
-  <div class="dialog">
-    <div class="row between"><b>剪輯台匯出的影片</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
-    <div class="muted sm">在剪輯台按右上角「匯出」（選 MP4）。存回圖庫之後就能在圖庫看、拆幀，或再送去剪。</div>
-    <div class="st-exp-list" id="stExpList"></div>
-    <div class="row gap"><button class="akey sm" id="stExpOpen" type="button">打開匯出資料夾</button></div>
-  </div>
-</div>
 
-<div class="modal" id="stTipsModal" hidden>
-  <div class="dialog">
-    <div class="row between"><b>剪輯台操作提示</b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
-    <div class="muted sm">剪輯台是開源的 FableCut，介面語言跟著生圖站切換。最常用的就這些（完整清單在剪輯台裡按 <kbd>?</kbd>）：</div>
-    <table class="tbl st-keys">
-      <tr><td>放素材</td><td>左上 <b>專案</b> 是素材區，拖到下面的時間軸。生圖站的圖和影片按「送到剪輯台」就會出現在這裡</td></tr>
-      <tr><td><kbd>空白鍵</kbd></td><td>播放／暫停</td></tr>
-      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>前後一格（按住 Shift 一次一秒）</td></tr>
-      <tr><td><kbd>S</kbd></td><td>在播放頭的位置切一刀</td></tr>
-      <tr><td><kbd>Del</kbd>／<kbd>Shift</kbd>＋<kbd>Del</kbd></td><td>刪掉選到的片段／刪掉並把後面的往前補</td></tr>
-      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>把選到的片段頭／尾修到播放頭</td></tr>
-      <tr><td><kbd>Alt</kbd>＋<kbd>T</kbd></td><td>在播放頭加轉場</td></tr>
-      <tr><td><kbd>Shift</kbd>＋<kbd>D</kbd></td><td>聲音交叉淡入淡出</td></tr>
-      <tr><td><kbd>M</kbd></td><td>加標記</td></tr>
-      <tr><td><kbd>+</kbd> <kbd>-</kbd>／<kbd>Shift</kbd>＋<kbd>Z</kbd></td><td>時間軸放大縮小／整條看完</td></tr>
-      <tr><td><kbd>Ctrl</kbd>＋<kbd>Z</kbd></td><td>復原（<kbd>Ctrl</kbd>＋<kbd>Shift</kbd>＋<kbd>Z</kbd> 重做）</td></tr>
-      <tr><td>字幕、文字</td><td>左上 <b>+ 標題</b> 加一段字，右邊 <b>屬性面板</b> 改字、字型、動畫（中文用「Microsoft JhengHei」）</td></tr>
-      <tr><td>素材庫</td><td>素材區上面的分頁：元素、音效、SVG、圖形、範本（字卡範本）。免費音效可以丟進音效資料夾</td></tr>
-      <tr><td>匯出</td><td>右上 <b>⬇ 匯出</b>，選 MP4；做好後回生圖站按「匯出的影片…」存回圖庫</td></tr>
-    </table>
-    <div class="row gap"><button class="akey sm" id="stOpenSfx" type="button">打開音效資料夾</button></div>
-  </div>
-</div>
+
+
 
 <dialog class="dialog gal-import-dialog" id="galImportDialog" aria-labelledby="galImportTitle">
   <h2 id="galImportTitle">匯入圖庫</h2>

@@ -27,6 +27,21 @@ def check(cond, msg):
     if not cond:
         raise ValueError(msg)
 
+def check_film_payload(payload):
+    for item in ("SKILL.md", "scripts/official.cjs"):
+        check((payload / "resources/extras/fablecut/paintdeck" / item).is_file(), "Missing PaintDeck skill: " + item)
+    ui = payload / "ui"
+    for old in ("director", "shotsheet", "h3", "h3chain", "videostage"):
+        check(not (ui / "js" / (old + ".js")).exists(), "Obsolete film interface: " + old)
+    for name in ("film.html", "css/film.css", "js/film/main.js", "js/film/tracks.js", "js/film/finish.js", "js/film/directing.js", "js/film/retakes.js", "js/film/workspace.js", "css/workspace.css", "css/director.css", "js/film/multitrack.js",
+                 "js/film/track-view.js", "css/track-view.css", "js/film/recipe.js",
+                 "js/film/beats.js", "js/film/local.js", "js/film/project.js", "js/film/archive.js"):
+        check((ui / name).is_file(), "Missing film workspace resource: " + name)
+    check('id="filmWorkspace"' in (ui / "index.html").read_text("utf-8-sig")
+          and 'id="filmWindow"' in (ui / "index.html").read_text("utf-8-sig")
+          and 'F("filmWindow")' in (ui / "js/studio.js").read_text("utf-8-sig"),
+          "Missing film workspace entry point")
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -192,6 +207,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=out.parent,prefix="pd-build-") as scratch:
         d=Path(scratch)
         payload=unpack(source,d/"payload")
+        check_film_payload(payload)
         for name in ("ui","resources"):
             check(hashes(payload/name)==hashes(ROOT/name), "Stale package resources: "+name)
         old=[unpack(f,d/("legacy"+str(i))) for i,f in enumerate(args.legacy)]

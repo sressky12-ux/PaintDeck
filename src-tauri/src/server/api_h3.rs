@@ -578,6 +578,11 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
     let local_chunk = online && local_chunk_node(&app).await;
     let local_split = online && local_split_nodes(&app).await;
     let local_pick = pick_local_model(&local_models);
+    let motion = online && app.comfy.object_info("ImageBatch").await.is_ok()
+        && app.comfy.object_info("TrimAudioDuration").await.is_ok()
+        && app.comfy.object_info("ImageFromBatch").await.is_ok()
+        && app.comfy.object_info("MiniMaxH3AddGuide").await.is_ok();
+    let ref_latents = online && local_ref_latents_node(&app).await;
     ok(json!({
         "templates": templates,
         "modes": h3::MODES,
@@ -588,6 +593,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         "cloud_loras": cloud_loras,
         "cloud_selflift": cloud_selflift,
         "local": {"online": online, "nodes": local_nodes, "models": local_models, "loras": local_loras, "h3_loras": local_h3_loras, "selflift": local_selflift,
+                  "motion_native": motion, "motion_end": motion, "motion_frames": if motion { h3::CONTINUE_FRAMES } else { 0 }, "ref_latents": ref_latents,
                   "chunk": local_chunk, "split_encode": local_split, "pick": local_pick},
         "defaults": {"model": h3::MODEL, "official_ref2va": h3::OFFICIAL_REF2VA, "steps": 8, "sampler": "res_multistep", "scheduler": "simple",
                      "seconds": 5, "quality": "std", "aspect": "16:9", "mode_loras": h3::MODE_LORAS.iter().map(|(m, f, t)| json!({"mode": m, "file": f, "trigger": t})).collect::<Vec<_>>()},
@@ -614,6 +620,38 @@ pub(super) fn params_of(b: &Value, local_models: &[String]) -> Result<Map<String
         Some(Value::Object(p)) => Ok(p.clone()),
         _ => Err("送來的資料格式不對：缺少 params".into()),
     }
+}
+
+/// 工作台只讀檢視。沿用 H3 組圖器，不建立 task、不寫檔、不向 ComfyUI 排程。
+pub async fn preview_graph(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let input = app.paths.input.clone();
+    let mut p = b["params"].clone();
+    if p["h3_mode"] != "board" || p["prompt"].as_str().is_none_or(|v| v.len() > 24000) {
+        return Err(bad("僅支援工作台單鏡拍攝單"));
+    }
+    let items = p["items"].as_array().ok_or_else(|| bad("缺少素材清單"))?;
+    if items.len() > 40 || items.iter().any(|item| {
+        let n = item["name"].as_str().unwrap_or("");
+        item["kind"] != "image" || !media_name_ok(n) || kind_of(n) != Some(Kind::Image)
+            || !n.bytes().all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-' | b'.'))
+    }) {
+        return Err(bad("素材必須是已匯入的 H3 圖片"));
+    }
+    if p["seed"].as_i64().is_none_or(|seed| seed < 0) {
+        p["seed"] = json!(0);
+    }
+    let split = p["split_encode"] == "on" || p["split_encode"] == true;
+    let refs = b["ref_latents"] != false;
+    let graph = blocking(move || -> Result<Value, String> {
+        if split {
+            let g = h3::build_split(&p, &input, 0, "preview", refs).map_err(|e| e.0)?;
+            Ok(json!({"stages":[g.encode_nodes,g.sample_nodes],"info":g.info}))
+        } else {
+            let (nodes, info) = h3::build(&p, &input, 0).map_err(|e| e.0)?;
+            Ok(json!({"stages":[nodes],"info":info}))
+        }
+    }).await.map_err(bad)?;
+    ok(graph)
 }
 
 /// {params | gen, count, where: "cloud"|"local"|"runninghub"} → {task}；背景跑，進度：{"type":"h3","task","state":"queued|running|done|queued_local|error|stopped","msg", "ids"?/"jobs"?}
