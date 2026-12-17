@@ -1,0 +1,116 @@
+// 導演台「Tela · 本機 INT4」：引擎狀態、一鍵安裝（官方執行檔＋安裝清單的 Tela 模型）、官方更新與退回。
+// 模型走 /api/models/fetch_listed（跟 feature-install.js 同一套：續傳、核對 SHA256，設定的下載清單看得到進度）。
+import { api } from "../util.js";
+import { downloadListed } from "../feature-install.js";
+
+const endpoint = "/api/film/tela";
+const LICENSE = "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE";
+const ENGINE_BYTES = 0.6e9;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const gb = n => (n / 1e9).toFixed(1) + " GB";
+let installing = false, polling = false;
+
+function button(label, onclick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.onclick = () => run(b, onclick);
+  return b;
+}
+
+async function run(b, fn) {
+  b.disabled = true;
+  try { await fn(); } catch (e) { setStatus("Tela：" + e.message); }
+  await refresh();
+}
+
+let statusEl, boxEl;
+const setStatus = text => { if (statusEl) statusEl.textContent = text; };
+
+function describe(r) {
+  const e = r.engine || {};
+  if (r.available) return `${r.model} · LCM · Tela ${e.version || ""}`.trim();
+  return "未安裝，可使用 ComfyUI。還缺 " + r.missing.join("、");
+}
+
+function draw(r) {
+  const e = r.engine || {};
+  setStatus(installing ? "正在安裝 Tela，下載進度可在設定的下載清單查看" : describe(r));
+  boxEl.replaceChildren();
+  const add = el => boxEl.append(el);
+  if (e.task) add(Object.assign(document.createElement("small"), { textContent: "正在：" + e.task }));
+  if (e.note) add(Object.assign(document.createElement("small"), { textContent: e.note }));
+  const models = r.missing.filter(m => m !== "FFmpeg");
+  if (r.missing.includes("FFmpeg"))
+    add(Object.assign(document.createElement("small"), { textContent: "還缺 FFmpeg：到設定 → 安裝與修復，補裝「影音工作台、剪輯台工具」" }));
+  if (models.length && !installing && !e.task) add(button("一鍵安裝 Tela", () => install(r)));
+  if (e.installed && e.update && !e.task) add(button("更新到 " + e.update, () => api(endpoint + "/engine", { json: { action: "update" } })));
+  if (e.previous && !e.task && !r.busy) add(button("退回 " + e.previous, () => {
+    if (confirm(`退回 Tela ${e.previous}？目前的 ${e.version} 會移除。`)) return api(endpoint + "/engine", { json: { action: "rollback" } });
+  }));
+  if (e.installed) {
+    const label = document.createElement("label");
+    const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: !!e.auto });
+    box.onchange = () => run(box, () => api(endpoint + "/engine", { json: { action: "auto", auto: box.checked } }));
+    label.append(box, "自動跟隨官方更新（拍壞會自動退回上一版）");
+    add(label);
+  }
+  if ((e.task || installing) && !polling) poll();
+}
+
+async function poll() {
+  polling = true;
+  while (boxEl?.isConnected) {
+    await wait(2500);
+    const r = await api(endpoint).catch(() => null);
+    if (!r) break;
+    draw(r);
+    if (!r.engine?.task && !installing) break;
+  }
+  polling = false;
+}
+
+async function install(r) {
+  // 只補 Tela 真的找不到的檔（手動擺在 <tela 根>\models 的也算有）
+  const listed = (await api("/api/models/fetch_listed", { json: { check_pack: "tela" } })).files;
+  const files = listed.filter(f => r.missing.includes(f.rel.split("/").pop()));
+  const engine = !r.engine?.installed;
+  const total = files.reduce((n, f) => n + f.size, 0) + (engine ? ENGINE_BYTES : 0);
+  const lines = [
+    ...(engine ? [`・Tela 官方執行檔 ${r.engine?.pin || ""}（GitHub，約 0.6 GB）`] : []),
+    ...files.map(f => `・${f.rel.split("/").pop()}　${gb(f.size)}`),
+  ];
+  if (!confirm(`安裝 Tela 高速影片引擎，共約 ${gb(total)}：\n${lines.join("\n")}\n\n` +
+    `10Eros INT4 衍生自 MiniMax H3：下載即表示同意 MiniMax H3 社群授權與其中的使用限制（${LICENSE}）。` +
+    `Tela 引擎採 BUSL-1.1，個人或年營收 100 萬美元以下免費。\n\n現在下載嗎？`)) return;
+  installing = true;
+  try {
+    if (engine) await api(endpoint + "/engine", { json: { action: "install" } });
+    poll();
+    for (const { rel } of files) await downloadListed(rel);
+    for (;;) {
+      const s = await api(endpoint);
+      if (!s.engine?.task) {
+        if (!s.engine?.installed) throw Error(s.engine?.note || "Tela 執行檔沒有裝好");
+        break;
+      }
+      await wait(2000);
+    }
+  } finally {
+    installing = false;
+  }
+}
+
+async function refresh() {
+  const r = await api(endpoint);
+  draw(r);
+  return r;
+}
+
+/// 切到 Tela 引擎時呼叫：status＝原本的狀態小字，box＝放按鈕的容器
+export function showTela(status, box) {
+  statusEl = status;
+  boxEl = box;
+  setStatus("正在偵測本機…");
+  return refresh().catch(() => setStatus("此後端未提供 Tela"));
+}

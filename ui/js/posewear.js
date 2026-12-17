@@ -125,7 +125,7 @@ async function onBundle(m) {
   if (handing) return toast("上一套還在放，等一下");
   const h = ctx.handoff;
   const items = Array.isArray(m.items) ? m.items : [];
-  if (items.some((x) => !(x?.blob instanceof Blob))) return toast("衣姿送來的圖有缺，整套沒有放進去，請在工作台再按一次", "err");
+  if (items.some((x) => !(x?.blob instanceof Blob))) return toast("PoseWear 送來的圖有缺，整套沒有放進去，請在工作台再按一次", "err");
   const p = planHandoff({ family: ctx.family(), hasMmimage: h.hasFamily("mmimage"), refsNow: h.refsNow(), items });
   if (!p.ok) return toast(p.reason, "err");
   if (p.replace && !confirm("換掉現在的參考圖？")) return;
@@ -144,7 +144,7 @@ async function onBundle(m) {
     }
     h.done();
     h.setPrompt(handoffPrompt({ en: String(m.en || ""), zh: String(m.zh || ""), pl: m.pl, custom: String(m.custom || "") }, p.family));
-    toast(`衣姿的 ${items.length} 張已經放好，看過再按生成`, "ok");
+    toast(`PoseWear 的 ${items.length} 張已經放好，看過再按生成`, "ok");
   } finally {
     handing = false;
   }
@@ -318,7 +318,7 @@ function build() {
   const tabs = el("div", { class: "tl-tabs" },
     el("button", { type: "button", class: "tl-tab", "data-tab": "costume", onclick: () => { st.tab = "costume"; st.shown = BATCH; save(); render(); } }, "服裝"),
     el("button", { type: "button", class: "tl-tab", "data-tab": "pose", onclick: () => { st.tab = "pose"; st.shown = BATCH; save(); render(); } }, "姿勢"));
-  const q = el("input", { type: "search", class: "pw-q", placeholder: "搜尋（中、英、日都可以）", "aria-label": "搜尋衣姿",
+  const q = el("input", { type: "search", class: "pw-q", placeholder: "搜尋（中、英、日都可以）", "aria-label": "搜尋 PoseWear",
     oninput: () => { st.q = q.value; st.shown = BATCH; paint(); } });
   const grid = el("div", { class: "pw-grid" });
   grid.addEventListener("scroll", () => {
@@ -328,12 +328,12 @@ function build() {
     }
   });
   const grip = el("div", { class: "pw-grip", title: "拖這裡調寬度" });
-  const box = el("aside", { class: "pw", id: "pwDrawer", hidden: true, "aria-label": "衣姿：服裝、姿勢參考" },
+  const box = el("aside", { class: "pw", id: "pwDrawer", hidden: true, "aria-label": "PoseWear：服裝、姿勢參考" },
     grip,
-    el("div", { class: "pw-head" }, el("b", {}, "衣姿"), tabs, q,
-      el("button", { type: "button", class: "minikey", title: "開衣姿整頁（跟 posewear 官網一樣的大格子、12 個分類）", onclick: () => { toggle(false); app.showPage("posewear"); } }, "開整頁"),
+    el("div", { class: "pw-head" }, el("b", {}, "PoseWear"), tabs, q,
+      el("button", { type: "button", class: "minikey", title: "開 PoseWear 整頁（跟官網一樣的大格子、12 個分類、無限畫布）", onclick: () => { toggle(false); app.showPage("posewear"); } }, "開整頁"),
       el("button", { type: "button", class: "icon", title: "重新抓目錄（平常 7 天自動更新一次）", "aria-label": "重新抓目錄", onclick: () => render(true) }, "↻"),
-      el("button", { type: "button", class: "icon", title: "關閉（Esc）", "aria-label": "關閉衣姿", onclick: () => toggle(false) }, "✕")),
+      el("button", { type: "button", class: "icon", title: "關閉（Esc）", "aria-label": "關閉 PoseWear", onclick: () => toggle(false) }, "✕")),
     el("div", { class: "pw-filters" }),
     el("div", { class: "muted sm pw-info" }),
     grid,

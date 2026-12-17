@@ -308,6 +308,7 @@ fn webui_params(text: &str, notes: &mut Vec<String>) -> Value {
     let mut last = last_raw.to_string();
     let mut resources = take_json_field(&mut last, "Civitai resources");
     take_json_field(&mut last, "Civitai metadata");
+    let mut hashes_json = take_json_field(&mut last, "Hashes");
     let mut kv: HashMap<String, String> = RE_PARAM
         .captures_iter(&last)
         .map(|c| {
@@ -324,6 +325,7 @@ fn webui_params(text: &str, notes: &mut Vec<String>) -> Value {
         lines.push(last_raw);
         kv.clear();
         resources = None;
+        hashes_json = None;
     }
     let (mut prompt, mut negative, mut neg) = (String::new(), String::new(), false);
     for line in lines {
@@ -339,10 +341,59 @@ fn webui_params(text: &str, notes: &mut Vec<String>) -> Value {
         buf.push_str(line);
     }
     // LoRA：從提示詞拿出來放進 loras（名稱是 WebUI 的檔名、沒有副檔名，網頁再對到這台電腦的檔）
+    let loose = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let mut lora_hashes: HashMap<String, String> = HashMap::new();
+    if let Some(raw) = kv.get("Lora hashes") {
+        for part in raw.split(',') {
+            if let Some((k, v)) = part.split_once(':') {
+                let k = k.trim().to_lowercase();
+                let v = v.trim().to_lowercase();
+                if !k.is_empty() && v.len() >= 8 && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    lora_hashes.insert(k, v);
+                }
+            }
+        }
+    }
+    if let Some(Value::Object(map)) = hashes_json.as_ref().and_then(|v| v.first()) {
+        for (k, v) in map {
+            let Some(h) = v.as_str().map(|s| s.trim().to_lowercase()) else { continue };
+            if h.len() < 8 || h.len() > 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if let Some(name) = k.strip_prefix("lora:") {
+                lora_hashes.entry(name.trim().to_lowercase()).or_insert(h);
+            }
+        }
+    }
+    let res_loras: Vec<&Value> = resources
+        .iter()
+        .flatten()
+        .filter(|r| r["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("lora")))
+        .collect();
     let mut loras: Vec<Value> = vec![];
     for c in RE_LORA.captures_iter(&prompt) {
+        let name = c[1].trim();
         let strength = c.get(2).and_then(|m| m.as_str().trim().parse::<f64>().ok()).unwrap_or(1.0);
-        loras.push(json!({"name": c[1].trim(), "strength": strength}));
+        let mut obj = json!({"name": name, "strength": strength});
+        let low = name.to_lowercase();
+        let base = low.rsplit(['/', '\\']).next().unwrap_or(&low).trim_end_matches(".safetensors");
+        let base_loose = loose(base);
+        if let Some(h) = lora_hashes.get(&low).or_else(|| lora_hashes.get(base)) {
+            obj["hash"] = json!(h);
+        }
+        if let Some(vid) = res_loras.iter().find_map(|r| {
+            let mn = r["modelName"].as_str()?.trim().to_lowercase();
+            let matched = mn == low || mn == base || (!base_loose.is_empty() && loose(&mn) == base_loose);
+            matched.then(|| r["modelVersionId"].as_i64()).flatten()
+        }) {
+            obj["version_id"] = json!(vid);
+        }
+        loras.push(obj);
     }
     if RE_HYPERNET.is_match(&prompt) {
         notes.push(note("提示詞裡的 <hypernet:…>（超網路）生圖站不支援，已經拿掉"));
@@ -350,9 +401,17 @@ fn webui_params(text: &str, notes: &mut Vec<String>) -> Value {
     let prompt = tidy_prompt(&RE_HYPERNET.replace_all(&RE_LORA.replace_all(&prompt, ""), ""));
     // 沒寫 <lora:…> 的 C 站圖：LoRA 改看 Civitai resources
     if loras.is_empty() {
-        for r in resources.iter().flatten().filter(|r| r["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("lora"))) {
+        for r in res_loras {
             if let Some(name) = r["modelName"].as_str() {
-                loras.push(json!({"name": name, "strength": r["weight"].as_f64().unwrap_or(1.0)}));
+                let mut obj = json!({"name": name, "strength": r["weight"].as_f64().unwrap_or(1.0)});
+                if let Some(vid) = r["modelVersionId"].as_i64() {
+                    obj["version_id"] = json!(vid);
+                }
+                let low = name.trim().to_lowercase();
+                if let Some(h) = lora_hashes.get(&low) {
+                    obj["hash"] = json!(h);
+                }
+                loras.push(obj);
             }
         }
     }
@@ -373,15 +432,34 @@ fn webui_params(text: &str, notes: &mut Vec<String>) -> Value {
             p["height"] = json!(h);
         }
     }
-    let model = kv.get("Model").cloned().or_else(|| {
-        resources
-            .iter()
-            .flatten()
-            .find(|r| r["type"].as_str() == Some("checkpoint"))
-            .and_then(|r| r["modelName"].as_str().map(str::to_string))
-    });
+    let res_ckpt = resources
+        .iter()
+        .flatten()
+        .find(|r| r["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("checkpoint")));
+    let model = kv
+        .get("Model")
+        .cloned()
+        .or_else(|| res_ckpt.and_then(|r| r["modelName"].as_str().map(str::to_string)));
     if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
         p["model"] = json!(m.trim());
+    }
+    let model_hash = kv
+        .get("Model hash")
+        .map(|s| s.trim().to_lowercase())
+        .or_else(|| {
+            hashes_json
+                .as_ref()
+                .and_then(|v| v.first())
+                .and_then(|v| v.get("model"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_lowercase())
+        })
+        .filter(|h| h.len() >= 8 && h.len() <= 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if let Some(h) = model_hash {
+        p["model_hash"] = json!(h);
+    }
+    if let Some(vid) = res_ckpt.and_then(|r| r["modelVersionId"].as_i64()).filter(|&v| v > 0) {
+        p["model_version_id"] = json!(vid);
     }
     if let Some(s) = kv.get("Sampler") {
         let (sampler, scheduler) = webui_sampler(s, kv.get("Schedule type").map(String::as_str));
@@ -767,6 +845,21 @@ mod tests {
     }
 
     #[test]
+    fn webui_lora_hashes_and_version_ids() {
+        let t = "1girl, <lora:detail_tweaker:0.6>, <lora:cool_style:0.8>\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 42, Model: animagineXL, Model hash: deadbeef00, Lora hashes: \"detail_tweaker: a1b2c3d4e5\", Hashes: {\"model\": \"deadbeef00\", \"lora:cool_style\": \"0123456789abcdef\"}, Civitai resources: [{\"type\":\"checkpoint\",\"modelVersionId\":55555,\"modelName\":\"Animagine XL\"},{\"type\":\"lora\",\"weight\":0.6,\"modelVersionId\":98765,\"modelName\":\"Detail Tweaker\"}]";
+        let p = webui_params(t, &mut vec![]);
+        assert_eq!(p["model_hash"], "deadbeef00");
+        assert_eq!(p["model_version_id"], 55555);
+        assert_eq!(
+            p["loras"],
+            json!([
+                {"name": "detail_tweaker", "strength": 0.6, "hash": "a1b2c3d4e5", "version_id": 98765},
+                {"name": "cool_style", "strength": 0.8, "hash": "0123456789abcdef"}
+            ])
+        );
+    }
+
+    #[test]
     fn samplers() {
         assert_eq!(webui_sampler("DPM++ 2M SDE", Some("Karras")), (Some("dpmpp_2m_sde".into()), Some("karras")));
         assert_eq!(webui_sampler("DPM++ 2M SDE", Some("Automatic")), (Some("dpmpp_2m_sde".into()), Some("exponential")));
@@ -874,6 +967,30 @@ mod tests {
         assert_eq!(p["turbo_lora"], "anima-turbo-lora-v0.2.safetensors");
         assert_eq!(p["loras"], json!([]));
         assert_eq!(p["model"], "sdxl.safetensors");
+    }
+
+    #[test]
+    fn comfy_graph_custom_text_nodes_and_concat() {
+        // StringConcatenate + Reroute + ShowText + Wildcard populated_text + custom encoder user_prompt
+        let g = json!({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "moss_image_sft_int8_convrot.safetensors"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_vl.safetensors"}},
+            "3": {"class_type": "ImpactWildcardProcessor", "inputs": {"wildcard_text": "__girl__", "populated_text": "1girl, sunlit glasses"}},
+            "4": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "MJCN_Style, shimmering hair"}},
+            "5": {"class_type": "Reroute", "inputs": {"*": ["4", 0]}},
+            "6": {"class_type": "StringConcatenate", "inputs": {"string_a": ["3", 0], "string_b": ["5", 0], "delimiter": ", "}},
+            "7": {"class_type": "ShowText|pysssss", "inputs": {"text": ["6", 0]}},
+            "8": {"class_type": "MossCustomTextEncode", "inputs": {"clip": ["2", 0], "user_prompt": ["7", 0]}},
+            "9": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["8", 0]}},
+            "10": {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1920, "height": 1088, "batch_size": 1}},
+            "11": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["8", 0], "negative": ["9", 0], "latent_image": ["10", 0],
+                  "seed": 1096, "steps": 16, "cfg": 1.0, "sampler_name": "er_sde", "scheduler": "simple", "denoise": 1.0}},
+            "12": {"class_type": "SaveImage", "inputs": {"images": ["11", 0]}}
+        });
+        let p = crate::image_wf::graph_params(&g, (1920, 1088)).unwrap();
+        assert_eq!(p["prompt"], "1girl, sunlit glasses, MJCN_Style, shimmering hair");
+        assert_eq!(p["negative"], "");
+        assert_eq!(p["model"], "moss_image_sft_int8_convrot.safetensors");
     }
 
     #[test]

@@ -395,6 +395,383 @@ pub async fn download(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     }
 }
 
+// ---------------------------------------------------------------- 讀圖片參數：自動尋找缺少的 LoRA
+async fn ms_repo_files(cookie: Option<&str>, id: &str) -> Result<Vec<Value>, String> {
+    let url = format!("{}/models/{id}/repo/files?Revision=master&Recursive=true", mh::MS_API);
+    let mut rb = http().get(&url);
+    if let Some(c) = cookie {
+        rb = rb.header(reqwest::header::COOKIE, c);
+    }
+    let r = rb
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| crate::net::explain(&e, mh::MS_API))?;
+    let v: Value = r.json().await.map_err(|_| "魔塔的檔案清單看不懂".to_string())?;
+    mh::ms_files(&v, id)
+}
+
+async fn resolve_on_civitai(
+    app: &Shared,
+    kind: &str,
+    want_name: &str,
+    want_fam: Option<&str>,
+    terms: &[String],
+) -> Result<Vec<Value>, String> {
+    let mut raw_items: Vec<Value> = vec![];
+    let mut last_err: Option<String> = None;
+    let fam_str = want_fam.unwrap_or("");
+    for term in terms.iter().take(2) {
+        let query = mh::civitai_query(kind, fam_str, term, "downloads", true, "");
+        match app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
+            Ok(d) => {
+                let got: Vec<Value> = d["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| mh::civitai_item(x, kind, fam_str))
+                    .collect();
+                raw_items.extend(got);
+                if raw_items.len() >= 5 {
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if raw_items.is_empty() && !fam_str.is_empty() {
+        if let Some(term) = terms.first() {
+            let query = mh::civitai_query(kind, "", term, "downloads", true, "");
+            if let Ok(d) = app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
+                raw_items.extend(
+                    d["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| mh::civitai_item(x, kind, "")),
+                );
+            }
+        }
+    }
+    if raw_items.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+        return Ok(vec![]);
+    }
+
+    let mut out = vec![];
+    for it in raw_items {
+        let model_id = tx(&it["id"]);
+        let title = tx(&it["name"]);
+        let author = it["author"].clone();
+        let cover = it["cover"].clone();
+        let url = tx(&it["url"]);
+        let downloads = it["downloads"].as_u64().unwrap_or(0);
+        let mut best: Option<(u32, &'static str, Value)> = None;
+        for v in it["versions"].as_array().into_iter().flatten() {
+            let vid = v["id"].as_i64().unwrap_or(0);
+            let base = tx(&v["base"]);
+            let fam = v["family"].as_str().or_else(|| it["family"].as_str());
+            for f in v["files"].as_array().into_iter().flatten() {
+                let fname = tx(&f["name"]);
+                if fname.is_empty() {
+                    continue;
+                }
+                let (score, match_kind) = mh::score_lora_candidate(want_name, want_fam, &title, fam, &fname);
+                let better = best.as_ref().is_none_or(|(bs, _, _)| score > *bs);
+                if better {
+                    let cand = json!({
+                        "source": "civitai",
+                        "source_label": "C 站",
+                        "id": model_id,
+                        "version": vid,
+                        "exact": match_kind == "exact_file",
+                        "match_kind": match_kind,
+                        "score": score,
+                        "title": title,
+                        "author": author,
+                        "url": if vid > 0 { format!("https://civitai.com/models/{model_id}?modelVersionId={vid}") } else { url.clone() },
+                        "image": cover,
+                        "family": fam,
+                        "family_label": fam.and_then(mh::family).map(|x| x.label),
+                        "base": base,
+                        "downloads": downloads,
+                        "file": f,
+                        "download": {
+                            "source": "civitai",
+                            "id": model_id,
+                            "kind": kind,
+                            "family": fam.unwrap_or(""),
+                            "base": base,
+                            "version": vid,
+                            "file": { "name": fname, "size": f["size"], "sha256": f["sha256"], "url": f["url"] },
+                        },
+                    });
+                    best = Some((score, match_kind, cand));
+                }
+            }
+        }
+        if let Some((score, _, cand)) = best {
+            if score >= 35 {
+                out.push(cand);
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn resolve_on_modelscope(
+    app: &Shared,
+    kind: &str,
+    want_name: &str,
+    want_fam: Option<&str>,
+    terms: &[String],
+) -> Result<Vec<Value>, String> {
+    let cookie = ms_cookie_soft(app).await;
+    let fam_str = want_fam.unwrap_or("");
+    let mut repos: Vec<Value> = vec![];
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut last_err: Option<String> = None;
+
+    for term in terms.iter().take(2) {
+        let body = mh::ms_body(kind, fam_str, term, 1, 12, "popular", "");
+        match ms_search(cookie.as_deref(), &body).await {
+            Ok(v) => {
+                if let Ok((items, _)) = mh::ms_items(&v, kind, fam_str) {
+                    for it in items {
+                        let id = tx(&it["id"]);
+                        if !id.is_empty() && seen_ids.insert(id) {
+                            repos.push(it);
+                        }
+                    }
+                }
+                if repos.len() >= 4 {
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if repos.is_empty() && !fam_str.is_empty() {
+        if let Some(term) = terms.first() {
+            let body = mh::ms_body(kind, "", term, 1, 12, "popular", "");
+            if let Ok(v) = ms_search(cookie.as_deref(), &body).await {
+                if let Ok((items, _)) = mh::ms_items(&v, kind, "") {
+                    for it in items {
+                        let id = tx(&it["id"]);
+                        if !id.is_empty() && seen_ids.insert(id) {
+                            repos.push(it);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if repos.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+        return Ok(vec![]);
+    }
+
+    // 先依標題初排，只挑前 3 個最有可能的魔塔 repo 查檔案清單，避免過度請求
+    repos.sort_by(|a, b| {
+        let sa = mh::score_lora_candidate(want_name, want_fam, &tx(&a["name"]), a["family"].as_str(), "").0;
+        let sb = mh::score_lora_candidate(want_name, want_fam, &tx(&b["name"]), b["family"].as_str(), "").0;
+        sb.cmp(&sa).then_with(|| b["downloads"].as_u64().cmp(&a["downloads"].as_u64()))
+    });
+    repos.truncate(3);
+
+    let mut out = vec![];
+    for repo in repos {
+        let id = tx(&repo["id"]);
+        if !mh::ms_id_ok(&id) {
+            continue;
+        }
+        let Ok(files) = ms_repo_files(cookie.as_deref(), &id).await else { continue };
+        if files.is_empty() {
+            continue;
+        }
+        let title = tx(&repo["name"]);
+        let fam = repo["family"].as_str();
+        let base = tx(&repo["base"]);
+        let best_file = files
+            .iter()
+            .map(|f| {
+                let (sc, mk) = mh::score_lora_candidate(want_name, want_fam, &title, fam, &tx(&f["name"]));
+                (sc, mk, f)
+            })
+            .max_by_key(|(sc, _, f)| (*sc, f["primary"] == true, f["size"].as_u64().unwrap_or(0)));
+        let Some((score, match_kind, f)) = best_file else { continue };
+        if score < 35 {
+            continue;
+        }
+        let fname = tx(&f["name"]);
+        out.push(json!({
+            "source": "modelscope",
+            "source_label": "魔塔",
+            "id": id,
+            "version": Value::Null,
+            "exact": match_kind == "exact_file",
+            "match_kind": match_kind,
+            "score": score,
+            "title": title,
+            "author": repo["author"],
+            "url": repo["url"],
+            "image": repo["cover"],
+            "family": fam,
+            "family_label": fam.and_then(mh::family).map(|x| x.label),
+            "base": base,
+            "downloads": repo["downloads"].as_u64().unwrap_or(0),
+            "file": f,
+            "download": {
+                "source": "modelscope",
+                "id": id,
+                "kind": kind,
+                "family": fam.unwrap_or(""),
+                "base": base,
+                "title": title,
+                "triggers": repo["triggers"],
+                "images": repo["images"],
+                "file": {
+                    "name": fname,
+                    "path": f["path"],
+                    "size": f["size"],
+                    "sha256": f["sha256"],
+                    "url": f["url"],
+                },
+            },
+        }));
+    }
+    Ok(out)
+}
+
+/// POST /api/hub/resolve_lora（別名 /api/hub/resolve_asset）{name, kind?, model?, family?, hash?, version_id?}
+/// 讀圖片參數或匯入工作流缺少某顆 LoRA／主模型／VAE 時，依序以精確編號／雜湊與關鍵字並行查詢魔塔與 C 站，回傳可直接送 /api/hub/download 的候選清單
+pub async fn resolve_lora(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let want_name = tx(&b["name"]).trim().to_string();
+    if want_name.is_empty() {
+        return Err(bad("缺少模型或 LoRA 名稱"));
+    }
+    let kind = match tx(&b["kind"]).trim() {
+        "model" => "model",
+        "vae" => "vae",
+        _ => "lora",
+    };
+    let want_stem = mh::lora_stem(&want_name);
+    let a = app.clone();
+    let have = blocking(move || installed(&a)).await;
+    let already = have.iter().any(|n| mh::lora_stem(n) == want_stem);
+    if already {
+        return ok(json!({
+            "ok": true,
+            "kind": kind,
+            "status": "installed",
+            "exact": true,
+            "query_terms": [],
+            "matches": [],
+            "errors": {},
+        }));
+    }
+
+    let model_name = tx(&b["model"]);
+    let want_fam = Some(tx(&b["family"]))
+        .filter(|s| mh::family(s).is_some())
+        .or_else(|| mh::infer_family_from_model_name(&model_name).map(str::to_string))
+        .or_else(|| (kind == "model").then(|| mh::infer_family_from_model_name(&want_name).map(str::to_string)).flatten());
+    let hash = tx(&b["hash"]).trim().to_string();
+    let version_id = b["version_id"].as_i64().filter(|&v| v > 0);
+    let terms = mh::lora_search_terms(&want_name);
+
+    let mut matches: Vec<Value> = vec![];
+    let mut errors = Map::new();
+
+    // Tier 1：Civitai 精確版本編號或雜湊查詢
+    if let Some(vid) = version_id {
+        match app.civitai.version_by_id(vid).await {
+            Ok(Some(ver)) => {
+                if let Some(m) = mh::civitai_version_match_kind(&ver, kind, "exact_version") {
+                    matches.push(m);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                errors.insert("civitai".into(), json!(e));
+            }
+        }
+    }
+    if matches.is_empty() && !hash.is_empty() {
+        match app.civitai.version_by_any_hash(&hash).await {
+            Ok(Some(ver)) => {
+                if let Some(m) = mh::civitai_version_match_kind(&ver, kind, "exact_hash") {
+                    matches.push(m);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                errors.insert("civitai".into(), json!(e));
+            }
+        }
+    }
+
+    // Tier 2：若尚未精確命中，並行查詢魔塔與 C 站
+    if matches.is_empty() && !terms.is_empty() {
+        let (ms_res, civ_res) = tokio::join!(
+            resolve_on_modelscope(&app, kind, &want_name, want_fam.as_deref(), &terms),
+            resolve_on_civitai(&app, kind, &want_name, want_fam.as_deref(), &terms),
+        );
+        match ms_res {
+            Ok(v) => matches.extend(v),
+            Err(e) => {
+                errors.insert("modelscope".into(), json!(e));
+            }
+        }
+        match civ_res {
+            Ok(v) => matches.extend(v),
+            Err(e) => {
+                errors.insert("civitai".into(), json!(e));
+            }
+        }
+    }
+
+    // 排序與去重：精確命中 > 分數 > 中文檔名略偏魔塔／英文略偏 C 站 > 下載數
+    let prefer_ms = mh::has_cjk(&want_name);
+    matches.sort_by(|a, b| {
+        let ea = a["exact"].as_bool().unwrap_or(false);
+        let eb = b["exact"].as_bool().unwrap_or(false);
+        let sa = a["score"].as_u64().unwrap_or(0);
+        let sb = b["score"].as_u64().unwrap_or(0);
+        let pa = (a["source"] == "modelscope") == prefer_ms;
+        let pb = (b["source"] == "modelscope") == prefer_ms;
+        eb.cmp(&ea)
+            .then_with(|| sb.cmp(&sa))
+            .then_with(|| pb.cmp(&pa))
+            .then_with(|| b["downloads"].as_u64().cmp(&a["downloads"].as_u64()))
+    });
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    matches.retain(|m| {
+        seen.insert((
+            tx(&m["source"]),
+            tx(&m["id"]),
+            mh::lora_stem(&tx(&m["file"]["name"])),
+        ))
+    });
+    matches.truncate(5);
+
+    let has_exact = matches.first().is_some_and(|m| m["exact"] == true);
+    ok(json!({
+        "ok": true,
+        "kind": kind,
+        "status": if matches.is_empty() { "not_found" } else if has_exact { "exact" } else { "candidates" },
+        "exact": has_exact,
+        "family": want_fam,
+        "query_terms": terms,
+        "matches": matches,
+        "errors": errors,
+    }))
+}
+
 // ---------------------------------------------------------------- 工作流
 /// 下載回來的工作流檔：.json／.png／.webp 直接用；.zip 拿裡面第一個 .json
 fn unpack_workflow(name: &str, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {

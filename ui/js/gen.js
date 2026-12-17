@@ -2605,7 +2605,10 @@ function enableActions(enabled) {
   for (const button of $$("#viewActions button")) button.disabled = !enabled;
   const download = $("#viewActions [data-act=download]");
   download.setAttribute("aria-disabled", String(!enabled));
-  if (enabled && S.current) download.href = galleryImgUrl(S.current.id);
+  if (enabled && S.current) {
+    download.href = galleryImgUrl(S.current.id);
+    paintFavorite(S.current);
+  }
   if (!enabled) {
     download.removeAttribute("href");
     F("viewMoreMenu").hidden = true;
@@ -2617,9 +2620,14 @@ function paintFavorite(rec) {
   const button = $("#viewActions [data-act=fav]");
   const label = rec.fav ? "已收藏" : "收藏";
   button.querySelector(".va-name").textContent = label;
-  button.title = label;
+  button.title = rec.fav ? "★ 已收藏鎖定保護（點擊取消收藏）" : "加入收藏並鎖定防誤刪";
   button.setAttribute("aria-label", label);
   button.setAttribute("aria-pressed", String(!!rec.fav));
+  const delBtn = $("#viewActions [data-act=delete]");
+  if (delBtn) {
+    delBtn.disabled = !!rec.fav;
+    delBtn.title = rec.fav ? "★ 已收藏鎖定保護，請先取消收藏才能移到回收區" : "移到回收區";
+  }
 }
 
 function show(rec) {
@@ -2725,6 +2733,10 @@ export async function imageAction(act, rec, btn, quiet = false) {
       if (btn && !btn.closest("#viewActions")) btn.textContent = rec.fav ? "★ 已收藏" : "☆ 收藏";
       if (S.current?.id === rec.id) paintFavorite(rec);
     } else if (act === "delete") {
+      if (rec.fav) {
+        toast("這張圖已加入 ★ 收藏（鎖定保護），請先取消收藏再移到回收區", "err");
+        return false;
+      }
       if (!confirm("把這張圖移到回收區？（圖庫的「回收區」可以還原）")) return false;
       await api(`/api/image/${rec.id}`, { method: "DELETE" });
       forget([rec.id]);

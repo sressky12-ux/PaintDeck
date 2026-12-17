@@ -873,9 +873,202 @@ fn upstream(m: &Nodes, start: &str) -> Vec<String> {
     out
 }
 
+fn eval_str_input(m: &Nodes, v: &Value, depth: usize, neg: bool, seen: &mut HashSet<String>) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if is_link(v) {
+        return eval_text_node(m, v[0].as_str()?, depth + 1, neg, seen);
+    }
+    None
+}
+
+/// 只供讀圖片參數（graph_params）用的唯讀文字求值：支援字串串接（StringConcatenate／CR Combine Prompt／Text Concatenate）、
+/// 條件切換（Switch／Boolean）、Wildcard 的 populated_text、ShowText 與多層自訂文字節點
+fn eval_text_node(m: &Nodes, id: &str, depth: usize, neg: bool, seen: &mut HashSet<String>) -> Option<String> {
+    if depth >= 14 || !seen.insert(id.to_string()) {
+        return None;
+    }
+    let node = m.get(id)?;
+    let inp = node.get("inputs")?.as_object()?;
+    let cls = class(Some(node)).to_lowercase();
+
+    // 1. 優先讀 Dynamic Prompts / Wildcard 已展開的結果
+    for k in ["populated_text", "resolved_text", "display_text"] {
+        if let Some(s) = inp.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+    }
+
+    // 2. Switch / Select / Boolean 類節點：依開關挑生效分支
+    if cls.contains("switch") || cls.contains("select") {
+        if let Some(b) = inp.get("boolean").or_else(|| inp.get("switch")).and_then(Value::as_bool) {
+            let keys: &[&str] = if b { &["on_true", "text_a", "string_a", "input_1", "a"] } else { &["on_false", "text_b", "string_b", "input_2", "b"] };
+            for k in keys {
+                if let Some(v) = inp.get(*k) {
+                    if let Some(s) = eval_str_input(m, v, depth, neg, seen) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        if let Some(idx) = inp.get("select").or_else(|| inp.get("index")).and_then(Value::as_u64) {
+            for pat in [format!("input_{idx}"), format!("text_{idx}"), format!("string_{idx}"), format!("input{idx}"), format!("text{idx}"), format!("string{idx}")] {
+                if let Some(v) = inp.get(&pat) {
+                    if let Some(s) = eval_str_input(m, v, depth, neg, seen) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 字串串接／組合節點（StringConcatenate、Text Concatenate、CR Combine Prompt、JoinStrings、prefix+text+suffix）
+    let concat_groups: &[&[&str]] = &[
+        &["string_a", "string_b", "string_c", "string_d"],
+        &["text_a", "text_b", "text_c", "text_d"],
+        &["text_1", "text_2", "text_3", "text_4"],
+        &["text1", "text2", "text3", "text4"],
+        &["part1", "part2", "part3", "part4"],
+        &["prompt1", "prompt2", "prompt3", "prompt4"],
+        &["prefix", "text", "prompt", "string", "suffix"],
+    ];
+    let looks_concat = cls.contains("concat")
+        || cls.contains("combine")
+        || cls.contains("join")
+        || cls.contains("append")
+        || cls.contains("merge")
+        || inp.contains_key("string_a")
+        || inp.contains_key("text_a")
+        || (inp.contains_key("text_1") && inp.contains_key("text_2"))
+        || (inp.contains_key("text1") && inp.contains_key("text2"))
+        || (inp.contains_key("prefix") && inp.contains_key("suffix"));
+    if looks_concat {
+        let delim = inp
+            .get("delimiter")
+            .or_else(|| inp.get("separator"))
+            .and_then(Value::as_str)
+            .unwrap_or(", ");
+        let joiner = if delim.is_empty() { ", " } else { delim };
+        for group in concat_groups {
+            let mut parts: Vec<String> = vec![];
+            for k in *group {
+                if let Some(v) = inp.get(*k) {
+                    if let Some(s) = eval_str_input(m, v, depth, neg, seen) {
+                        parts.push(s);
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                return Some(parts.join(joiner));
+            }
+        }
+    }
+
+    // 4. 單一文字欄位（直接字串或上游連線）
+    let direct_keys: &[&str] = if neg {
+        &["negative", "text_negative", "negative_prompt", "text", "prompt", "user_prompt", "value", "string", "String", "prompt_text", "multiline_string", "string_field", "text_0", "input_text", "caption", "instruction"]
+    } else {
+        &["positive", "text_positive", "positive_prompt", "text", "prompt", "user_prompt", "value", "string", "String", "prompt_text", "multiline_string", "string_field", "text_0", "input_text", "caption", "instruction", "text_g", "text_l", "t5xxl", "clip_l"]
+    };
+    for k in direct_keys {
+        if let Some(v) = inp.get(*k) {
+            if let Some(s) = eval_str_input(m, v, depth, neg, seen) {
+                return Some(s);
+            }
+        }
+    }
+
+    // 5. 沿 conditioning／ctx／pipe／單一連線中繼繼續往上找
+    let next_keys: &[&str] = if neg {
+        &["negative", "neg", "conditioning", "cond", "base_ctx", "ctx", "context", "basic_pipe", "pipe", "input", "anything", "*"]
+    } else {
+        &["positive", "pos", "conditioning", "cond", "base_ctx", "ctx", "context", "basic_pipe", "pipe", "input", "anything", "*"]
+    };
+    for k in next_keys {
+        if let Some(v) = inp.get(*k).filter(|v| is_link(v)) {
+            if let Some(s) = eval_text_node(m, v[0].as_str()?, depth + 1, neg, seen) {
+                return Some(s);
+            }
+        }
+    }
+    for (k, v) in inp {
+        if (k.starts_with("conditioning") || k.ends_with("_cond") || k.contains("text")) && is_link(v) {
+            if let Some(s) = eval_text_node(m, v[0].as_str()?, depth + 1, neg, seen) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn eval_sampler_prompt(m: &Nodes, sampler_id: &str, neg: bool) -> Option<String> {
+    let inp = m.get(sampler_id)?.get("inputs")?;
+    let via = |obj: &Value, k: &str| obj.get(k).filter(|v| is_link(v)).and_then(|l| l[0].as_str().map(str::to_string));
+    let key = if neg { "negative" } else { "positive" };
+    let mut seen = HashSet::new();
+    if let Some(from) = via(inp, key) {
+        if let Some(s) = eval_text_node(m, &from, 0, neg, &mut seen) {
+            return Some(s);
+        }
+    }
+    if let Some(guider_id) = via(inp, "guider") {
+        if let Some(guider) = m.get(&guider_id).and_then(|n| n.get("inputs")) {
+            let keys: &[&str] = if neg { &["negative"] } else { &["positive", "conditioning", "cond"] };
+            for k in keys {
+                if let Some(from) = via(guider, k) {
+                    let mut seen2 = HashSet::new();
+                    if let Some(s) = eval_text_node(m, &from, 0, neg, &mut seen2) {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_asset_file(s: &str) -> bool {
+    let low = s.trim().to_lowercase();
+    [".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".png", ".jpg", ".jpeg", ".webp", ".mp4"]
+        .iter()
+        .any(|ext| low.ends_with(ext))
+}
+
+/// 最後保底：沿主要取樣器上游找名字像文字編碼器／提示詞框的自訂節點（避開負面、模型載入、存檔節點）
+fn fallback_upstream_prompt(m: &Nodes, up: &[String]) -> Option<String> {
+    for id in up {
+        let Some(node) = m.get(id) else { continue };
+        let cls = class(Some(node)).to_lowercase();
+        let ttl = title(Some(node)).to_lowercase();
+        if cls.contains("loader") || cls.contains("save") || cls.contains("lora") || cls.contains("sampler") || cls.contains("latent") {
+            continue;
+        }
+        if cls.contains("negative") || ttl.contains("negative") || ttl.contains("負面") || ttl.contains("负面") {
+            continue;
+        }
+        let looks_prompt = cls.contains("encode")
+            || cls.contains("prompt")
+            || cls.contains("text")
+            || cls.contains("string")
+            || cls.contains("wildcard");
+        if !looks_prompt {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        if let Some(s) = eval_text_node(m, id, 0, false, &mut seen) {
+            if !looks_like_asset_file(&s) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
 /// ComfyUI 存在圖裡的節點圖（API 格式）→ 生成頁的參數：提示詞、負面、種子、步數、CFG、取樣器、排程、尺寸、主模型、LoRA。
 /// 跟匯入工作流同一套找法：從「最前面的主要取樣器」往上游找（hires 第二段、refiner 在它後面，不算），
-/// 所以 SamplerCustomAdvanced＋CFGGuider＋BasicScheduler、Qwen／Flux 的文字編碼節點、Primitive 文字都讀得到。
+/// 所以 SamplerCustomAdvanced＋CFGGuider＋BasicScheduler、Qwen／Flux／MOSS 的文字編碼節點、Primitive／串接文字都讀得到。
 /// 找不到取樣節點是 None；找不到提示詞時 prompt 是空字串。size＝圖本身的尺寸（工作流裡找不到 Empty Latent 時用）
 pub fn graph_params(graph: &Value, size: (u32, u32)) -> Option<Value> {
     let m = nodes(graph).ok()?;
@@ -915,6 +1108,26 @@ pub fn graph_params(graph: &Value, size: (u32, u32)) -> Option<Value> {
     // 負面接的是 ConditioningZeroOut（Qwen、Flux 常見）時會一路走回正面的文字框：那種不算負面
     let neg: Slots = sampler_text(m, &first, true).unwrap_or_default().into_iter().filter(|s| !pos.contains(s)).collect();
     let text = |slots: &Slots| slots.iter().find_map(|(id, k)| txt(m, id, k).filter(|t| !t.trim().is_empty())).unwrap_or("").to_string();
+    let pos_text = {
+        let t = text(&pos);
+        if !t.is_empty() {
+            t
+        } else {
+            eval_sampler_prompt(m, &first, false)
+                .or_else(|| fallback_upstream_prompt(m, &up))
+                .unwrap_or_default()
+        }
+    };
+    let neg_text = {
+        let t = text(&neg);
+        if !t.is_empty() {
+            t
+        } else {
+            eval_sampler_prompt(m, &first, true)
+                .filter(|s| s != &pos_text)
+                .unwrap_or_default()
+        }
+    };
     let (w, h) = up
         .iter()
         .find_map(|id| {
@@ -938,7 +1151,7 @@ pub fn graph_params(graph: &Value, size: (u32, u32)) -> Option<Value> {
     }
     let turbo = |l: &Value| l["name"].as_str().is_some_and(graphs::is_turbo_lora);
     let mut p = json!({
-        "mode": "txt2img", "prompt": text(&pos), "negative": text(&neg), "width": w, "height": h,
+        "mode": "txt2img", "prompt": pos_text, "negative": neg_text, "width": w, "height": h,
         "loras": loras.iter().filter(|l| !turbo(l)).cloned().collect::<Vec<_>>(),
         "turbo_lora": loras.iter().find(|l| turbo(l)).map(|l| l["name"].clone()).unwrap_or(json!(false)),
     });

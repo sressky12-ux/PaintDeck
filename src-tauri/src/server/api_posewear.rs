@@ -443,6 +443,12 @@ fn front_dir(data: &Path) -> PathBuf {
 
 fn front_files_ok(d: &Path) -> bool {
     posewear::FRONT_FILES.iter().all(|n| d.join(n).is_file())
+        && std::fs::read_to_string(d.join("studio.js"))
+            .is_ok_and(|s| s.contains(posewear::BUNDLE_JS.trim_end()) && s.contains("#wbShowStyles") && s.contains("#wbRatios"))
+        && std::fs::read_to_string(d.join("board-export.js"))
+            .is_ok_and(|s| s.contains("if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';"))
+        && std::fs::read_to_string(d.join("style.css"))
+            .is_ok_and(|s| s.contains(".wb-icon") && s.contains(".style-art"))
 }
 
 fn read_front_meta(d: &Path) -> Option<FrontMeta> {

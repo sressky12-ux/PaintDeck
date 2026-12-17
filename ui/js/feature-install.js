@@ -3,7 +3,8 @@ import { api, toast } from "./util.js";
 import { app } from "./state.js";
 const active = new Map();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function download(rel) {
+// 下載安裝清單裡的一個檔，等到下載完（導演台的 Tela 一鍵安裝也用）
+export async function downloadListed(rel) {
   const r = await api("/api/models/fetch_listed", {json:{rel}});
   if (r.have) return;
   for (;;) {
@@ -21,7 +22,7 @@ async function install(id, label) {
   const gb = (files.reduce((n,f) => n + f.size, 0) / 1e9).toFixed(2);
   if (!confirm(`使用「${label}」還需要 ${files.length} 個模型檔，共 ${gb} GB。下載完會繼續剛才的操作。\n\n${files.map(f => f.rel.split("/").pop()).join("\n")}\n\n現在下載嗎？`)) return false;
   toast("正在補裝「" + label + "」，可在設定查看進度或取消下載。", "ok");
-  for (const {rel} of files) await download(rel);
+  for (const {rel} of files) await downloadListed(rel);
   const after = await api("/api/models/fetch_listed", {json:{check_pack:id}});
   if (after.files.length) throw Error("複檢仍找不到 "+after.files[0].rel+"，請核對模型位置。");
   await app.refreshState();

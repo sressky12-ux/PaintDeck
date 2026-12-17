@@ -530,10 +530,10 @@ async function importFlow(it, btn) {
   finally { btn.disabled = false; }
 }
 
-/** 設定頁「到下載中心找」：用檔名去 C 站搜（不限底模） */
-export async function find(name, kind) {
+/** 設定頁／讀圖片參數「到下載中心找」：用檔名去 C 站或魔塔搜（不限底模） */
+export async function find(name, kind, source = "civitai") {
   try { await loadSources(); } catch { /* show() 會講 */ }
-  cur.source = "civitai";
+  cur.source = ["civitai", "modelscope", "runninghub"].includes(source) ? source : "civitai";
   cur.kind = ["lora", "model", "vae"].includes(kind) ? kind : "model";
   $("#hubAll").checked = true;
   $("#hubQ").value = String(name).replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();

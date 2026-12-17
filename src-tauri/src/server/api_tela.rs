@@ -1,5 +1,6 @@
 //! 本機 Tela。只有服務端能選擇程式與模型來源，瀏覽器只提供拍攝資料。
-use super::{bad, internal, ApiResult, Shared};
+//! 引擎的位置、版本、官方更新規則在 crate::tela；這裡管拍攝、引擎按鈕和背景下載換版。
+use super::{bad, blocking, internal, ApiResult, Shared};
 use axum::{
     body::Body,
     extract::{Path as Id, State},
@@ -11,45 +12,201 @@ use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tokio::{fs, process::Command};
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
-const CHECKPOINT: &str = "eros-v1-int4.safetensors";
-const TEXT: &str = "qwen3vl_32b_minimax_h3_int4.safetensors";
-const BIN: &str = if cfg!(windows) {
-    "bin/bin/tela.exe"
-} else {
-    "bin/bin/tela"
-};
+use crate::tela::{Release, CHECKPOINT, TEXT};
 static ACTIVE: Mutex<Option<(String, CancellationToken)>> = Mutex::new(None);
+/// 引擎正在下載或換版（給畫面看的說明）：換版時不開拍，拍攝中不換版
+static ENGINE: Mutex<Option<String>> = Mutex::new(None);
+/// 上一次換版、自動更新或退版的結果（失敗原因或「已退回」）
+static NOTE: Mutex<Option<String>> = Mutex::new(None);
+static CHECKING: AtomicBool = AtomicBool::new(false);
+/// 正在把新版搬進 bin（只有幾秒）：這段時間不開拍；下載中照樣能拍
+static SWAP: AtomicBool = AtomicBool::new(false);
 fn root(app: &Shared) -> PathBuf {
-    std::env::var_os("PAINTDECK_TELA_ROOT")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| app.paths.data.join("tela"))
+    crate::tela::root(&app.paths.data)
 }
-fn missing(root: &Path) -> Vec<String> {
-    [
-        BIN,
-        "models/diffusion_models/eros-v1-int4.safetensors",
-        "models/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
-        "models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
-        "models/vae/minimax_h3_audio_vae_fp32.safetensors",
-    ]
-    .into_iter()
-    .filter(|p| !root.join(p).is_file())
-    .map(String::from)
-    .collect()
+fn models(app: &Shared) -> PathBuf {
+    app.paths.comfy_root.join("models")
 }
-pub async fn info(State(app): State<Shared>) -> ApiResult {
-    let mut needs = missing(&root(&app));
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+fn note(s: impl Into<String>) {
+    *NOTE.lock().unwrap() = Some(s.into());
+}
+/// 引擎狀態（導演台顯示用）；開著自動更新、超過一天沒問官方就在背景問，有新版且閒置就換上
+async fn status(app: &Shared) -> serde_json::Value {
+    let (root, models) = (root(app), models(app));
+    let (r, m) = (root.clone(), models.clone());
+    let (mut needs, st) = blocking(move || (crate::tela::missing(&r, &m), crate::tela::load(&r))).await;
     if crate::studio::tools(&app.paths.data).ffmpeg.is_none() {
         needs.push("FFmpeg".into())
     }
-    Ok(Json(json!({"available":needs.is_empty(),"missing":needs,"model":CHECKPOINT,"busy":ACTIVE.lock().unwrap().is_some()})).into_response())
+    let installed = crate::tela::exe(&root).is_file();
+    if st.auto && installed && now().saturating_sub(st.checked) > crate::tela::CHECK_EVERY {
+        check_later(root.clone(), true);
+    }
+    let newer = st.latest.as_ref().filter(|l| installed && st.version.as_deref().is_some_and(|v| crate::tela::newer(&l.tag, v)));
+    json!({"available":needs.is_empty(),"missing":needs,"model":CHECKPOINT,"busy":ACTIVE.lock().unwrap().is_some(),"pack":"tela",
+        "engine":{"installed":installed,"version":st.version,"previous":st.previous,"verified":st.verified,"auto":st.auto,
+            "latest":st.latest.as_ref().map(|l| &l.tag),"update":newer.map(|l| &l.tag),"skip":st.skip,"pin":crate::tela::PIN_TAG,
+            "task":ENGINE.lock().unwrap().clone(),"note":NOTE.lock().unwrap().clone()}})
+}
+pub async fn info(State(app): State<Shared>) -> ApiResult {
+    Ok(Json(status(&app).await).into_response())
+}
+/// 問 GitHub 官方最新版，記進 state.json；auto＝有新版、相容紀錄沒問題、閒置就直接換上
+async fn check(root: &Path, auto: bool) -> Result<Option<Release>, String> {
+    let client = reqwest::Client::builder()
+        .proxy(crate::net::proxy())
+        .user_agent("PaintDeck (tela update check)")
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let r = client.get(crate::tela::LATEST_API).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("問不到官方最新版：{}", e.without_url()))?;
+    let latest = crate::tela::parse_latest(&r.json().await.map_err(|e| e.to_string())?)?;
+    let r = root.to_path_buf();
+    blocking(move || {
+        let mut s = crate::tela::load(&r);
+        s.checked = now();
+        s.latest = Some(latest);
+        crate::tela::save(&r, &s)?;
+        Ok(crate::tela::should_update(&s, crate::tela::exe(&r).is_file()).filter(|_| auto))
+    })
+    .await
+}
+fn check_later(root: PathBuf, auto: bool) {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        match check(&root, auto).await {
+            Ok(Some(rel)) => {
+                if let Err(e) = start(root, rel, "自動更新") {
+                    eprintln!("Tela 自動更新先跳過：{e}");
+                }
+            }
+            Ok(None) => {}
+            // 連不上 GitHub 不吵使用者：明天再問（checked 沒更新就是下次開頁再試）
+            Err(e) => eprintln!("Tela 官方版本檢查：{e}"),
+        }
+        CHECKING.store(false, Ordering::SeqCst);
+    });
+}
+/// 背景下載官方發行檔（進下載清單，可續傳、核對 SHA256），等沒在拍攝時換上；已經在換就拒絕
+fn start(root: PathBuf, rel: Release, why: &str) -> Result<(), String> {
+    {
+        let mut e = ENGINE.lock().unwrap();
+        if e.is_some() {
+            return Err("Tela 正在下載或換版".into());
+        }
+        *e = Some(format!("{why}：下載 Tela {}（約 {:.1} GB）", rel.tag, rel.size as f64 / 1e9));
+    }
+    *NOTE.lock().unwrap() = None;
+    /// 不管怎麼結束（含 panic），都把「進行中」和換版鎖清掉，不然導演台會一直卡在下載中
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SWAP.store(false, Ordering::SeqCst);
+            *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+    tokio::spawn(async move {
+        let _reset = Reset;
+        let dl = root.join("_dl");
+        let zip = dl.join(format!("{}-{}", rel.tag, crate::tela::ASSET));
+        let r = async {
+            fs::create_dir_all(&dl).await.map_err(|e| e.to_string())?;
+            // 上次下載完、換版失敗留下的壓縮檔：大小和 SHA256 都對就不重新下載
+            let (z, n, h) = (zip.clone(), rel.size, rel.sha256.clone());
+            let have = blocking(move || {
+                std::fs::metadata(&z).is_ok_and(|m| m.len() == n) && crate::setup::sha256_file(&z).is_ok_and(|g| g.eq_ignore_ascii_case(&h))
+            })
+            .await;
+            if !have {
+                super::api_models::download_wait(rel.url.clone(), zip.clone(), rel.size, Some(rel.sha256.clone())).await?;
+            }
+            *ENGINE.lock().unwrap() = Some(format!("等拍攝結束後換上 Tela {}", rel.tag));
+            loop {
+                {
+                    let active = ACTIVE.lock().unwrap();
+                    if active.is_none() {
+                        SWAP.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            *ENGINE.lock().unwrap() = Some(format!("換上 Tela {}", rel.tag));
+            let (r, z, t) = (root.clone(), zip.clone(), rel.tag.clone());
+            blocking(move || crate::tela::install(&r, &z, &t)).await
+        }
+        .await;
+        // 官方壓縮檔是程式自己下載的暫存：裝好就刪；失敗留著（下次接著下載或重新核對）
+        match r {
+            Ok(_) => {
+                let _ = fs::remove_file(&zip).await;
+                let _ = fs::remove_dir(&dl).await;
+                note(if rel.tag == crate::tela::PIN_TAG {
+                    format!("已裝好 Tela {}", rel.tag)
+                } else {
+                    format!("已換上 Tela {}，第一次拍攝會確認跟模型相容（失敗會自動退回上一版重拍）", rel.tag)
+                });
+            }
+            Err(e) => note(format!("Tela {} 沒換成：{e}", rel.tag)),
+        }
+    });
+    Ok(())
+}
+/// 導演台的引擎按鈕：install（裝精靈同一版）、update（換官方最新版）、rollback（退回上一版）、check（現在問官方）、auto（開關自動更新）
+pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>) -> ApiResult {
+    let root = root(&app);
+    match b["action"].as_str().unwrap_or("") {
+        "install" => {
+            if crate::tela::exe(&root).is_file() {
+                return Err(bad("Tela 已經裝好了"));
+            }
+            start(root, crate::tela::pinned(), "安裝").map_err(bad)?;
+        }
+        "update" => {
+            let rel = check(&root, false).await.map_err(bad)?;
+            let r = root.clone();
+            let st = blocking(move || crate::tela::load(&r)).await;
+            let latest = st.latest.filter(|l| st.version.as_deref().is_some_and(|v| crate::tela::newer(&l.tag, v)));
+            let rel = rel.or(latest).ok_or_else(|| bad("已經是官方最新版"))?;
+            start(root, rel, "手動更新").map_err(bad)?;
+        }
+        "rollback" => {
+            if ENGINE.lock().unwrap().is_some() || ACTIVE.lock().unwrap().is_some() {
+                return Err(bad("正在拍攝或換版，等一下再退回"));
+            }
+            let s = blocking(move || crate::tela::rollback(&root, false)).await.map_err(bad)?;
+            note(format!("已退回 Tela {}", s.version.unwrap_or_default()));
+        }
+        "check" => {
+            check(&root, false).await.map_err(bad)?;
+        }
+        "auto" => {
+            let on = b["auto"].as_bool().ok_or_else(|| bad("auto 要給 true 或 false"))?;
+            blocking(move || {
+                let mut s = crate::tela::load(&root);
+                s.auto = on;
+                crate::tela::save(&root, &s)
+            })
+            .await
+            .map_err(internal)?;
+        }
+        _ => return Err(bad("action 要是 install、update、rollback、check 或 auto")),
+    }
+    Ok(Json(status(&app).await).into_response())
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,7 +302,7 @@ async fn run(c: &mut Command, stage: &str) -> Result<(), String> {
     }
     Ok(())
 }
-async fn render(root: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot) -> Result<(), String> {
+async fn render(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot) -> Result<(), String> {
     let tmp = tempfile::Builder::new()
         .prefix("media-")
         .tempdir_in(dir)
@@ -179,9 +336,11 @@ async fn render(root: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot) -> R
         )
         .await?;
     }
-    let mut c = cmd(&root.join(BIN), wd);
-    c.env("TELA_MODELS", root.join("models"))
-        .env("TEMP", wd)
+    let mut c = cmd(&crate::tela::exe(root), wd);
+    for (k, v) in crate::tela::model_env(root, models) {
+        c.env(k, v);
+    }
+    c.env("TEMP", wd)
         .env("TMP", wd)
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
@@ -275,10 +434,51 @@ async fn render(root: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot) -> R
         .await
         .map_err(|e| e.to_string())
 }
+/// 拍一次（可以停、最多兩小時）
+async fn take(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot, cancel: &CancellationToken) -> Result<(), String> {
+    tokio::select! {
+        _ = cancel.cancelled() => Err("拍攝已停止".into()),
+        _ = tokio::time::sleep(Duration::from_secs(7200)) => Err("拍攝逾時".into()),
+        r = render(root, models, dir, input, ff, s) => r,
+    }
+}
+/// 目前版本還沒拍成功過、又有上一版：退回上一版（目前版本記成不相容）。回傳 (退掉的版本, 退回的版本)
+async fn fall_back(root: &Path) -> Option<(String, String)> {
+    let r = root.to_path_buf();
+    blocking(move || {
+        let s = crate::tela::load(&r);
+        if s.verified || !crate::tela::exe_in(&r.join("bin.prev")).is_file() {
+            return None;
+        }
+        let bad_tag = s.version.clone()?;
+        let back = crate::tela::rollback(&r, true).ok()?;
+        Some((bad_tag, back.version.unwrap_or_default()))
+    })
+    .await
+}
+/// 拍完記結果：成功＝目前版本相容；退回後重拍也失敗＝問題不在版本，把退掉的版本從 skip 拿掉（之後自動更新會再試）
+async fn settle(root: &Path, ok: bool, fell: Option<String>) {
+    let r = root.to_path_buf();
+    let _ = blocking(move || {
+        let mut s = crate::tela::load(&r);
+        if ok && s.verified && fell.is_none() {
+            return Ok(());
+        }
+        if ok {
+            s.verified = true;
+        } else if let Some(t) = fell {
+            s.skip.retain(|x| x != &t);
+        } else {
+            return Ok(());
+        }
+        crate::tela::save(&r, &s)
+    })
+    .await;
+}
 pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult {
     s.validate().map_err(bad)?;
-    let root = root(&app);
-    if !missing(&root).is_empty() {
+    let (root, models) = (root(&app), models(&app));
+    if !crate::tela::missing(&root, &models).is_empty() {
         return Err(bad("缺少 Tela 或模型"));
     }
     let ff = crate::studio::tools(&app.paths.data)
@@ -305,6 +505,9 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
         if active.is_some() {
             return Err(bad("另一鏡正在拍攝"));
         }
+        if SWAP.load(Ordering::SeqCst) {
+            return Err(bad("Tela 正在換版，約一分鐘後再拍"));
+        }
         std::fs::create_dir(&dir).map_err(|_| bad("無法建立工作目錄或識別碼重複"))?;
         std::fs::write(
             dir.join("shot.json"),
@@ -315,11 +518,22 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
     }
     let ticket = s.ticket.clone();
     tokio::spawn(async move {
-        let result = tokio::select! {
-        _=cancel.cancelled()=>Err("拍攝已停止".into()),
-        _=tokio::time::sleep(Duration::from_secs(7200))=>Err("拍攝逾時".into()),
-        r=render(&root,&dir,&input,&ff,&s)=>r,
-        };
+        let mut result = take(&root, &models, &dir, &input, &ff, &s, &cancel).await;
+        // 自動換上的新版還沒拍成功過就失敗：退回上一版重拍一次。舊版成功＝新版跟模型不相容（留在 skip），舊版也失敗＝不是版本的問題
+        let mut fell = None;
+        if result.is_err() && !cancel.is_cancelled() {
+            if let Some((bad_tag, back)) = fall_back(&root).await {
+                note(format!("Tela {bad_tag} 拍攝失敗，已退回 {back} 重拍"));
+                result = take(&root, &models, &dir, &input, &ff, &s, &cancel).await;
+                note(if result.is_ok() {
+                    format!("Tela {bad_tag} 跟目前的模型不相容，已退回 {back}（之後不再自動裝 {bad_tag}）")
+                } else {
+                    format!("退回 {back} 重拍也失敗：問題不在 Tela 版本，請看任務目錄的 render.log")
+                });
+                fell = Some(bad_tag);
+            }
+        }
+        settle(&root, result.is_ok(), fell).await;
         if let Err(e) = result {
             let _ = fs::write(dir.join("error.txt"), e).await;
         }

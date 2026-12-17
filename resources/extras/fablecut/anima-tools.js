@@ -85,6 +85,7 @@ const DANGER = [
   [/^\/api\/trash\/empty$/, "把回收區永久清空，救不回來"],
   [/^\/api\/reset(\/undo)?$/, "恢復原廠／復原（整個資料搬走）"],
   [/^\/api\/gallery\/prune_missing$/, "把檔案不見的紀錄從圖庫拿掉"],
+  [/^\/api\/gallery\/clean$/, "把符合條件的未收藏圖移到回收區"],
   [/\/delete$/, "刪除"],
   [/^\/api\/jobs\/clear$/, "清除任務紀錄"],
   [/^\/api\/clear_queue$/, "清空等待中的任務"],
@@ -137,6 +138,9 @@ function isHardDanger(method, p, body) {
     const a = body && body.action;
     return a === "trash" || a === "purge";
   }
+  if (p === "/api/gallery/clean") {
+    return !(body && body.dry_run === true);
+  }
   if (/^\/api\/train\/[^/]+\/(start|quote)$/.test(p)) {
     const target = body && body.target;
     return !!(target && target !== "local") || p.endsWith("/quote");
@@ -150,6 +154,9 @@ function danger(method, p, body, trustLocal = false) {
   if (p === "/api/images/batch") {
     const a = body && body.action;
     return a === "trash" ? "把圖移到回收區" : a === "purge" ? "永久刪除圖片，救不回來" : null;
+  }
+  if (p === "/api/gallery/clean") {
+    return body && body.dry_run === true ? null : "把符合條件的未收藏圖移到回收區";
   }
   const hit = DANGER.find(([re]) => re.test(p));
   if (!hit) return null;
@@ -399,12 +406,15 @@ const TOOLS = [
   {
     name: "anima_gallery",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: "搜尋圖庫（最新的在前）：q 搜提示詞、mode（txt2img／img2img／video…；comic＝漫畫台的整頁）、model、family、lora、fav、from／to（Unix 秒）、trash（回收區）、album（相簿編號或名稱，只看那本）。回傳精簡清單：編號、時間、模式、尺寸、提示詞開頭、想法、我的最愛。要看圖用 anima_image。",
+    description: "搜尋圖庫（最新的在前）：q 搜提示詞、mode（txt2img／img2img／video…；comic＝漫畫台的整頁）、model、family、lora、fav（true＝只看 ★ 收藏、false＝只看未收藏）、flag（0＝一般、1＝待刪標記）、unclassified（true＝只看未分進任何相簿的圖）、from／to（Unix 秒）、trash（回收區）、album（相簿編號或名稱，只看那本）。回傳精簡清單：編號、時間、模式、尺寸、提示詞開頭、想法、我的最愛、待刪標記、抽卡堆 batch_id、來源圖 parent_id、是否有譜系 has_lineage。要看圖用 anima_image。",
     inputSchema: {
       type: "object",
       properties: {
         q: { type: "string" }, mode: { type: "string" }, model: { type: "string" }, family: { type: "string" }, lora: { type: "string" },
-        fav: { type: "boolean" }, trash: { type: "boolean" }, from: { type: "number" }, to: { type: "number" },
+        fav: { type: "boolean", description: "true＝只看 ★ 收藏；false＝只看未收藏；不帶＝全部" },
+        flag: { type: "integer", enum: [0, 1], description: "0＝一般；1＝待刪標記；不帶＝全部" },
+        unclassified: { type: "boolean", description: "true＝只看未分進任何相簿的圖" },
+        trash: { type: "boolean" }, from: { type: "number" }, to: { type: "number" },
         sort: { type: "string", description: "new（預設）／old…" }, limit: { type: "integer", description: "預設 20，最多 100" }, offset: { type: "integer" },
         album: { type: ["string", "integer"], description: "只看這本相簿（編號或名稱）" },
       },
@@ -584,9 +594,13 @@ async function call(name, a) {
     }
     case "anima_gallery": {
       const album = a.album === undefined || a.album === "" ? undefined : await albumId(a.album);
+      const fav = a.fav === true ? 1 : a.fav === false ? 0 : undefined;
+      const flag = a.flag === 0 || a.flag === 1 ? a.flag : undefined;
       const r = await api("GET", "/api/gallery" + qs({
         album,
-        q: a.q, mode: a.mode, model: a.model, family: a.family, lora: a.lora, fav: a.fav ? 1 : undefined, trash: a.trash ? 1 : undefined,
+        q: a.q, mode: a.mode, model: a.model, family: a.family, lora: a.lora, fav, flag,
+        unclassified: a.unclassified ? 1 : undefined,
+        trash: a.trash ? 1 : undefined,
         from: a.from, to: a.to, sort: a.sort, limit: Math.min(a.limit || 20, 100), offset: a.offset,
       }));
       return json({
@@ -594,7 +608,11 @@ async function call(name, a) {
         items: (r.items || []).map((x) => ({
           id: x.id, time: x.created ? new Date(x.created * 1000).toLocaleString("zh-TW", { hour12: false }) : undefined,
           mode: x.mode, size: x.width && `${x.width}x${x.height}`, prompt: String(x.prompt || "").slice(0, 120),
-          idea: x.idea || undefined, fav: x.fav ? true : undefined, missing: x.missing || undefined,
+          idea: x.idea || undefined, fav: x.fav ? true : undefined, flag: x.flag,
+          batch_id: x.batch_id || undefined,
+          parent_id: x.parent_id ?? undefined,
+          has_lineage: x.has_lineage || undefined,
+          missing: x.missing || undefined,
         })),
       });
     }

@@ -240,8 +240,33 @@ impl Civitai {
         if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("SHA256 格式不對".into());
         }
-        let url = format!("{API}/model-versions/by-hash/{sha256}");
-        let r = self.authed(self.http.get(&url)).timeout(Duration::from_secs(40)).send().await.map_err(|e| net_err(e, &url))?;
+        self.version_by_any_hash(sha256).await
+    }
+
+    /// 支援 AutoV2（10 碼）與 SHA256（64 碼）雜湊查 Civitai 版本（讀圖片參數自動找 LoRA 用）
+    pub async fn version_by_any_hash(&self, hash: &str) -> Result<Option<Value>, String> {
+        let h = hash.trim();
+        if !(8..=64).contains(&h.len()) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("雜湊格式不對".into());
+        }
+        let url = format!("{API}/model-versions/by-hash/{h}");
+        let r = self.authed(self.http.get(&url)).timeout(Duration::from_secs(25)).send().await.map_err(|e| net_err(e, &url))?;
+        if r.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            return Err(format!("Civitai 回應 {}", r.status().as_u16()));
+        }
+        r.json().await.map(Some).map_err(|e| net_err(e, &url))
+    }
+
+    /// 依版本編號查 Civitai 模型版本（C 站圖裡附帶 Civitai resources.modelVersionId 用）
+    pub async fn version_by_id(&self, version_id: i64) -> Result<Option<Value>, String> {
+        if version_id <= 0 {
+            return Ok(None);
+        }
+        let url = format!("{API}/model-versions/{version_id}");
+        let r = self.authed(self.http.get(&url)).timeout(Duration::from_secs(25)).send().await.map_err(|e| net_err(e, &url))?;
         if r.status().as_u16() == 404 {
             return Ok(None);
         }

@@ -579,16 +579,30 @@ pub fn url_input_name(url: &str) -> String {
 // 從官網首頁找出正在用的 5 個前端檔，套上跟 tools\posewear_vendor.py 同義的替換規則（寫法照上線版）。
 // 每條規則都要剛好命中規定的次數；有一條不對就回 Err（帶規則名稱），整套退回安裝檔內建版。
 
-/// 會同步的前端檔（網址 /api/posewear/front/file/<名稱> 只收這幾個）
-pub const FRONT_FILES: [&str; 5] = ["app.js", "studio.js", "extras.js", "zip.js", "style.css"];
+/// 會同步的前端檔（網址 /api/posewear/front/file/<名稱> 只收這幾個；對應 PoseWear v1.6+ 的 16 支 defer 模組＋style.css）
+pub const FRONT_FILES: [&str; 17] = [
+    "i18n.js",
+    "catalog.js",
+    "references.js",
+    "palette.js",
+    "app.js",
+    "sketch.js",
+    "command-palette.js",
+    "compare.js",
+    "zip.js",
+    "extras.js",
+    "image-providers.js",
+    "board-export.js",
+    "recipes.js",
+    "canvas.js",
+    "studio.js",
+    "history.js",
+    "style.css",
+];
 /// 單檔上限 2MB
 pub const FRONT_MAX: usize = 2 * 1024 * 1024;
-/// 工作台「交出整套」：把 studio.js 的 `window.WB={` 換成這段（tools\posewear_vendor.py 讀同一個檔）
+/// 工作台「交出整套」：把 studio.js 的 `window.WB = {`（或 `window.WB={`）換成這段（tools\posewear_vendor.py 讀同一個檔）
 pub const BUNDLE_JS: &str = include_str!("../../resources/share/posewear_bundle.js.txt");
-
-/// studio.js 的 loadImg：網址圖加 crossOrigin（tools\posewear_vendor.py 用同一組字串）
-const LOADIMG_OLD: &str = "function loadImg(src){return new Promise((r,j)=>{const i=new Image();";
-const LOADIMG_NEW: &str = "function loadImg(src){return new Promise((r,j)=>{const i=new Image();if(/^https?:/.test(src))i.crossOrigin='anonymous';";
 
 /// 網址裡的檔名 → 白名單裡的名稱；其他一律 None
 pub fn front_name(s: &str) -> Option<&'static str> {
@@ -602,7 +616,7 @@ pub fn front_url_ok(url: &str) -> bool {
 
 /// 官網首頁 → {"app.js": "assets/app.<雜湊>.js", …, "style.css": "assets/style.<雜湊>.css"}；少一個就 Err
 pub fn front_assets(index_html: &str) -> Result<HashMap<String, String>, String> {
-    let re = Regex::new(r"/assets/(app|studio|extras|zip|style)\.[0-9a-f]+\.(js|css)").expect("regex");
+    let re = Regex::new(r"/assets/([a-z0-9-]+)\.[0-9a-f]+\.(js|css)").expect("regex");
     let mut m = HashMap::new();
     for c in re.captures_iter(index_html) {
         let name = format!("{}.{}", &c[1], &c[2]);
@@ -625,6 +639,15 @@ fn front_rep(text: &str, old: &str, new: &str, ok: &[usize], rule: &str) -> Resu
     Ok(text.replace(old, new))
 }
 
+fn front_rep_re(text: &str, pattern: &str, new: &str, ok: &[usize], rule: &str) -> Result<String, String> {
+    let re = Regex::new(pattern).expect("regex");
+    let n = re.find_iter(text).count();
+    if !ok.contains(&n) {
+        return Err(format!("{rule}（預期 {ok:?} 處，找到 {n} 處）"));
+    }
+    Ok(re.replace_all(text, regex::NoExpand(new)).into_owned())
+}
+
 /// 套上這個檔的全部替換規則；任何一條次數不對就 Err，訊息帶規則名稱
 pub fn front_patch(name: &str, text: &str) -> Result<String, String> {
     match name {
@@ -639,16 +662,17 @@ pub fn front_patch(name: &str, text: &str) -> Result<String, String> {
                 }
                 t = re.replace(&t, format!("'/api/posewear/spa/{d}'").as_str()).into_owned();
             }
-            let re = Regex::new(r"const AH='[^']*';").expect("regex");
-            let n = re.find_iter(&t).count();
-            if n != 1 {
-                return Err(format!("app.js：圖片主機 AH（預期 1 處，找到 {n} 處）"));
-            }
-            t = re.replace(&t, format!("const AH='{PWIMG}';").as_str()).into_owned();
-            t = front_rep(
+            t = front_rep_re(
                 &t,
-                "const orig=it=>it.ext?'':((AH||'/')+(it.angles?it.angles[it.ai].o:it.o));",
-                "const orig=it=>{if(it.ext)return'';const o=it.angles?it.angles[it.ai].o:it.o;return o.startsWith('http')?o:(AH||'/')+o};",
+                r"const AH\s*=\s*'[^']*';",
+                &format!("const AH='{PWIMG}';"),
+                &[1],
+                "app.js：圖片主機 AH",
+            )?;
+            t = front_rep_re(
+                &t,
+                r"const orig\s*=\s*it\s*=>\s*\(?it\.ext\s*\?\s*''\s*:\s*\(\(AH\s*\|\|\s*'/'\)\s*\+\s*\(it\.angles\s*\?\s*it\.angles\[it\.ai\]\.o\s*:\s*it\.o\)\)\)?;",
+                "const orig = it => { if (it.ext) return ''; const o = it.angles ? it.angles[it.ai].o : it.o; return o.startsWith('http') ? o : (AH || '/') + o; };",
                 &[1],
                 "app.js：原圖網址 orig",
             )?;
@@ -656,11 +680,36 @@ pub fn front_patch(name: &str, text: &str) -> Result<String, String> {
             front_rep(&t, "register('/sw.js')", "register('sw.js')", &[0, 1], "app.js：Service Worker")
         }
         "studio.js" => {
-            let t = front_rep(text, "window.WB={", BUNDLE_JS.trim_end(), &[1], "studio.js：交出整套 WB.bundle")?;
+            if !text.contains("#wbShowStyles") || !text.contains("#wbRatios") {
+                return Err("studio.js：與內建 HTML 結構不同步（缺少 #wbShowStyles／#wbRatios）".into());
+            }
+            let t = front_rep_re(text, r"window\.WB\s*=\s*\{", BUNDLE_JS.trim_end(), &[1], "studio.js：交出整套 WB.bundle")?;
             // 人像（posewear.pages.dev/r/…）在繪匣裡是跨網域：不設 crossOrigin，畫進 canvas 後 toBlob 會丟 SecurityError（「人像加载失败」）
-            front_rep(&t, LOADIMG_OLD, LOADIMG_NEW, &[1], "studio.js：跨網域圖片 loadImg")
+            front_rep_re(
+                &t,
+                r"function loadImg\(src\)\s*\{\s*return new Promise\(\((?:resolve|r),\s*(?:reject|j)\)\s*=>\s*\{\s*const (?:img|i)\s*=\s*new Image\(\);",
+                "function loadImg(src) {\n    return new Promise((resolve, reject) => {\n      const img = new Image();\n      if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';",
+                &[1],
+                "studio.js：跨網域圖片 loadImg",
+            )
         }
-        "extras.js" | "zip.js" | "style.css" => Ok(text.to_string()),
+        "board-export.js" => {
+            // 參考拼圖匯出／複製在繪匣裡是跨網域：不設 crossOrigin 會汙染 canvas 導致「匯出參考拼圖失敗」
+            front_rep_re(
+                text,
+                r"if\s*\(!src\)\s*return resolve\(null\);",
+                "if (!src) return resolve(null);\n      if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';",
+                &[1],
+                "board-export.js：跨網域圖片 crossOrigin",
+            )
+        }
+        "style.css" => {
+            if !text.contains(".wb-icon") || !text.contains(".style-art") {
+                return Err("style.css：缺少新版畫板樣式 .wb-icon／.style-art（與內建 HTML 不同步）".into());
+            }
+            Ok(text.to_string())
+        }
+        n if front_name(n).is_some() => Ok(text.to_string()),
         _ => Err(format!("不認得的前端檔：{name}")),
     }
 }
@@ -903,22 +952,40 @@ mod tests {
     }
 
     #[test]
-    fn front_assets_finds_all_five() {
+    fn front_assets_finds_all() {
         let m = front_assets(&front_fixture("index.html")).unwrap();
-        assert_eq!(m.len(), 5);
-        assert_eq!(m["app.js"], "assets/app.d529c13529.js");
-        assert_eq!(m["style.css"], "assets/style.54f8c037a9.css");
+        assert_eq!(m.len(), FRONT_FILES.len());
+        assert!(m["app.js"].starts_with("assets/app.") && m["app.js"].ends_with(".js"));
+        assert!(m["canvas.js"].starts_with("assets/canvas.") && m["canvas.js"].ends_with(".js"));
+        assert!(m["compare.js"].starts_with("assets/compare.") && m["compare.js"].ends_with(".js"));
+        assert!(m["style.css"].starts_with("assets/style.") && m["style.css"].ends_with(".css"));
         for n in FRONT_FILES {
             assert!(m.contains_key(n), "{n}");
         }
         let e = front_assets(r#"<script src="/assets/app.d529c13529.js">"#).unwrap_err();
-        assert!(e.contains("studio.js"), "{e}");
+        assert!(e.contains("首頁：找不到"), "{e}");
     }
 
     #[test]
     fn front_patch_fixture_all_ok() {
         for n in FRONT_FILES {
             let t = front_fixture(n);
+            // 12/18 官網部署尚未含 069d394 新版 #wbShowStyles/.wb-icon：守衛必須拒收，退回內建版避免破版
+            if n == "style.css" {
+                assert!(front_patch(n, &t).unwrap_err().contains(".wb-icon"));
+                let compat = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/posewear/style.css")).unwrap();
+                assert!(front_patch(n, &compat).is_ok());
+                continue;
+            }
+            if n == "studio.js" {
+                assert!(front_patch(n, &t).unwrap_err().contains("#wbShowStyles"));
+                let compat = format!("{t}\n// #wbShowStyles #wbRatios");
+                let out = front_patch(n, &compat).unwrap();
+                assert!(out.contains("window.WB={bundle:async()=>{"));
+                assert_eq!(out.matches("window.WB={").count(), 1);
+                assert!(out.contains("if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';"));
+                continue;
+            }
             let out = front_patch(n, &t).unwrap_or_else(|e| panic!("{n}: {e}"));
             assert!(out.len() <= FRONT_MAX + 4096);
             if n == "app.js" {
@@ -927,14 +994,11 @@ mod tests {
                 }
                 assert!(!out.contains("/assets/"));
                 assert!(out.contains("const AH='https://pwimg.0vo.pro/';"));
-                assert!(out.contains("return o.startsWith('http')?o:(AH||'/')+o"));
+                assert!(out.contains("return o.startsWith('http') ? o : (AH || '/') + o"));
                 assert!(out.contains("register('sw.js')"));
             }
-            if n == "studio.js" {
-                assert!(out.contains("window.WB={bundle:async()=>{"));
-                assert_eq!(out.matches("window.WB={").count(), 1);
-                // 人像在繪匣裡是跨網域，沒有 crossOrigin 會汙染 canvas、toBlob 丟 SecurityError（「人像加载失败」）
-                assert!(out.contains("const i=new Image();if(/^https?:/.test(src))i.crossOrigin='anonymous';"));
+            if n == "board-export.js" {
+                assert!(out.contains("if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';"));
             }
         }
     }
@@ -944,13 +1008,15 @@ mod tests {
         let app = front_fixture("app.js").replace("const AH='https://pwimg.0vo.pro/';", "");
         let e = front_patch("app.js", &app).unwrap_err();
         assert!(e.contains("AH"), "{e}");
-        let st = front_fixture("studio.js").replace("window.WB={", "window.WB = {");
+        let st_compat = format!("{}\n// #wbShowStyles #wbRatios", front_fixture("studio.js"));
+        let st = st_compat.replace("window.WB = {", "window.WBOX = {");
         let e = front_patch("studio.js", &st).unwrap_err();
         assert!(e.contains("WB.bundle"), "{e}");
-        let st = front_fixture("studio.js").replace("function loadImg(src)", "function loadImage(src)");
+        let st = st_compat.replace("function loadImg(src)", "function loadImage(src)");
         assert!(front_patch("studio.js", &st).unwrap_err().contains("loadImg"));
-        let app = front_fixture("app.js").replacen("'/assets/poses.2383bf449f.json'", "'x'", 1);
-        assert!(front_patch("app.js", &app).unwrap_err().contains("poses"));
+        assert!(front_patch("board-export.js", "function loadImage() {}").unwrap_err().contains("crossOrigin"));
+        let app_no_poses = Regex::new(r"'/assets/poses\.[0-9a-f]+\.json'").unwrap().replace(&front_fixture("app.js"), "'x'").into_owned();
+        assert!(front_patch("app.js", &app_no_poses).unwrap_err().contains("poses"));
         // 上游 src 的寫法（AH 空字串、沒有 Service Worker 絕對路徑）也要能套
         let app = front_fixture("app.js").replace("const AH='https://pwimg.0vo.pro/';", "const AH='';").replace("register('/sw.js')", "register(x)");
         assert!(front_patch("app.js", &app).unwrap().contains("const AH='https://pwimg.0vo.pro/';"));

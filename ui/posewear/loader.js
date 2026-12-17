@@ -5,7 +5,11 @@
 // 角落一行顯示目前跑的是哪一版，旁邊「檢查官網更新」強制重抓。
 (function () {
   "use strict";
-  const ORDER = ["app", "zip", "extras", "studio"];
+  const ORDER = [
+    "i18n", "catalog", "references", "palette", "app", "sketch",
+    "command-palette", "compare", "zip", "extras", "image-providers",
+    "board-export", "recipes", "canvas", "studio", "history",
+  ];
   const FILE = "/api/posewear/front/file/";
   const FLAG = "pw-front-bad"; // sessionStorage：這一版官網程式出過錯（值＝它的 app.js 路徑）
 
@@ -21,8 +25,8 @@
   /** 角落那一行字；fell＝官網版剛出錯、退回內建 */
   function label(st, tw, fell) {
     const T = tw
-      ? { live: "衣姿：官網最新版", cache: "衣姿：官網版（舊快取，連不上官網）", built: "衣姿：內建版", changed: "官網改版了，暫時用內建版本", bad: "官網版出錯，暫時用內建版本" }
-      : { live: "衣姿：官网最新版", cache: "衣姿：官网版（旧缓存，连不上官网）", built: "衣姿：内置版", changed: "官网改版了，暂时用内置版本", bad: "官网版出错，暂时用内置版本" };
+      ? { live: "PoseWear：官網最新版", cache: "PoseWear：官網版（舊快取，連不上官網）", built: "PoseWear：內建版", changed: "官網改版了，暫時用內建版本", bad: "官網版出錯，暫時用內建版本" }
+      : { live: "PoseWear：官网最新版", cache: "PoseWear：官网版（旧缓存，连不上官网）", built: "PoseWear：内置版", changed: "官网改版了，暂时用内置版本", bad: "官网版出错，暂时用内置版本" };
     const b = st?.builtin ? ` ${st.builtin}` : "";
     if (fell) return `${T.built}${b}・${T.bad}`;
     if (st?.source === "live") return `${T.live} ${ver(st)}`;

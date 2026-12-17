@@ -70,14 +70,29 @@
 
   // 試穿工作台：生成鍵（#wbGo）旁邊「➜ 交給繪匣」，把整套原圖（人物、服裝、姿勢、表情）連同提示詞送到生成頁的多圖參考
   // （2026-11-22，設計：docs\superpowers\specs\2026-11-22-posewear-handoff-live-sync-design.md；WB.bundle 是搬家／同步時替換進 studio.js 的）
-  const HL = tw ? { go: "➜ 交給繪匣", tip: "整套原圖和提示詞送到繪匣生成頁的多圖參考（不用 API 金鑰，用本機模型畫）", busy: "整理中…", none: "這一版的工作台沒有「交出整套」" }
-    : { go: "➜ 交给绘匣", tip: "整套原图和提示词送到绘匣生成页的多图参考（不用 API 密钥，用本机模型画）", busy: "整理中…", none: "这一版的工作台没有「交出整套」" };
+  if (!document.getElementById("pdBridgeCss")) {
+    const st = document.createElement("style");
+    st.id = "pdBridgeCss";
+    st.textContent = `
+      body.studio #workspaceDock { display: none !important; }
+      .st-l .sh { gap: 4px 6px; }
+      .st-l .lnk, .st-l .upload-link { padding-inline: 8px; font-size: 11.5px; white-space: nowrap; }
+      .st-r .gobar { display: flex; flex-direction: column; gap: 6px; padding: 10px var(--panel-pad, 18px) 12px; }
+      .st-r .gobar .pd-handoff { width: 100%; min-height: 42px; border-radius: 12px; font-weight: 700; font-size: 14px; background: #e87a24; color: #fff; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 10px rgba(232,122,36,.28); }
+      .st-r .gobar .pd-handoff:hover { filter: brightness(1.08); }
+      .st-r .gobar .pd-handoff:disabled { opacity: .65; cursor: wait; }
+      .st-r .gobar #wbGo { min-height: 36px; opacity: .78; }
+    `;
+    document.head.appendChild(st);
+  }
+  const HL = tw ? { go: "➜ 交給繪匣（本機生成）", tip: "整套原圖和提示詞送到繪匣生成頁的多圖參考（不用 API 金鑰，用本機模型畫）", busy: "整理素材中…", none: "這一版的工作台沒有「交出整套」" }
+    : { go: "➜ 交给绘匣（本机生成）", tip: "整套原图和提示词送到绘匣生成页的多图参考（不用 API 密钥，用本机模型画）", busy: "整理素材中…", none: "这一版的工作台没有「交出整套」" };
   function addHandoff() {
     const go = document.getElementById("wbGo");
     if (!go || go.parentElement.querySelector(".pd-handoff")) return;
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "pd-handoff ghost";
+    b.className = "pd-handoff";
     b.textContent = HL.go;
     b.title = HL.tip;
     b.onclick = async () => {
@@ -94,7 +109,7 @@
         b.textContent = HL.go;
       }
     };
-    go.after(b);
+    go.before(b);
   }
   addHandoff();
   const bar = document.getElementById("wbGo")?.parentElement;

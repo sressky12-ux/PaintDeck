@@ -646,8 +646,20 @@ pub async fn exec(app: &Shared, cx: &Ctx<'_>, tool: &str, args: &Value, token: &
         }
         "trash" => {
             let r = call_api(app, "POST", "/api/images/batch", &json!({}), &json!({"action": "trash", "ids": args["ids"]})).await?;
-            out.text = format!("Moved {} image(s) to the recycle bin. {}", r["count"], if tx(&r["error"]).is_empty() { String::new() } else { format!("Some failed: {}", tx(&r["error"])) });
-            out.zh = format!("{} 張移到回收區了", r["count"]);
+            let skipped = r["skipped"].as_u64().unwrap_or(0);
+            let mut text = format!("Moved {} image(s) to the recycle bin.", r["count"]);
+            if skipped > 0 {
+                text.push_str(&format!(" Skipped {skipped} ★ favorited (locked) image(s)."));
+            }
+            if !tx(&r["error"]).is_empty() {
+                text.push_str(&format!(" Some failed: {}", tx(&r["error"])));
+            }
+            out.text = text;
+            out.zh = if skipped > 0 {
+                format!("{} 張移到回收區了（跳過 {skipped} 張 ★ 收藏鎖定）", r["count"])
+            } else {
+                format!("{} 張移到回收區了", r["count"])
+            };
         }
         "guide" => {
             let name = tx(&args["name"]);

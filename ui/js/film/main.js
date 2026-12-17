@@ -1560,6 +1560,7 @@ async function compareTail(motion) {
   $("tailDialog").showModal();
 }
 import { settings, telaLength, telaPlan, snapshotRecipe } from "./recipe.js";
+import { showTela } from "./tela-setup.js";
 import { directing } from "./directing.js";
 const endpoint = "/api/film/tela";
 directing({project:()=>project,focus:()=>focusIndex,select,change,api,endpoint,action,videos,grab,flushPrompt});
@@ -1585,11 +1586,7 @@ function showSettings(s) {
   $("netFrames").textContent = (s.motion ? "扣除 22 格動作，" : "") + "成片 " + s.length + " 格 · " + (s.length/fps).toFixed(3) + " 秒";
   $("totalFrames").disabled = !!s.asset || !!s.retakeWindow;
   $("reuseRecipe").disabled = !s.assets?.find(a=>a.id===s.asset)?.recipe;
-  if (tela && !$("telaStatus").textContent) {
-    $("telaStatus").textContent = "正在偵測本機…";
-    api(endpoint).then(r=> $("telaStatus").textContent = r.available ? r.model+" · LCM" : "未安裝，可使用 ComfyUI。繪匣資料目錄下的 tela/ 需要 "+r.missing.join("、"))
-      .catch(()=> $("telaStatus").textContent = "此後端未提供 Tela");
-  }
+  if (tela && !$("telaStatus").textContent) showTela($("telaStatus"), $("telaEngine"));
 }
 function resizeShot(s,n) {
   const ranges=clips().filter(c=>c.id===s.id);

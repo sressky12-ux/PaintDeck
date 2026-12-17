@@ -94,7 +94,7 @@
             <summary>拍攝設定 · <span id="recipeLabel"></span></summary>
             <select id="engine" aria-label="生成引擎"><option value="comfy">ComfyUI · H3</option><option value="tela">Tela · 本機 INT4</option></select>
             <div id="telaFields" hidden>
-              <small id="telaStatus"></small>
+              <small id="telaStatus"></small><div id="telaEngine" class="tela-engine"></div>
               <label>原生尺寸<select id="nativeSize"><option>864x480</option><option selected>960x544</option><option>1344x768</option><option>1920x1088</option></select></label>
               <label>生成總格數<select id="totalFrames"></select></label><small id="netFrames"></small>
               <label>顯存預算（MB）<input id="vram" type="number" min="3000" max="24000" step="100" /></label>

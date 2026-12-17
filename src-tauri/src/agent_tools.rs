@@ -107,6 +107,7 @@ static DANGER: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"^/api/agent/cloud/(config|idle)$", "改雲端設定"),
         (r"^/api/runninghub/config$", "改 RunningHub 設定"),
         (r"^/api/gallery/prune_missing$", "把檔案不見的紀錄從圖庫拿掉"),
+        (r"^/api/gallery/clean$", "把符合條件的未收藏圖移到回收區"),
         (r"/delete$", "刪除"),
         (r"^/api/jobs/clear$", "清除任務紀錄"),
         (r"^/api/skills/(install|bind|remove)$", "安裝、綁定或移除外掛寫法"),
@@ -164,6 +165,7 @@ pub fn is_always_confirm(tool: &str, args: &Value, why: &str) -> bool {
             || p == "/api/jobs/clear"
             || p.ends_with("/images/remove")
             || p == "/api/gallery/prune_missing"
+            || (p == "/api/gallery/clean" && args["body"].get("dry_run").and_then(Value::as_bool) != Some(true))
             // 外接大模型測試會真的送一次請求（花 token）；跟 anima-tools.js 的 HARD_DANGER 對齊
             || p == "/api/agent/llm_api/test"
             || ["/api/llm/profile/test", "/api/llm/preset/test", "/api/llm/routes/test"].contains(&p)
@@ -199,6 +201,12 @@ pub fn api_level(method: &str, path: &str, body: &Value) -> (Level, &'static str
     }
     if path == "/api/images/batch" && tx(&body["action"]) == "trash" {
         return (Level::Confirm, "把圖移到回收區");
+    }
+    if path == "/api/gallery/clean" {
+        if body.get("dry_run").and_then(Value::as_bool) == Some(true) {
+            return (Level::Normal, "");
+        }
+        return (Level::Confirm, "把符合條件的未收藏圖移到回收區");
     }
     if m == "DELETE" {
         return (Level::Confirm, "刪除");
@@ -537,6 +545,9 @@ mod tests {
         assert_eq!(lv("POST", "/api/images/batch", json!({"action":"purge"})), Level::Forbidden);
         assert_eq!(lv("POST", "/api/images/batch", json!({"action":"trash"})), Level::Confirm);
         assert_eq!(lv("POST", "/api/images/batch", json!({"action":"fav"})), Level::Normal);
+        assert_eq!(lv("POST", "/api/gallery/clean", json!({"scope":"all_unfav","dry_run":true})), Level::Normal);
+        assert_eq!(lv("POST", "/api/gallery/clean", json!({"scope":"all_unfav","dry_run":false})), Level::Confirm);
+        assert_eq!(lv("POST", "/api/gallery/clean", json!({"scope":"all_unfav"})), Level::Confirm);
         assert_eq!(lv("POST", "/api/trash/empty", json!({})), Level::Forbidden);
         assert_eq!(lv("POST", "/api/settings", json!({})), Level::Confirm);
         assert_eq!(lv("POST", "/api/agent/say", json!({})), Level::Forbidden);

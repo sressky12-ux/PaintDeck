@@ -6,7 +6,7 @@ use crate::py::{dumps, now, or, truthy};
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{params, params_from_iter, Connection, ErrorCode, Params};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -99,7 +99,7 @@ fn lib_row(mut r: Row) -> Row {
 }
 
 /// 圖庫列表要的欄位（不含 params 全文）
-const COLS: &str = "id, filename, subfolder, mode, prompt, idea, seed, width, height, created, fav, trashed, \
+const COLS: &str = "id, filename, subfolder, mode, prompt, idea, seed, width, height, created, fav, flag, batch_id, parent_id, trashed, \
                     json_extract(params, '$.model') AS model, json_extract(params, '$.family') AS family";
 
 /// 圖庫查詢條件；date_from／date_to 是 Unix 秒數；sort：new／old／fav
@@ -107,7 +107,8 @@ const COLS: &str = "id, filename, subfolder, mode, prompt, idea, seed, width, he
 pub struct GalleryQuery {
     pub offset: i64,
     pub limit: i64,
-    pub fav: bool,
+    pub fav: Option<bool>,
+    pub flag: Option<i64>,
     pub mode: Option<String>,
     pub q: Option<String>,
     pub trash: bool,
@@ -119,6 +120,8 @@ pub struct GalleryQuery {
     pub sort: String,
     /// 只看某本相簿裡的圖（albums.id）
     pub album: Option<i64>,
+    /// 只看未分進任何相簿的圖
+    pub unclassified: bool,
 }
 
 impl Default for GalleryQuery {
@@ -126,7 +129,8 @@ impl Default for GalleryQuery {
         GalleryQuery {
             offset: 0,
             limit: 60,
-            fav: false,
+            fav: None,
+            flag: None,
             mode: None,
             q: None,
             trash: false,
@@ -137,8 +141,61 @@ impl Default for GalleryQuery {
             date_to: None,
             sort: "new".into(),
             album: None,
+            unclassified: false,
         }
     }
+}
+
+fn pos_i64(v: Option<&Value>) -> Option<i64> {
+    match v? {
+        Value::Number(n) => n.as_i64().filter(|&id| id > 0),
+        Value::String(s) => s.trim().parse::<i64>().ok().filter(|&id| id > 0),
+        _ => None,
+    }
+}
+
+fn parse_aw_from(s: &str) -> Option<i64> {
+    let mut rest = s;
+    while let Some(pos) = rest.find("aw_from_") {
+        let after = &rest[pos + "aw_from_".len()..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() && after[digits.len()..].starts_with(".png") {
+            if let Ok(id) = digits.parse::<i64>() {
+                if id > 0 {
+                    return Some(id);
+                }
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+/// 從生成參數推斷衍生來源圖編號（供進化譜系使用）
+pub fn infer_parent_id(params: &Value) -> Option<i64> {
+    if let Some(id) = pos_i64(params.get("_parent_id")).or_else(|| pos_i64(params.get("parent_id")))
+    {
+        return Some(id);
+    }
+    for key in ["init_image", "image", "first_frame"] {
+        if let Some(id) = params.get(key).and_then(Value::as_str).and_then(parse_aw_from) {
+            return Some(id);
+        }
+    }
+    if let Some(first_ref) = params
+        .get("refs")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
+        let candidate = first_ref
+            .as_str()
+            .or_else(|| first_ref.get("name").and_then(Value::as_str))
+            .or_else(|| first_ref.get("image").and_then(Value::as_str));
+        if let Some(id) = candidate.and_then(parse_aw_from) {
+            return Some(id);
+        }
+    }
+    pos_i64(params.get("comic").and_then(|c| c.get("from")))
 }
 
 pub struct Db {
@@ -198,7 +255,26 @@ fn key_of(v: &Value) -> String {
 
 impl Db {
     pub fn open(path: &Path) -> DbResult<Db> {
+        let existed_on_disk = path != Path::new(":memory:")
+            && path.metadata().map(|m| m.len() > 0).unwrap_or(false);
         let mut con = Connection::open(path)?;
+        let has_schema_ver = con
+            .query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some();
+        if existed_on_disk && !has_schema_ver {
+            let mut bak = path.as_os_str().to_os_string();
+            bak.push(".pre_g2.bak");
+            let bak = std::path::PathBuf::from(bak);
+            if !bak.exists() {
+                if let Err(e) = std::fs::copy(path, &bak) {
+                    eprintln!("圖庫 2.0 遷移備份失敗（{}）：{e}", bak.display());
+                }
+            }
+        }
         let had_lib = !columns(&con, "prompt_lib")?.is_empty();
         if had_lib {
             con.execute_batch(SCHEMA)?;
@@ -253,6 +329,113 @@ impl Db {
         if !columns(&con, "jobs")?.contains("started") {
             // 開始執行的時間：算每張花幾秒、預估剩餘時間
             con.execute("ALTER TABLE jobs ADD COLUMN started REAL", [])?;
+        }
+        // 圖庫 2.0 冪等 schema_version 遷移（v1：flag、batch_id；v2：parent_id、model_name、family_name、FTS5）
+        {
+            let tx = con.transaction()?;
+            let img_cols = columns(&tx, "images")?;
+            if !img_cols.contains("flag") {
+                tx.execute(
+                    "ALTER TABLE images ADD COLUMN flag INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            if !img_cols.contains("batch_id") {
+                tx.execute("ALTER TABLE images ADD COLUMN batch_id TEXT", [])?;
+            }
+            if !img_cols.contains("parent_id") {
+                tx.execute("ALTER TABLE images ADD COLUMN parent_id INTEGER", [])?;
+            }
+            if !img_cols.contains("model_name") {
+                tx.execute("ALTER TABLE images ADD COLUMN model_name TEXT", [])?;
+            }
+            if !img_cols.contains("family_name") {
+                tx.execute("ALTER TABLE images ADD COLUMN family_name TEXT", [])?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS images_alive_flag ON images(deleted, fav, flag, created DESC);
+                 CREATE INDEX IF NOT EXISTS images_batch ON images(batch_id) WHERE batch_id IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS images_parent ON images(parent_id) WHERE parent_id IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS images_model ON images(model_name) WHERE deleted=0;
+                 CREATE INDEX IF NOT EXISTS images_family ON images(family_name) WHERE deleted=0;",
+            )?;
+            let cur_ver: i64 = tx
+                .query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if cur_ver < 2 {
+                // 先完成欄位回填，再建 FTS5 與觸發器並做一次性 rebuild，避免觸發器對尚未入庫的舊列執行 delete
+                tx.execute(
+                    "UPDATE images SET model_name = json_extract(params, '$.model') WHERE model_name IS NULL",
+                    [],
+                )?;
+                tx.execute(
+                    "UPDATE images SET family_name = COALESCE(json_extract(params, '$.family'), 'anima') WHERE family_name IS NULL",
+                    [],
+                )?;
+                let all_ids: HashSet<i64> = {
+                    let mut st = tx.prepare("SELECT id FROM images")?;
+                    let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
+                    rows.collect::<DbResult<HashSet<i64>>>()?
+                };
+                let candidates: Vec<(i64, String)> = {
+                    let mut st = tx.prepare(
+                        "SELECT id, params FROM images WHERE parent_id IS NULL AND params IS NOT NULL",
+                    )?;
+                    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+                    rows.collect::<DbResult<Vec<_>>>()?
+                };
+                if !candidates.is_empty() {
+                    let mut upd = tx.prepare("UPDATE images SET parent_id=? WHERE id=?")?;
+                    for (id, raw) in candidates {
+                        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                            if let Some(pid) = infer_parent_id(&val) {
+                                if pid != id && all_ids.contains(&pid) {
+                                    upd.execute(params![pid, id])?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            tx.execute_batch(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS images_fts USING fts5(
+                   prompt, negative, idea, model_name,
+                   content='images', content_rowid='id',
+                   tokenize='unicode61'
+                 );",
+            )?;
+            if cur_ver < 2 {
+                tx.execute("INSERT INTO images_fts(images_fts) VALUES('rebuild')", [])?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta(k, v) VALUES('schema_version', '2')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta(k, v) VALUES('fts_ready', '1')",
+                    [],
+                )?;
+            }
+            tx.execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS images_fts_ai AFTER INSERT ON images BEGIN
+                   INSERT INTO images_fts(rowid, prompt, negative, idea, model_name)
+                   VALUES (new.id, new.prompt, new.negative, new.idea, new.model_name);
+                 END;
+                 CREATE TRIGGER IF NOT EXISTS images_fts_ad AFTER DELETE ON images BEGIN
+                   INSERT INTO images_fts(images_fts, rowid, prompt, negative, idea, model_name)
+                   VALUES ('delete', old.id, old.prompt, old.negative, old.idea, old.model_name);
+                 END;
+                 CREATE TRIGGER IF NOT EXISTS images_fts_au AFTER UPDATE OF prompt, negative, idea, model_name ON images BEGIN
+                   INSERT INTO images_fts(images_fts, rowid, prompt, negative, idea, model_name)
+                   VALUES ('delete', old.id, old.prompt, old.negative, old.idea, old.model_name);
+                   INSERT INTO images_fts(rowid, prompt, negative, idea, model_name)
+                   VALUES (new.id, new.prompt, new.negative, new.idea, new.model_name);
+                 END;",
+            )?;
+            tx.commit()?;
         }
         let epoch: String = match con.query_row(
             "SELECT v FROM meta WHERE k='db_epoch'",
@@ -488,6 +671,28 @@ impl Db {
         } else {
             Sql::Null
         };
+        let batch_id = params
+            .get("_batch")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|s| Sql::Text(s.to_owned()))
+            .unwrap_or(Sql::Null);
+        let raw_parent = infer_parent_id(params);
+        let parent_id = raw_parent.map(Sql::Integer).unwrap_or(Sql::Null);
+        let model_name = params
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|s| Sql::Text(s.to_owned()))
+            .unwrap_or(Sql::Null);
+        let family_name = Sql::Text(
+            params
+                .get("family")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("anima")
+                .to_owned(),
+        );
         let args = vec![
             Sql::Text(filename.into()),
             Sql::Text(subfolder.into()),
@@ -502,11 +707,15 @@ impl Db {
             job.map(|j| Sql::Text(j.into())).unwrap_or(Sql::Null),
             Sql::Real(now()),
             idea,
+            batch_id,
+            parent_id,
+            model_name,
+            family_name,
         ];
-        const INSERT: &str = "INSERT INTO images(filename, subfolder, type, mode, prompt, negative, seed, width, height, params, job, created, idea) \
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+        const INSERT: &str = "INSERT INTO images(filename, subfolder, type, mode, prompt, negative, seed, width, height, params, job, created, idea, batch_id, parent_id, model_name, family_name) \
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         let r = self.run(INSERT, params_from_iter(args.clone()));
-        match r {
+        let (id, inserted) = match r {
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == ErrorCode::ConstraintViolation =>
             {
@@ -522,12 +731,17 @@ impl Db {
                 // 舊紀錄的檔案已經遺失（deleted=2），新圖另開一筆（不然新圖會掛著舊的提示詞和舊縮圖，也對不到這個任務）
                 if job.is_some() && old_job.as_deref() != job {
                     self.run("UPDATE images SET deleted=2 WHERE id=?", [iid])?;
-                    return self.run(INSERT, params_from_iter(args)).map(|id| (id, true));
+                    (self.run(INSERT, params_from_iter(args))?, true)
+                } else {
+                    (iid, false)
                 }
-                Ok((iid, false))
             }
-            other => other.map(|id| (id, true)),
+            other => (other?, true),
+        };
+        if inserted && raw_parent == Some(id) {
+            self.run("UPDATE images SET parent_id=NULL WHERE id=?", [id])?;
         }
+        Ok((id, inserted))
     }
 
     // ---------------------------------------------------------------- 相簿（圖庫裡的分組；一張圖可以在好幾本）
@@ -644,8 +858,14 @@ impl Db {
         let mut wh = vec!["deleted=?"];
         let mut args: Vec<Sql> = vec![Sql::Integer(g.trash as i64)];
         let text = |s: &Option<String>| s.clone().filter(|x| !x.is_empty());
-        if g.fav {
-            wh.push("fav=1");
+        match g.fav {
+            Some(true) => wh.push("fav=1"),
+            Some(false) => wh.push("fav=0"),
+            None => {}
+        }
+        if let Some(fl) = g.flag {
+            wh.push("flag=?");
+            args.push(Sql::Integer(fl));
         }
         if let Some(m) = text(&g.mode) {
             if m == "comic" {
@@ -657,22 +877,57 @@ impl Db {
             }
         }
         if let Some(q) = text(&g.q) {
-            wh.push("(prompt LIKE ? OR negative LIKE ? OR idea LIKE ? OR CAST(seed AS TEXT)=?)");
-            let like = format!("%{q}%");
-            args.extend([
-                Sql::Text(like.clone()),
-                Sql::Text(like.clone()),
-                Sql::Text(like),
-                Sql::Text(q),
-            ]);
+            let mut pos: Vec<&str> = vec![];
+            let mut neg: Vec<&str> = vec![];
+            for tok in q.split_whitespace() {
+                if let Some(stripped) = tok.strip_prefix('-') {
+                    if !stripped.is_empty() {
+                        neg.push(stripped);
+                        continue;
+                    }
+                }
+                pos.push(tok);
+            }
+            for tok in pos {
+                let ascii_prefix = tok.len() >= 3
+                    && tok
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+                if ascii_prefix {
+                    let escaped = tok.replace('"', "\"\"");
+                    let fts_q = format!("\"{escaped}\"*");
+                    wh.push("(id IN (SELECT rowid FROM images_fts WHERE images_fts MATCH ?) OR CAST(seed AS TEXT)=?)");
+                    args.extend([Sql::Text(fts_q), Sql::Text(tok.to_string())]);
+                } else {
+                    let like = format!("%{tok}%");
+                    wh.push("(prompt LIKE ? OR negative LIKE ? OR idea LIKE ? OR COALESCE(model_name,'') LIKE ? OR CAST(seed AS TEXT)=?)");
+                    args.extend([
+                        Sql::Text(like.clone()),
+                        Sql::Text(like.clone()),
+                        Sql::Text(like.clone()),
+                        Sql::Text(like),
+                        Sql::Text(tok.to_string()),
+                    ]);
+                }
+            }
+            for tok in neg {
+                let like = format!("%{tok}%");
+                wh.push("NOT (COALESCE(prompt,'') LIKE ? OR COALESCE(negative,'') LIKE ? OR COALESCE(idea,'') LIKE ? OR COALESCE(model_name,'') LIKE ?)");
+                args.extend([
+                    Sql::Text(like.clone()),
+                    Sql::Text(like.clone()),
+                    Sql::Text(like.clone()),
+                    Sql::Text(like),
+                ]);
+            }
         }
         if let Some(m) = text(&g.model) {
-            wh.push("json_extract(params, '$.model')=?");
+            wh.push("model_name=?");
             args.push(Sql::Text(m));
         }
         if let Some(f) = text(&g.family) {
             // 匯入的舊圖沒記家族：沒寫的當成 Anima（生圖站一開始只有 Anima）
-            wh.push("COALESCE(json_extract(params, '$.family'), 'anima')=?");
+            wh.push("COALESCE(family_name, 'anima')=?");
             args.push(Sql::Text(f));
         }
         if let Some(l) = text(&g.lora) {
@@ -691,6 +946,9 @@ impl Db {
         if let Some(a) = g.album {
             wh.push("id IN (SELECT image FROM album_items WHERE album=?)");
             args.push(Sql::Integer(a));
+        }
+        if g.unclassified {
+            wh.push("id NOT IN (SELECT image FROM album_items)");
         }
         let w = format!(" WHERE {}", wh.join(" AND "));
         let total = self
@@ -731,20 +989,159 @@ impl Db {
     /// 篩選選單用：圖庫裡出現過的模型、LoRA，以及各分類張數
     pub fn facets(&self) -> DbResult<Value> {
         let models: Vec<Value> = self
-            .q("SELECT DISTINCT json_extract(params, '$.model') AS m FROM images WHERE deleted=0 AND m IS NOT NULL AND m <> '' ORDER BY m", [])?
+            .q("SELECT DISTINCT model_name AS m FROM images WHERE deleted=0 AND model_name IS NOT NULL AND model_name <> '' ORDER BY m", [])?
             .into_iter().map(|mut r| r.remove("m").unwrap_or(Value::Null)).collect();
         let loras: Vec<Value> = self
             .q("SELECT DISTINCT json_extract(j.value, '$.name') AS n FROM images, json_each(images.params, '$.loras') AS j \
                 WHERE images.deleted=0 AND n IS NOT NULL ORDER BY n", [])?
             .into_iter().map(|mut r| r.remove("n").unwrap_or(Value::Null)).collect();
         let counts = self
-            .q1("SELECT SUM(deleted=0) AS alive, SUM(deleted=1) AS trash, SUM(deleted=0 AND fav=1) AS fav FROM images", [])?
+            .q1(
+                "SELECT SUM(deleted=0) AS alive, SUM(deleted=1) AS trash, SUM(deleted=0 AND fav=1) AS fav, \
+                 SUM(deleted=0 AND fav=0) AS unfav, SUM(deleted=0 AND flag=1) AS rejected, \
+                 SUM(deleted=0 AND id NOT IN (SELECT image FROM album_items)) AS unclassified FROM images",
+                [],
+            )?
             .unwrap_or_default();
         let mut out = json!({"models": models, "loras": loras});
         for (k, v) in counts {
             out[k] = if truthy(Some(&v)) { v } else { json!(0) };
         }
         Ok(out)
+    }
+
+    /// 批次為圖庫列表加上 has_lineage 旗標（有上層來源或下層衍生圖）
+    pub fn add_lineage_flags(&self, rows: &mut [Row]) -> DbResult<()> {
+        let ids: Vec<i64> = rows
+            .iter()
+            .filter_map(|r| r.get("id").and_then(Value::as_i64))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let parents_with_children: HashSet<i64> = self
+            .q(
+                &format!(
+                    "SELECT DISTINCT parent_id FROM images WHERE deleted < 2 AND parent_id IN ({})",
+                    qmarks(ids.len())
+                ),
+                params_from_iter(&ids),
+            )?
+            .into_iter()
+            .filter_map(|r| r.get("parent_id").and_then(Value::as_i64))
+            .collect();
+        for r in rows.iter_mut() {
+            let has_parent = r.get("parent_id").and_then(Value::as_i64).is_some();
+            let has_child = r
+                .get("id")
+                .and_then(Value::as_i64)
+                .is_some_and(|id| parents_with_children.contains(&id));
+            r.insert("has_lineage".into(), json!(has_parent || has_child));
+        }
+        Ok(())
+    }
+
+    /// 衍生進化譜系：從任意節點往上溯源找根節點，再往下 BFS 收集完整衍生鏈（防環路、限深 32、上限 64 節點）
+    pub fn lineage(&self, id: i64) -> DbResult<Option<Value>> {
+        let Some(start) = self.q1("SELECT id, parent_id FROM images WHERE id=?", [id])? else {
+            return Ok(None);
+        };
+        let mut root_id = id;
+        let mut cur_parent = start.get("parent_id").and_then(Value::as_i64);
+        let mut up_visited: HashSet<i64> = HashSet::from([id]);
+        for _ in 0..32 {
+            let Some(pid) = cur_parent else {
+                break;
+            };
+            if !up_visited.insert(pid) {
+                break;
+            }
+            let Some(p_row) = self.q1("SELECT id, parent_id FROM images WHERE id=?", [pid])? else {
+                break;
+            };
+            root_id = pid;
+            cur_parent = p_row.get("parent_id").and_then(Value::as_i64);
+        }
+
+        let mut collected: Vec<i64> = vec![root_id];
+        let mut down_visited: HashSet<i64> = HashSet::from([root_id]);
+        let mut queue: VecDeque<(i64, usize)> = VecDeque::from([(root_id, 0)]);
+        while let Some((cur, depth)) = queue.pop_front() {
+            if depth >= 32 || collected.len() >= 64 {
+                continue;
+            }
+            let children = self.q(
+                "SELECT id FROM images WHERE parent_id=? AND deleted < 2 ORDER BY created ASC, id ASC",
+                [cur],
+            )?;
+            for ch in children {
+                if collected.len() >= 64 {
+                    break;
+                }
+                if let Some(cid) = ch.get("id").and_then(Value::as_i64) {
+                    if down_visited.insert(cid) {
+                        collected.push(cid);
+                        queue.push_back((cid, depth + 1));
+                    }
+                }
+            }
+        }
+
+        let mut chain = self.q(
+            &format!(
+                "SELECT id, mode, width, height, fav, flag, deleted, created, parent_id, filename, prompt, idea \
+                 FROM images WHERE id IN ({}) ORDER BY created ASC, id ASC",
+                qmarks(collected.len())
+            ),
+            params_from_iter(&collected),
+        )?;
+        for r in chain.iter_mut() {
+            let fname = r.get("filename").and_then(Value::as_str).unwrap_or("");
+            let lower = fname.to_ascii_lowercase();
+            let is_video = lower.ends_with(".mp4")
+                || lower.ends_with(".webm")
+                || lower.ends_with(".mkv");
+            r.insert("is_video".into(), json!(is_video));
+        }
+        Ok(Some(json!({
+            "root_id": root_id,
+            "chain": chain,
+        })))
+    }
+
+    /// 智慧清倉候選編號：永遠只撈 deleted=0 AND fav=0（絕對排除收藏圖）
+    pub fn clean_candidates(&self, scope: &str, days: Option<f64>) -> DbResult<Vec<i64>> {
+        let rows = match scope {
+            "all_unfav" => self.q(
+                "SELECT id FROM images WHERE deleted=0 AND fav=0 ORDER BY created ASC, id ASC",
+                [],
+            )?,
+            "older_than_days" => {
+                let d = days.unwrap_or(7.0).clamp(1.0, 3650.0);
+                let cutoff = now() - d * 86400.0;
+                self.q(
+                    "SELECT id FROM images WHERE deleted=0 AND fav=0 AND created < ? ORDER BY created ASC, id ASC",
+                    [cutoff],
+                )?
+            }
+            "unclassified_unfav" => self.q(
+                "SELECT id FROM images WHERE deleted=0 AND fav=0 AND id NOT IN (SELECT image FROM album_items) ORDER BY created ASC, id ASC",
+                [],
+            )?,
+            "rejected" => self.q(
+                "SELECT id FROM images WHERE deleted=0 AND fav=0 AND flag=1 ORDER BY created ASC, id ASC",
+                [],
+            )?,
+            _ => {
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "unknown clean scope: {scope}"
+                )));
+            }
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.get("id").and_then(Value::as_i64))
+            .collect())
     }
 
     /// 每張圖花了多久：存進圖庫的時間 − 任務開始跑的時間（排隊不算）。匯入的圖、沒記開始時間的任務不加。

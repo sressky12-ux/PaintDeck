@@ -33,6 +33,14 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1218.3
+
+- **Gallery 2.0**: Favorited (★) images are automatically deletion-protected across single, batch, and album actions. Rebuilt as a three-pane workspace with horizontal date-grouped strips, batch stacks with side-by-side picker, modal-free keyboard culling (`F`/`X`/`Space`), 15-second `Ctrl+Z` undo, drag-to-album organization, cleanup wizard, FTS5 search, and derivative lineage (with automatic pre-migration database backup).
+- **PoseWear v1.6+**: Renamed from "衣姿" to **PoseWear** with Infinite Spatial Canvas, Compare Studio, dedicated hair/scene/prop reference slots, cross-origin PNG moodboard export, and upgraded one-click handoff into local multi-reference workflows (including portrait + pose without requiring an outfit).
+- **Image metadata & workflow import**: Reads ComfyUI custom/concatenated/wildcard text nodes and WebUI/Civitai hashes; missing checkpoints, LoRAs, or VAEs can be searched across Civitai and ModelScope and downloaded inline.
+- **Optional Tela video engine**: One-click setup in the wizard and Director workspace (official GitHub binaries + 10Eros v1 INT4 + text encoder + VAE, with license confirmation), automatic upstream update checks, and automatic rollback on render failure.
+- Updated [PaintDeck skill](resources/extras/fablecut/paintdeck/SKILL.md) and [skill package](https://github.com/sressky12-ux/PaintDeck/releases/download/v26.1218.3/paintdeck.zip).
+
 ## What’s in 26.1216.1
 
 - The new Director workspace includes expandable prompts, timed cues, reference media, take comparisons, multitrack editing, subtitles, MP4 export and .pdFilm backups. Keep original projects before importing. Optional Tela weights are separate.

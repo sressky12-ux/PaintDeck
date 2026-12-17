@@ -1,1 +1,1 @@
-抓取日期 2026-11-22（posewear.pages.dev 上線版，用來測 front_assets／front_patch）
+Captured from https://posewear.pages.dev/ on 2026-12-18 (PoseWear v1.6+, commit 069d394) for posewear.rs front_assets/front_patch tests.

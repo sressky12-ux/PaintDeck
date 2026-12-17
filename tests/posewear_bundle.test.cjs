@@ -61,6 +61,37 @@ test("compose 出錯時 W.pl 照樣還原", async () => {
   assert.equal(box.window.WB._W.pl, "zh");
 });
 
+test("bundle 支援圖庫挑選的人像（沒有 .blob，經 assetBlob 抓取）與新版 extraRefs（髮型／場景／道具）", async () => {
+  const WB = studio({
+    mode: "tryon", pl: "en", dirty: false,
+    persons: [{ kind: "portrait", k: "r1" }], garments: [{ kind: "lib", k: "g1" }], poses: [], exprs: [],
+    extraRefs: [
+      { kind: "lib", k: "h1", type: "hair" },
+      { kind: "lib", k: "s1", type: "scene" },
+      { kind: "lib", k: "o1", type: "prop" },
+    ],
+  });
+  const b = JSON.parse(JSON.stringify(await WB.bundle()));
+  assert.deepEqual(b.items.map((x) => [x.role, x.blob]),
+    [["person", "blob:r1"], ["outfit", "blob:g1"], ["hair", "blob:h1"], ["scene", "blob:s1"], ["object", "blob:o1"]]);
+});
+
+test("bundle 支援只選人物＋姿勢或只選姿勢（不強制要有服裝）", async () => {
+  const WB1 = studio({
+    mode: "gen", pl: "zh", dirty: false,
+    persons: [{ kind: "portrait", k: "r1" }], garments: [], poses: [{ kind: "lib", k: "p1" }], exprs: [], extraRefs: [],
+  });
+  const b1 = JSON.parse(JSON.stringify(await WB1.bundle()));
+  assert.deepEqual(b1.items.map((x) => [x.role, x.blob]), [["person", "blob:r1"], ["pose", "blob:p1"]]);
+
+  const WB2 = studio({
+    mode: "gen", pl: "en", dirty: false,
+    persons: [], garments: [], poses: [{ kind: "lib", k: "p2" }], exprs: [], extraRefs: [],
+  });
+  const b2 = JSON.parse(JSON.stringify(await WB2.bundle()));
+  assert.deepEqual(b2.items.map((x) => [x.role, x.blob]), [["pose", "blob:p2"]]);
+});
+
 test("bridge.js：工作台生成鍵旁的「交給繪匣」，送 {pw:'bundle'} 給父頁", () => {
   const src = fs.readFileSync(path.join(root, "ui", "posewear", "bridge.js"), "utf8");
   assert.match(src, /pd-handoff/);

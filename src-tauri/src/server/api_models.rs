@@ -871,6 +871,24 @@ pub(crate) fn download_to(url: String, dest: PathBuf, size: u64, sha256: Option<
     id
 }
 
+/// 跟 download_to 一樣（進下載清單、續傳、核對），但等下載結束才回來：Tela 引擎更新下載完要接著解開換上
+pub(crate) async fn download_wait(url: String, dest: PathBuf, size: u64, sha256: Option<String>) -> Result<(), String> {
+    let id = download_to(url, dest, size, sha256);
+    loop {
+        let st = DLS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d["id"] == id)
+            .map(|d| {
+                let get = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                (get("status"), get("error"))
+            });
+        match st {
+            Some((s, _)) if s == "done" => return Ok(()),
+            Some((s, e)) if s != "run" => return Err(if e.is_empty() { "下載失敗".into() } else { e }),
+            None => return Err("下載紀錄不見了（清單被清掉了？）".into()),
+            _ => tokio::time::sleep(std::time::Duration::from_millis(800)).await,
+        }
+    }
+}
+
 /// 測試用：download_to 那幾筆的進度（已下載, 總大小, 全部結束了沒, 失敗的原因）。
 /// 2026-12-12 以前升級自動補下載 9B 也用它，9B 退場後只剩測試在用
 #[cfg(test)]

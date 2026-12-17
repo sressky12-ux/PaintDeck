@@ -955,7 +955,7 @@ pub async fn submit_jobs(
         }
     }
     prepare_snapref(app, &mut prep).await?;
-    let Prepared { p, video, flow, fam, skipped, notes } = prep;
+    let Prepared { mut p, video, flow, fam, skipped, notes } = prep;
     // AI 改寫的 llama-server 在 GPU 上會占掉 5～6GB，ComfyUI 會爆顯存：先關掉（正在改寫就等它寫完）
     if !video && flow.is_none() && app.pool.single() && p.get("mode").and_then(Value::as_str)==Some("txt2img")
         && !p.contains_key("hires") && !p.contains_key("steppe") && !p.contains_key("control") {
@@ -978,6 +978,14 @@ pub async fn submit_jobs(
         {
             eprintln!("影片前 ComfyUI /free：{}", e.0);
         }
+    }
+    if count > 1 {
+        let batch_id = format!(
+            "b_{:x}_{:06x}",
+            (now() * 1000.0) as u64,
+            rand::random::<u32>() & 0xff_ffff
+        );
+        p.insert("_batch".into(), json!(batch_id));
     }
     let p = Value::Object(p);
     let mut jobs: Vec<Value> = vec![];

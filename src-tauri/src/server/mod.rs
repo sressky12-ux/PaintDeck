@@ -562,6 +562,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/gallery/import", post(api_gallery::import_paths))
         .route("/api/gallery/import/upload", post(api_gallery::import_upload).layer(DefaultBodyLimit::max(256 * 1024 * 1024)))
         .route("/api/gallery/facets", get(api_gallery::facets))
+        .route("/api/gallery/clean", post(api_gallery::gallery_clean))
         .route(
             "/api/gallery/prune_missing",
             post(api_gallery::prune_missing),
@@ -576,6 +577,7 @@ pub fn router(app: Shared) -> Router {
                 .post(api_gallery::image_update)
                 .delete(api_gallery::image_delete),
         )
+        .route("/api/image/{id}/lineage", get(api_gallery::image_lineage))
         .route("/api/images/batch", post(api_gallery::images_batch))
         .route("/api/albums", get(api_gallery::albums).post(api_gallery::album_create))
         .route(
@@ -672,6 +674,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/hub/files", get(api_hub::files))
         .route("/api/hub/tags", get(api_hub::tags))
         .route("/api/hub/download", post(api_hub::download))
+        .route("/api/hub/resolve_lora", post(api_hub::resolve_lora))
+        .route("/api/hub/resolve_asset", post(api_hub::resolve_lora))
         .route("/api/hub/workflow", post(api_hub::workflow))
         .route("/api/hub/modelscope", get(api_hub::ms_get).post(api_hub::ms_set))
         .route("/api/hub/modelscope/test", post(api_hub::ms_test))
@@ -853,6 +857,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/voices/{id}", delete(api_voice::remove))
         // 影音工作台（剪輯台＝FableCut、拆幀台）
         .route("/api/film/tela", get(api_tela::info).post(api_tela::shoot))
+        .route("/api/film/tela/engine", post(api_tela::engine))
         .route("/api/film/tela/{id}", get(api_tela::result).delete(api_tela::stop))
         .route("/api/film/scan", post(api_film::scan::analyze).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
         .route("/api/film/render", post(api_film::render).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))

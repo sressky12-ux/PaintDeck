@@ -664,6 +664,20 @@
     "note": "H3 影片的聲音 VAE"
   },
   {
+    "path": "tela/diffusion_models/eros-v1-int4.safetensors",
+    "size": 11773589696,
+    "sha256": "119bf6f6d43d12bca4a3488870a1f89e1e4a15e0003c9bb85c00736a3c84a831",
+    "url": "https://huggingface.co/SRESKY/10Eros-Max-v1-Tela-INT4/resolve/498b8bd7ae9907aa0f4303a76b8877bbbbe86e21/eros-v1-int4.safetensors",
+    "note": "Tela 主模型（10Eros v1 INT4，繪匣用 tela v0.5.21 轉的，只有 Tela 讀得了）"
+  },
+  {
+    "path": "tela/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
+    "size": 14725124160,
+    "sha256": "55aa13b2a012ca32f09f1c898e93f66344f3b897559068d11733dabff6ac0a6b",
+    "url": "https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/resolve/8d84e5ea06fcb341efb78478c2f5a947452f34d9/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
+    "note": "Tela 的文字編碼器（sfumato-ai 官方 INT4）"
+  },
+  {
     "path": "model_patches/minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
     "size": 2296635360,
     "sha256": "9c645c0a308c8af361efd43b409710f6f8fec0db297c29503e141a84991fed0c",

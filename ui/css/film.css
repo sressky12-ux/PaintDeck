@@ -708,6 +708,8 @@ footer {
 #recipe summary { font-weight: 650; cursor:pointer; }
 #recipe select, #recipe input[type=number] { width:100%; margin:4px 0; }
 #recipe small { display:block; overflow-wrap:anywhere; }
+.tela-engine { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+.tela-engine small { flex-basis:100%; }
 #planDialog { width:min(720px,94vw); max-height:85vh; overflow:auto; }
 #planText { white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.6 system-ui; }
 .embedded header strong, .embedded footer small { display:none }

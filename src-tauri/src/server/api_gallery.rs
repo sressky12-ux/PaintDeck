@@ -76,6 +76,10 @@ fn in_trash(r: &Row) -> bool {
     r.get("deleted").and_then(Value::as_i64) == Some(1)
 }
 
+fn is_fav(r: &Row) -> bool {
+    r.get("fav").and_then(Value::as_i64) == Some(1)
+}
+
 /// 生圖站認定的 output 找不到檔案時，直接跟 ComfyUI 要（/view）寫回預期的位置。
 ///
 /// 會變成這樣的情形都救得回來：生圖站連到的 ComfyUI 跟設定裡的「ComfyUI 資料夾」不是同一份
@@ -142,7 +146,16 @@ pub async fn gallery(
     let g = GalleryQuery {
         offset: qint(&q, "offset", 0)?,
         limit: qint(&q, "limit", 60)?.clamp(1, 500),  // 負數在 SQLite 等於不限筆數
-        fav: q.get("fav").map(String::as_str) == Some("1"),
+        fav: match q.get("fav").map(String::as_str) {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        },
+        flag: match q.get("flag").map(String::as_str) {
+            Some("1") => Some(1),
+            Some("0") => Some(0),
+            _ => None,
+        },
         mode: qtext(&q, "mode"),
         q: qtext(&q, "q"),
         trash: q.get("trash").map(String::as_str) == Some("1"),
@@ -155,6 +168,7 @@ pub async fn gallery(
         album: qtext(&q, "album")
             .map(|v| v.trim().parse().map_err(|_| bad("album 要是相簿編號")))
             .transpose()?,
+        unclassified: q.get("unclassified").map(String::as_str) == Some("1"),
     };
     let (total, mut rows) = app.db.gallery(&g)?;
     for r in rows.iter_mut() {
@@ -167,11 +181,90 @@ pub async fn gallery(
         r.insert("missing".into(), json!(!p.exists()));
     }
     app.db.add_gen_seconds(&mut rows)?;
+    app.db.add_lineage_flags(&mut rows)?;
     ok(json!({"total": total, "items": rows}))
 }
 
 pub async fn facets(State(app): State<Shared>) -> ApiResult {
     ok(app.db.facets()?)
+}
+
+pub async fn image_lineage(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
+    match app.db.lineage(id)? {
+        Some(val) => ok(val),
+        None => Err(not_found("找不到")),
+    }
+}
+
+/// POST /api/gallery/clean {scope, days?, dry_run?}：智慧清倉（永遠排除 fav=1）
+pub async fn gallery_clean(State(app): State<Shared>, Body(body): Body) -> ApiResult {
+    let scope = body
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !matches!(
+        scope,
+        "all_unfav" | "older_than_days" | "unclassified_unfav" | "rejected"
+    ) {
+        return Err(bad("不認得的清理範圍"));
+    }
+    let days = body
+        .get("days")
+        .and_then(crate::py::float)
+        .unwrap_or(7.0)
+        .clamp(1.0, 3650.0);
+    let dry_run = match body.get("dry_run") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64() != Some(0),
+        Some(Value::String(s)) => !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "no" | "off"
+        ),
+        _ => true,
+    };
+    let ids = app.db.clean_candidates(scope, Some(days))?;
+    if dry_run {
+        let sample_ids: Vec<i64> = ids.iter().take(20).copied().collect();
+        return ok(json!({
+            "ok": true,
+            "dry_run": true,
+            "scope": scope,
+            "days": days,
+            "count": ids.len(),
+            "sample_ids": sample_ids,
+        }));
+    }
+    let recs = app.db.images_by_ids(&ids)?;
+    let targets: Vec<Row> = recs
+        .into_iter()
+        .filter(|r| r.get("deleted").and_then(Value::as_i64) == Some(0) && !is_fav(r))
+        .collect();
+    let a = app.clone();
+    let (moved_ids, failed, fail_msg) = blocking(move || {
+        let (mut moved, mut failed, mut msg) = (vec![], vec![], None);
+        for r in targets {
+            let id = id_of(&r);
+            match trash_one(&a, &r) {
+                Ok(()) => moved.push(id),
+                Err(e) => {
+                    failed.push(id);
+                    msg.get_or_insert(e.1);
+                }
+            }
+        }
+        (moved, failed, msg)
+    })
+    .await;
+    let n = moved_ids.len();
+    ok(json!({
+        "ok": true,
+        "dry_run": false,
+        "scope": scope,
+        "count": n,
+        "moved_ids": moved_ids,
+        "failed": failed,
+        "error": fail_msg,
+    }))
 }
 
 pub async fn image_info(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
@@ -191,11 +284,32 @@ pub async fn image_update(
     UrlPath(id): UrlPath<i64>,
     Body(body): Body,
 ) -> ApiResult {
-    if let Some(f) = body.get("fav") {
-        app.db.run(
-            "UPDATE images SET fav=? WHERE id=?",
-            rusqlite::params![crate::py::truthy(Some(f)) as i64, id],
-        )?;
+    let fav_arg = body.get("fav").map(|f| crate::py::truthy(Some(f)));
+    let flag_arg = body
+        .get("flag")
+        .map(|f| if crate::py::truthy(Some(f)) { 1i64 } else { 0i64 });
+    if flag_arg == Some(1) {
+        let will_be_fav = match fav_arg {
+            Some(b) => b,
+            None => app.db.image(id)?.as_ref().is_some_and(is_fav),
+        };
+        if will_be_fav {
+            return Err(super::ApiError(
+                axum::http::StatusCode::CONFLICT,
+                "這張圖已加入 ★ 收藏（鎖定保護），請先取消收藏".into(),
+            ));
+        }
+    }
+    if let Some(fav) = fav_arg {
+        if fav {
+            app.db.run("UPDATE images SET fav=1, flag=0 WHERE id=?", [id])?;
+        } else {
+            app.db.run("UPDATE images SET fav=0 WHERE id=?", [id])?;
+        }
+    }
+    if let Some(flag) = flag_arg {
+        app.db
+            .run("UPDATE images SET flag=? WHERE id=?", rusqlite::params![flag, id])?;
     }
     ok(json!({"ok": true}))
 }
@@ -213,7 +327,7 @@ fn trash_one(app: &Shared, r: &Row) -> Result<(), super::ApiError> {
     std::fs::create_dir_all(&app.paths.trash).map_err(internal)?;
     maint::move_path(&src, &dst).map_err(internal)?;
     if let Err(e) = app.db.run(
-        "UPDATE images SET deleted=1, trashed=? WHERE id=?",
+        "UPDATE images SET deleted=1, trashed=?, flag=0 WHERE id=?",
         rusqlite::params![now(), id_of(r)],
     ) {
         if let Err(rollback) = maint::move_path(&dst, &src) {
@@ -260,7 +374,7 @@ fn restore_one(app: &Shared, r: &mut Row) -> Result<(), super::ApiError> {
     }
     maint::move_path(&src, &dst).map_err(internal)?;
     let changed = app.db.run(
-        "UPDATE images SET filename=COALESCE(?, filename), deleted=0, trashed=NULL WHERE id=?",
+        "UPDATE images SET filename=COALESCE(?, filename), deleted=0, trashed=NULL, flag=0 WHERE id=?",
         rusqlite::params![newname, id_of(r)],
     );
     if let Err(e) = changed {
@@ -307,12 +421,18 @@ fn purge(app: &Shared, recs: &[Row]) -> Result<usize, super::ApiError> {
 
 pub async fn image_delete(State(app): State<Shared>, UrlPath(id): UrlPath<i64>) -> ApiResult {
     let r = app.db.image(id)?.ok_or_else(|| not_found("找不到"))?;
+    if is_fav(&r) {
+        return Err(super::ApiError(
+            axum::http::StatusCode::CONFLICT,
+            "這張圖已加入 ★ 收藏（鎖定保護），請先取消收藏再移到回收區".into(),
+        ));
+    }
     let a = app.clone();
     blocking(move || trash_one(&a, &r)).await?;
     ok(json!({"ok": true}))
 }
 
-/// 多選批次操作：{ids, action: trash|restore|purge|fav|unfav}
+/// 多選批次操作：{ids, action: trash|restore|purge|fav|unfav|reject|unreject}
 pub async fn images_batch(State(app): State<Shared>, Body(body): Body) -> ApiResult {
     let act = body
         .get("action")
@@ -333,25 +453,76 @@ pub async fn images_batch(State(app): State<Shared>, Body(body): Body) -> ApiRes
     let recs = app.db.images_by_ids(&ids)?;
     let deleted = |r: &Row, d: i64| r.get("deleted").and_then(Value::as_i64) == Some(d);
     // 回收／還原：一張失敗（例如原檔被手動刪掉）不要卡住後面的；失敗的編號回給網頁
+    let mut skipped_ids: Vec<i64> = vec![];
     let mut failed: Vec<i64> = vec![];
     let mut fail_msg: Option<String> = None;
     let n = match act.as_str() {
-        "fav" | "unfav" => {
+        "fav" => {
             let sql = format!(
-                "UPDATE images SET fav=? WHERE id IN ({})",
+                "UPDATE images SET fav=1, flag=0 WHERE id IN ({})",
                 vec!["?"; ids.len()].join(",")
             );
-            let mut args = vec![(act == "fav") as i64];
-            args.extend(&ids);
-            app.db.run(&sql, rusqlite::params_from_iter(args))?;
+            app.db.run(&sql, rusqlite::params_from_iter(&ids))?;
             recs.len()
         }
+        "unfav" => {
+            let sql = format!(
+                "UPDATE images SET fav=0 WHERE id IN ({})",
+                vec!["?"; ids.len()].join(",")
+            );
+            app.db.run(&sql, rusqlite::params_from_iter(&ids))?;
+            recs.len()
+        }
+        "reject" => {
+            let mut targets: Vec<i64> = vec![];
+            for r in recs.into_iter().filter(|r| deleted(r, 0)) {
+                if is_fav(&r) {
+                    skipped_ids.push(id_of(&r));
+                } else {
+                    targets.push(id_of(&r));
+                }
+            }
+            if !targets.is_empty() {
+                let sql = format!(
+                    "UPDATE images SET flag=1 WHERE id IN ({})",
+                    vec!["?"; targets.len()].join(",")
+                );
+                app.db.run(&sql, rusqlite::params_from_iter(&targets))?;
+            }
+            targets.len()
+        }
+        "unreject" => {
+            let targets: Vec<i64> = recs
+                .into_iter()
+                .filter(|r| deleted(r, 0))
+                .map(|r| id_of(&r))
+                .collect();
+            if !targets.is_empty() {
+                let sql = format!(
+                    "UPDATE images SET flag=0 WHERE id IN ({})",
+                    vec!["?"; targets.len()].join(",")
+                );
+                app.db.run(&sql, rusqlite::params_from_iter(&targets))?;
+            }
+            targets.len()
+        }
         "trash" => {
-            let recs: Vec<Row> = recs.into_iter().filter(|r| deleted(r, 0)).collect();
-            let a = app.clone();
-            let (n, f, m) = blocking(move || each_ok(recs, |r| trash_one(&a, &r))).await;
-            (failed, fail_msg) = (f, m);
-            n
+            let mut targets: Vec<Row> = vec![];
+            for r in recs.into_iter().filter(|r| deleted(r, 0)) {
+                if is_fav(&r) {
+                    skipped_ids.push(id_of(&r));
+                } else {
+                    targets.push(r);
+                }
+            }
+            if targets.is_empty() {
+                0
+            } else {
+                let a = app.clone();
+                let (n, f, m) = blocking(move || each_ok(targets, |r| trash_one(&a, &r))).await;
+                (failed, fail_msg) = (f, m);
+                n
+            }
         }
         "restore" => {
             let recs: Vec<Row> = recs.into_iter().filter(|r| deleted(r, 1)).collect();
@@ -372,7 +543,14 @@ pub async fn images_batch(State(app): State<Shared>, Body(body): Body) -> ApiRes
             return Err(bad(m));
         }
     }
-    ok(json!({"ok": true, "count": n, "failed": failed, "error": fail_msg}))
+    ok(json!({
+        "ok": true,
+        "count": n,
+        "skipped": skipped_ids.len(),
+        "skipped_ids": skipped_ids,
+        "failed": failed,
+        "error": fail_msg,
+    }))
 }
 
 /// 一張一張做，失敗的跳過：回傳（成功張數、失敗的圖庫編號、第一個錯誤訊息）
@@ -493,23 +671,48 @@ pub async fn album_delete(
         "trash" => true,
         o => return Err(bad(format!("images 要是 keep 或 trash（送來的是 {o}）"))),
     };
-    let (mut trashed, mut failed, mut msg) = (0, vec![], None);
+    let (mut trashed, mut skipped_ids, mut failed, mut msg) = (0, vec![], vec![], None);
     if trash {
-        let recs: Vec<Row> = app
+        let mut targets: Vec<Row> = vec![];
+        for r in app
             .db
             .images_by_ids(&app.db.album_image_ids(id)?)?
             .into_iter()
             .filter(|r| r.get("deleted").and_then(Value::as_i64) == Some(0))
-            .collect();
-        let a = app.clone();
-        (trashed, failed, msg) = blocking(move || each_ok(recs, |r| trash_one(&a, &r))).await;
-        if !failed.is_empty() {
-            // 有圖丟不進回收區：相簿先留著（剩下那幾張還找得到），讓使用者看錯誤再處理
-            return ok(json!({"ok": false, "trashed": trashed, "failed": failed, "error": msg, "album_deleted": false}));
+        {
+            if is_fav(&r) {
+                skipped_ids.push(id_of(&r));
+            } else {
+                targets.push(r);
+            }
+        }
+        if !targets.is_empty() {
+            let a = app.clone();
+            (trashed, failed, msg) = blocking(move || each_ok(targets, |r| trash_one(&a, &r))).await;
+        }
+        if !failed.is_empty() || !skipped_ids.is_empty() {
+            // 有圖丟不進回收區或因 ★ 收藏受保護被跳過：相簿先留著（剩下那幾張還找得到）
+            return ok(json!({
+                "ok": failed.is_empty(),
+                "trashed": trashed,
+                "skipped": skipped_ids.len(),
+                "skipped_ids": skipped_ids,
+                "failed": failed,
+                "error": msg,
+                "album_deleted": false,
+            }));
         }
     }
     app.db.album_delete(id)?;
-    ok(json!({"ok": true, "trashed": trashed, "failed": failed, "error": msg, "album_deleted": true}))
+    ok(json!({
+        "ok": true,
+        "trashed": trashed,
+        "skipped": 0,
+        "skipped_ids": [],
+        "failed": failed,
+        "error": msg,
+        "album_deleted": true,
+    }))
 }
 
 pub async fn trash_empty(State(app): State<Shared>) -> ApiResult {

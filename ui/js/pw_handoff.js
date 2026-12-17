@@ -4,8 +4,8 @@
 /** 參考圖上限，跟 refs.js 的 maxRefs() 一樣：MiniMax H3 Image 16 張，Qwen 2.1 10 張 */
 export const LIMIT = { qwen21: 10, mmimage: 16 };
 const NAME = { qwen21: "Qwen 2.1", mmimage: "MiniMax H3 Image" };
-/** 工作台的角色 → 多圖參考的角色（refs.js 的 ROLES）；表情只取神態，當人物 */
-const ROLE = { person: "person", outfit: "outfit", pose: "pose", expression: "person" };
+/** 工作台的角色 → 多圖參考的角色（refs.js 的 ROLES）；表情與髮型歸人物、場景光影歸場景、道具家具歸物件 */
+const ROLE = { person: "person", outfit: "outfit", pose: "pose", expression: "person", hair: "person", scene: "scene", object: "object" };
 
 /** 決定送進哪個引擎、能不能送、每張的角色、要不要先問換掉現有的參考圖 */
 export function planHandoff({ family, hasMmimage, refsNow, items }) {

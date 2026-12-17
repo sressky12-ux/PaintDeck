@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 const code = fs.readFileSync(path.join(__dirname,"../ui/js/feature-install.js"),"utf8")
-  .replace(/^import .*$/gm,"").replace("export function","function");
+  .replace(/^import .*$/gm,"").replace(/^export /gm,"");
 function fixture(files, allow=true, status="done") {
   const calls=[], notices=[];
   let refresh=0;

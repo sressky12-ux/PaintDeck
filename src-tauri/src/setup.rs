@@ -165,6 +165,16 @@ fn unpack_all(files: &[PathBuf], dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Tela 官方發行檔：Windows 是 zip、Linux 是沒有外層資料夾的 .tar.gz（解開就是 bin/tela），解到 dir
+pub(crate) fn unpack_tela(archive: &Path, dir: &Path) -> Result<(), String> {
+    let name = archive.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.ends_with(".zip") {
+        unzip_all(&[archive.to_path_buf()], dir)
+    } else {
+        untar(archive, dir, 0)
+    }
+}
+
 /// bin 裡的 llama.cpp 是第幾版：精靈解開時寫的 llama-build.txt；沒有（b11505 時代裝的、自己放的）就問一次 llama-server --version，
 /// 問到夠新的就補寫 llama-build.txt，下次不用再問。問不到＝0（當成舊版）
 fn llama_build(bin: &Path) -> u32 {
@@ -1452,6 +1462,8 @@ struct ModelFile {
 /// 進度頁上一個模型檔的名字：「功能包・種類：檔名」（清單裡 LoRA 有自己的名字就用那個），不露出 diffusion_models/… 這種資料夾路徑
 fn model_label(m: &ModelFile) -> String {
     let (kind, name) = m.rel.split_once('/').unwrap_or(("", m.rel.as_str()));
+    // models/tela/diffusion_models/… 照裡面那層算種類
+    let (kind, name) = if kind.eq_ignore_ascii_case("tela") { name.split_once('/').unwrap_or((kind, name)) } else { (kind, name) };
     let file = name.rsplit('/').next().unwrap_or(name);
     let pack = PACKS.iter().find(|p| p.0 == pack_of(&m.rel)).map(|p| p.1).unwrap_or("其他");
     let what = match kind.to_lowercase().as_str() {
@@ -1856,6 +1868,9 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     // 2026-10-30 LTX-2.3 退場：原本的「影片」包（10Eros v1.5、gemma、LTX 放大，約 43GB）拿掉，內建影片改用下面的 H3
     // 2026-10-30 使用者選「安裝精靈加 w4a8 包」：3070 8GB 實測 512×768 5 秒約 200 秒（第一百八十五筆）
     ("h3", "H3 影片（本機，選配）", "MiniMax H3＋10Eros-Max w4a8：在自己電腦做有聲影片（H3 影片台；生成頁「動起來」、導演台也用它）。主模型 14GB＋文字編碼器 15.7GB＋VAE 3.4GB，約 33GB；要 32GB 記憶體以上，8GB 顯卡能跑。8～12GB 顯卡建議另外裝 ComfyUI-KJNodes（低顯存切塊）", ""),
+    // 2026-12-17 使用者：「安裝精靈加入 Tela 高速影片引擎。一鍵下載引擎、INT4 模型、文字編碼器及 VAE」。
+    // 執行檔從官方 GitHub 下載（tela.rs）；模型放 models/tela/（ComfyUI 不會掃到），VAE 跟 H3 包共用（in_pack）
+    ("tela", "Tela 高速影片引擎（選配）", "導演台「Tela · 本機 INT4」用：官方 Tela 引擎約 0.6GB＋10Eros v1 INT4 主模型 11.8GB＋INT4 文字編碼器 14.7GB＋VAE 3.4GB（裝過 H3 影片就共用），約 30GB；要 32GB 記憶體以上，8GB 顯卡能跑。下載即表示同意 MiniMax H3 社群授權與使用限制；Tela 是 BUSL-1.1，個人或年營收 100 萬美元以下免費", "studio"),
     // 2026-10-31 使用者：「把那幾個 LoRa 就我們剛剛下載的那個組合包…加進去新的安裝包裡面 讓人們可以用」
     ("moss_4b", "MOSS 省記憶體文字編碼器（選配）", "Qwen3.5-4B＋投影轉接器（約 4.8GB）：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體，畫面會有點不一樣", ""),
     ("moss_loras", "MOSS LoRA 合集（選配）", "gordonz 整理的 MOSS-Image LoRA 合集（約 14GB）：畫風、照片風、臉模、滑桿、加速、去色帶、動漫轉寫實。每顆在 LoRA 選單都有中文備註", "moss"),
@@ -1866,7 +1881,7 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     ("mmimage_hq", "MiniMax H3 Image 高精度（選配）", "大顯卡用的 int8／bf16 主模型、int8 文字編碼器、官方 27B 提示詞擴寫器（約 106GB）。8GB 顯卡不用裝：生成頁選到哪個缺的檔會再問要不要單獨下載", "mmimage"),
 ];
 /// 「完整版」也不會自動勾的選配包（要自己勾）
-pub const OPTIONAL_PACKS: &[&str] = &["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
+pub const OPTIONAL_PACKS: &[&str] = &["pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
 /// 基本版：三種畫風的生圖功能都能用（models_basic.json 要跟這個一致，測試會檢查）
 pub const BASIC_PACKS: &[&str] = &["anima", "qwen", "qwen_pose", "moss", "face", "bg"];
 
@@ -1875,6 +1890,7 @@ pub fn pack_of(rel: &str) -> &'static str {
     let r = rel.to_lowercase();
     let (kind, name) = r.split_once('/').unwrap_or(("", r.as_str()));
     match kind {
+        "tela" => "tela", // Tela 專用格式（ComfyUI 讀不了）：models/tela/<種類>/
         "llm" if name.contains("joycaption") => "joy",
         "llm" if name.contains("35b") && !name.contains("qwen4") => "pe_35b",
         "llm" => "pe",
@@ -1953,6 +1969,7 @@ fn starter_file(rel: &str, pack: &str) -> bool {
 /// 這個檔算不算這一包：pack_of 之外，跟別包共用的檔也算（MiniMax H3 Image 用的 nvfp4 文字編碼器歸 H3 影片包）
 pub fn in_pack(rel: &str, pack: &str) -> bool {
     starter_file(rel, pack) || pack_of(rel) == pack || (pack == "mmimage" && rel.to_lowercase().ends_with(&format!("/{}", crate::h3::TE.to_lowercase())))
+        || (pack == "tela" && crate::tela::VAES.iter().any(|v| rel.eq_ignore_ascii_case(&format!("vae/{v}"))))
 }
 
 /// 2026-10-30 LTX-2.3 退場：以前「影片」包下載的檔（分類, 檔名）。只認這幾個名字，使用者自己放的其他 LTX 檔不碰
@@ -2065,6 +2082,7 @@ fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &s
     let miss = missing_models(res, &p.models(), "full", extra);
     let tools_ok = studio_tools(p).iter().all(|t| t.4);
     let llama_ok = p.llama_ok(variant);
+    let tela_ok = crate::tela::exe(&crate::tela::root(&p.data_root.join("data"))).is_file();
     PACKS
         .iter().chain(STARTERS)
         .map(|(id, label, desc, req)| {
@@ -2074,6 +2092,7 @@ fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &s
             let (tool_ok, tool_bytes) = match *id {
                 "pe" | "joy" | "pe_35b" => (llama_ok, if variant == "nvidia" { 1_300_000_000u64 } else { 130_000_000u64 }),
                 "studio" => (tools_ok, 600_000_000u64),
+                "tela" => (tela_ok, crate::tela::pinned().size),
                 _ => (true, 0),
             };
             let mut s = model_summary(&gone);
@@ -2082,7 +2101,7 @@ fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &s
             s["bytes"] = json!(s["bytes"].as_u64().unwrap_or(0) + if tool_ok { 0 } else { tool_bytes });
             json!({"id": id, "label": label, "desc": desc, "requires": req, "files": mine.len(),
                    "total": mine.iter().map(|m| m.size).sum::<u64>() + tool_bytes,
-                   "tool": !matches!(*id, "pe" | "pe_35b" | "joy" | "studio") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s})
+                   "tool": !matches!(*id, "pe" | "pe_35b" | "joy" | "studio" | "tela") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s})
         })
         .collect()
 }
@@ -3046,6 +3065,11 @@ impl Setup {
                 self.add_item(t.0, &format!("下載 {}", t.3), t.1 .1);
             }
         }
+        let tela_root = crate::tela::root(&p.data_root.join("data"));
+        let need_tela = has("tela") && !crate::tela::exe(&tela_root).is_file();
+        if need_tela {
+            self.add_item("tela.bin", &format!("下載 Tela 引擎 {}（官方 GitHub）", crate::tela::PIN_TAG), crate::tela::pinned().size);
+        }
         for (f, n) in TAGGER_FILES.iter().filter(|_| !packs.iter().any(|id| id.starts_with("lite_"))) {
             self.add_item(&format!("tagger/{f}"), &format!("反推模型 {f}"), *n);
         }
@@ -3169,6 +3193,11 @@ impl Setup {
         // 5. 影音工作台的工具（勾了影音工作台才裝）
         if extras {
             self.install_tools(p).await?;
+        }
+        // 5b. Tela 引擎（勾了 Tela 包、還沒裝）
+        if need_tela {
+            self.check_cancel()?;
+            self.install_tela(&tela_root, p).await?;
         }
 
         // 6. 反推模型
@@ -3332,6 +3361,35 @@ impl Setup {
         }
         if !used.is_empty() {
             self.stash(&used, &p.data_root);
+        }
+        let _ = std::fs::remove_dir(p.dl()); // 空了才會刪得掉
+        Ok(())
+    }
+
+    /// Tela 官方執行檔：下載固定版本（10Eros INT4 是用它轉的）、核對 SHA256、解開換上（tela::install）。之後的官方更新在導演台自動跟
+    async fn install_tela(&self, root: &Path, p: &Plan) -> Result<(), Cancelled> {
+        self.phase("下載 Tela 引擎（官方 GitHub，約 0.6GB）");
+        let r = crate::tela::pinned();
+        let z = p.dl().join(crate::tela::ASSET);
+        if let Err(e) = self.fetch_checked("tela.bin", &r.url, &z, Some(r.size), Some(&r.sha256), false, &p.data_root).await {
+            self.check_cancel()?;
+            self.set_status("tela.bin", "error", Some(e.clone()));
+            self.problem(format!("Tela 引擎下載失敗：{e}"));
+            return Ok(());
+        }
+        self.set_status("tela.bin", "run", None);
+        self.say(format!("解開 Tela {}", r.tag));
+        let (dir, zip, tag) = (root.to_path_buf(), z.clone(), r.tag.clone());
+        match tokio::task::spawn_blocking(move || crate::tela::install(&dir, &zip, &tag)).await.unwrap_or_else(|e| Err(e.to_string())) {
+            Ok(_) => {
+                self.set_status("tela.bin", "done", None);
+                self.stash(&[z], &p.data_root);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&z); // 壞掉的壓縮檔丟掉，下次重新下載
+                self.set_status("tela.bin", "error", Some(e.clone()));
+                self.problem(format!("Tela 引擎安裝失敗（下次會重新下載）：{e}"));
+            }
         }
         let _ = std::fs::remove_dir(p.dl()); // 空了才會刪得掉
         Ok(())
@@ -5269,7 +5327,7 @@ mod tests {
         assert!(bundle.iter().any(|m| m.rel == "loras/moss/Excellent-Loras/SFT伪影修复/moss_image_sft_banding_fix_L37-41_bf16.safetensors"));
         // 2026-10-30 LTX 退場：影片包（10Eros v1.5、gemma、LTX 放大）整個拿掉，舊網頁送來的 video 安靜略過
         assert_eq!(pack_of("loras/snapref_v3_fp8.safetensors"), "anima");
-        assert_eq!(OPTIONAL_PACKS, ["pe_35b", "h3", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
+        assert_eq!(OPTIONAL_PACKS, ["pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
         // MiniMax H3 Image：w4a8＋VAE 在基本包，共用的 nvfp4 文字編碼器兩包都算；H3 影片的檔不能被搶走
         let mm: Vec<&str> = full.iter().map(|m| m.rel.as_str()).filter(|r| in_pack(r, "mmimage")).collect();
         assert_eq!(mm.len(), 3, "{mm:?}");

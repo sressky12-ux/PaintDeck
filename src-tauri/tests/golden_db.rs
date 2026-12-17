@@ -69,7 +69,12 @@ fn gallery_query(g: &Value) -> GalleryQuery {
     GalleryQuery {
         offset: g["offset"].as_i64().unwrap(),
         limit: g["limit"].as_i64().unwrap(),
-        fav: g["fav"].as_bool().unwrap(),
+        fav: if g["fav"].as_bool().unwrap() {
+            Some(true)
+        } else {
+            None
+        },
+        flag: None,
         mode: text("mode"),
         q: text("q"),
         trash: g["trash"].as_bool().unwrap(),
@@ -80,7 +85,17 @@ fn gallery_query(g: &Value) -> GalleryQuery {
         date_to: g["date_to"].as_f64(),
         sort: text("sort").unwrap(),
         album: None,
+        unclassified: false,
     }
+}
+
+fn strip_native_image_cols(mut r: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    r.shift_remove("flag");
+    r.shift_remove("batch_id");
+    r.shift_remove("parent_id");
+    r.shift_remove("model_name");
+    r.shift_remove("family_name");
+    r
 }
 
 fn query(db: &Db, x: &Value) -> Value {
@@ -100,13 +115,23 @@ fn query(db: &Db, x: &Value) -> Value {
         "image" => db
             .image(a[0].as_i64().unwrap())
             .unwrap()
+            .map(strip_native_image_cols)
             .map(Value::Object)
             .unwrap_or(Value::Null),
         "gallery" => {
             let (total, items) = db.gallery(&gallery_query(&a[0])).unwrap();
+            let items = items.into_iter().map(strip_native_image_cols).collect();
             json!({"total": total, "items": rows(items)})
         }
-        "facets" => db.facets().unwrap(),
+        "facets" => {
+            let mut v = db.facets().unwrap();
+            if let Some(m) = v.as_object_mut() {
+                m.shift_remove("unfav");
+                m.shift_remove("rejected");
+                m.shift_remove("unclassified");
+            }
+            v
+        }
         "images_by_ids" => {
             let ids: Vec<i64> = a[0]
                 .as_array()
@@ -114,7 +139,13 @@ fn query(db: &Db, x: &Value) -> Value {
                 .iter()
                 .map(|v| v.as_i64().unwrap())
                 .collect();
-            rows(db.images_by_ids(&ids).unwrap())
+            let items = db
+                .images_by_ids(&ids)
+                .unwrap()
+                .into_iter()
+                .map(strip_native_image_cols)
+                .collect();
+            rows(items)
         }
         "known_files" => {
             let mut v: Vec<_> = db.known_files().unwrap().into_iter().collect();
@@ -141,6 +172,9 @@ fn dump_tables(db: &Db) -> Value {
             .unwrap()
             .into_iter()
             .map(|mut r| {
+                if t == "images" {
+                    r = strip_native_image_cols(r);
+                }
                 for k in JSON_COLS {
                     if let Some(Value::String(txt)) = r.get(k) {
                         let v = serde_json::from_str(txt)
@@ -157,6 +191,13 @@ fn dump_tables(db: &Db) -> Value {
             .unwrap()
             .iter()
             .map(|r| r["name"].clone())
+            .filter(|name| {
+                t != "images"
+                    || !matches!(
+                        name.as_str(),
+                        Some("flag" | "batch_id" | "parent_id" | "model_name" | "family_name")
+                    )
+            })
             .collect::<Vec<_>>());
     }
     out["columns"] = cols;
@@ -230,6 +271,9 @@ fn db_matches_python() {
     check_queries(&db, &data, "讀舊檔", &mut fails);
     drop(db);
     let _ = std::fs::remove_file(&copy);
+    let mut bak = copy.into_os_string();
+    bak.push(".pre_g2.bak");
+    let _ = std::fs::remove_file(bak);
 
     let n = data["queries"].as_array().unwrap().len();
     println!(

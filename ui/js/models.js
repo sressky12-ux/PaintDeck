@@ -6,6 +6,7 @@ import { app } from "./state.js";
 import { tr } from "./i18n.js";
 import { exportSet } from "./wfpanel.js";
 import { addModels, trackModel } from "./modeldrop.js";
+import { mountMissingAssets } from "./imgmeta.js";
 
 let KINDS = [];          // [{id, label}]
 let DIRS = null;         // /api/models/dirs 的回應
@@ -424,7 +425,7 @@ async function sendFlow(body) {
     const w = r.workflow;
     const got = r.mode ? `這個檔收成「${modeLabel(r.mode)}」；` : "";
     flowOut("ok", `已匯入「${w.name}」：${got}這組現在有${w.modes.map(modeLabel).join("、")}。到生成頁的模型選單最下面選「⚙ ${w.name}」。`, r.warnings || []);
-    missingOut(r.missing_models || []);
+    missingOut(r.missing_models || [], w?.family || "");
     toast(`已匯入「${w.name}」`, "ok");
     await loadFlows();
     await app.refreshState();
@@ -438,15 +439,20 @@ async function sendFlow(body) {
   }
 }
 
-/** 匯入結果底下：工作流用到、這台電腦沒有的模型（api_wf::import 的 missing_models），LoRA／主模型／VAE 給一顆「到下載中心找」 */
-function missingOut(list) {
+/** 匯入結果底下：工作流用到、這台電腦沒有的模型（api_wf::import 的 missing_models），LoRA／主模型／VAE 支援自動找檔與內聯下載 */
+function missingOut(list, family = "") {
   if (!list.length) return;
   const KIND = { lora: "LoRA", model: "主模型", vae: "VAE", te: "文字編碼器" };
-  $("#mdFlowOut").append(el("div", { class: "wf-missing" },
-    el("div", { class: "st-err" }, `這個工作流用到 ${list.length} 個這台電腦沒有的模型，畫之前要先放好：`),
-    el("ul", { class: "vid-rules" }, ...list.map((m) => el("li", {},
-      el("span", { translate: "no" }, m.name), `（${KIND[m.kind] || m.kind}）`,
-      m.kind !== "te" && app.hubFind ? el("button", { class: "akey sm", type: "button", onclick: () => app.hubFind(m.name, m.kind) }, "到下載中心找") : null)))));
+  const searchable = list.filter((m) => m.kind === "lora" || m.kind === "model" || m.kind === "vae");
+  const others = list.filter((m) => !searchable.includes(m));
+  const box = el("div", { class: "wf-missing" },
+    el("div", { class: "st-err" }, `這個工作流用到 ${list.length} 個這台電腦沒有的模型，畫之前要先放好：`));
+  if (searchable.length) mountMissingAssets(box, searchable, { family });
+  if (others.length) {
+    box.append(el("ul", { class: "vid-rules" }, ...others.map((m) => el("li", {},
+      el("span", { translate: "no" }, m.name), `（${KIND[m.kind] || m.kind}）`))));
+  }
+  $("#mdFlowOut").append(box);
 }
 
 // 分析找不到某個地方（api_wf::import 回的 need）：問使用者是哪個節點。mark＝寫進去的標記，list＝candidates 裡的哪一類

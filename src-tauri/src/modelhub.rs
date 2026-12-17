@@ -501,6 +501,286 @@ pub fn rh_items(v: &Value) -> Result<(Vec<Value>, u64), String> {
     Ok((items, page["total"].as_u64().unwrap_or(0)))
 }
 
+// ---------------------------------------------------------------- 讀圖片參數：自動尋找缺少的 LoRA
+/// 去掉路徑與模型副檔名後的小寫主檔名（用於比對是否為同一個 LoRA）
+pub fn lora_stem(raw: &str) -> String {
+    let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let low = base.to_lowercase();
+    for ext in [".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"] {
+        if let Some(s) = low.strip_suffix(ext) {
+            return s.to_string();
+        }
+    }
+    low
+}
+
+/// 從圖片讀出的主模型檔名猜測目標家族（幫助 C 站／魔塔搜 LoRA 提準）
+pub fn infer_family_from_model_name(model: &str) -> Option<&'static str> {
+    let m = model.trim().to_lowercase();
+    if m.is_empty() {
+        return None;
+    }
+    if m.contains("moss") {
+        return Some("moss");
+    }
+    if m.contains("qwen") && (m.contains("2.1") || m.contains("2_1") || m.contains("21")) {
+        return Some("qwen21");
+    }
+    if m.contains("krea") {
+        return Some("krea2");
+    }
+    if m.contains("anima") {
+        return Some("anima");
+    }
+    if m.contains("minimax") && m.contains("image") {
+        return Some("mmimage");
+    }
+    if m.contains("minimax") || m.contains("10eros") || m.contains("h3_") {
+        return Some("h3");
+    }
+    if m.contains("flux") {
+        return Some("flux");
+    }
+    if m.contains("sdxl") || m.contains("illustrious") || m.contains("noobai") || m.contains("pony") {
+        return Some("sdxl");
+    }
+    if m.contains("sd15") || m.contains("sd_1_5") || m.contains("sd1.5") {
+        return Some("sd15");
+    }
+    None
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
+}
+
+pub fn has_cjk(s: &str) -> bool {
+    s.chars().any(is_cjk)
+}
+
+fn strip_cn_prefix(seg: &str) -> &str {
+    for p in ["触发词", "觸發詞", "画风", "畫風", "风格", "風格", "优化", "優化", "加速", "角色", "人物", "人像", "写实", "寫實", "光影", "细节", "細節"] {
+        if let Some(rest) = seg.strip_prefix(p) {
+            let r = rest.trim_start_matches([':', '：', '-', '_', ' ']);
+            if !r.is_empty() {
+                return r;
+            }
+        }
+    }
+    seg
+}
+
+fn is_noise_segment(seg: &str) -> bool {
+    let low = seg.trim().to_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    if matches!(
+        low.as_str(),
+        "lora" | "lyco" | "style" | "turbo" | "fast" | "fp8" | "fp16" | "bf16" | "int4" | "int8"
+            | "sft" | "base" | "v1" | "v2" | "v3" | "v4" | "v1.0" | "v2.0" | "v1.5" | "final"
+            | "加速" | "画风" | "畫風" | "优化" | "優化" | "风格" | "風格" | "角色" | "人物"
+            | "写实" | "寫實" | "触发词" | "觸發詞"
+    ) {
+        return true;
+    }
+    if let Some(rest) = low.strip_prefix("cfg") {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return true;
+        }
+    }
+    if let Some(rest) = low.strip_prefix('v') {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return true;
+        }
+    }
+    false
+}
+
+/// 把 LoRA 檔名整理成 1～3 組由精準到寬鬆的搜尋關鍵字（適用中文與英文命名）
+pub fn lora_search_terms(raw_name: &str) -> Vec<String> {
+    let base = raw_name.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let stem = {
+        let mut s = base;
+        for ext in [".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".SAFETENSORS"] {
+            if let Some(stripped) = s.strip_suffix(ext) {
+                s = stripped;
+                break;
+            }
+        }
+        s.trim()
+    };
+    if stem.is_empty() {
+        return vec![];
+    }
+
+    let raw_segs: Vec<&str> = stem
+        .split(['_', '-', ' ', '(', ')', '[', ']', '【', '】', '（', '）'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut cjk_terms: Vec<String> = vec![];
+    let mut latin_terms: Vec<String> = vec![];
+    let mut kept: Vec<String> = vec![];
+
+    for seg in raw_segs {
+        let cleaned = strip_cn_prefix(seg).trim();
+        if cleaned.is_empty() || is_noise_segment(cleaned) {
+            continue;
+        }
+        kept.push(cleaned.to_string());
+        if has_cjk(cleaned) {
+            cjk_terms.push(cleaned.to_string());
+        } else if cleaned.len() >= 3 && cleaned.chars().any(|c| c.is_ascii_alphabetic()) {
+            latin_terms.push(cleaned.to_string());
+        }
+    }
+
+    let mut out: Vec<String> = vec![];
+    let mut push_uniq = |s: String| {
+        let t = s.trim().to_string();
+        if !t.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+            out.push(t);
+        }
+    };
+
+    // 若原檔名含中文＋英文代號（如「优化_暖阳辉光_Afterlight」），優先搜最核心的中文詞與英文詞
+    if !cjk_terms.is_empty() {
+        if let Some(best_cn) = cjk_terms.iter().max_by_key(|s| s.chars().count()) {
+            push_uniq(best_cn.clone());
+        }
+        if !latin_terms.is_empty() {
+            let joined_en = latin_terms.join(" ");
+            push_uniq(joined_en);
+        }
+        if kept.len() >= 2 {
+            push_uniq(kept.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
+        }
+    } else if !kept.is_empty() {
+        push_uniq(kept.join(" "));
+        if kept.len() > 2 {
+            push_uniq(kept.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
+        }
+    }
+    push_uniq(stem.replace('_', " "));
+    out.truncate(3);
+    out
+}
+
+/// 計算某個來源候選檔案跟目標 LoRA 名稱的相符分數（0～95；100 保留給 Hash／VersionId）
+pub fn score_lora_candidate(
+    want_name: &str,
+    want_family: Option<&str>,
+    item_title: &str,
+    item_family: Option<&str>,
+    file_name: &str,
+) -> (u32, &'static str) {
+    let want = lora_stem(want_name);
+    let fname = lora_stem(file_name);
+    if !want.is_empty() && !fname.is_empty() && want == fname {
+        return (95, "exact_file");
+    }
+
+    let hay = format!("{} {}", item_title.to_lowercase(), fname);
+    let terms = lora_search_terms(want_name);
+    let mut score: u32 = 20;
+
+    if !want.is_empty() && (fname.contains(&want) || want.contains(&fname)) && fname.chars().count() >= 4 {
+        score += 48;
+    } else {
+        let mut hits = 0u32;
+        for t in &terms {
+            let tl = t.to_lowercase();
+            if tl.chars().count() >= 2 && hay.contains(&tl) {
+                hits += 1;
+            }
+        }
+        if hits > 0 {
+            score += (hits * 24).min(56);
+        }
+    }
+
+    if let (Some(wf), Some(cf)) = (want_family, item_family) {
+        if wf == cf {
+            score += 12;
+        } else {
+            score = score.saturating_sub(18);
+        }
+    }
+
+    (score.min(88), "keyword")
+}
+
+/// 把 Civitai `/model-versions/{id}` 或 `/by-hash/{hash}` 的單筆版本 JSON 轉成 resolve_lora／resolve_asset 候選物件
+pub fn civitai_version_match(ver: &Value, match_kind: &'static str) -> Option<Value> {
+    civitai_version_match_kind(ver, "lora", match_kind)
+}
+
+pub fn civitai_version_match_kind(ver: &Value, kind: &str, match_kind: &'static str) -> Option<Value> {
+    let model_id = ver["modelId"].as_i64()?;
+    let version_id = ver["id"].as_i64()?;
+    let model = &ver["model"];
+    let mtype = model["type"].as_str().unwrap_or("");
+    let type_ok = match kind {
+        "model" => mtype.is_empty() || mtype.eq_ignore_ascii_case("checkpoint"),
+        "vae" => mtype.is_empty() || mtype.eq_ignore_ascii_case("vae"),
+        _ => mtype.is_empty() || mtype.eq_ignore_ascii_case("lora") || mtype.eq_ignore_ascii_case("locon") || mtype.eq_ignore_ascii_case("dora"),
+    };
+    if !type_ok {
+        return None;
+    }
+    let files: Vec<&Value> = ver["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["name"].as_str().is_some_and(|n| crate::model_dirs::is_model_file(std::path::Path::new(n))))
+        .collect();
+    let f = files
+        .iter()
+        .copied()
+        .find(|f| f["primary"] == true)
+        .or_else(|| files.first().copied())?;
+    let fname = f["name"].as_str()?;
+    let base = ver["baseModel"].as_str().unwrap_or("");
+    let fam = family_of_civitai(base);
+    let size = f["sizeKB"].as_f64().map(|k| (k * 1024.0) as u64);
+    let sha256 = f["hashes"]["SHA256"].as_str().map(str::to_lowercase);
+    let dl_url = f["downloadUrl"].as_str().unwrap_or("");
+    let title = model["name"].as_str().or_else(|| ver["name"].as_str()).unwrap_or(fname);
+    let image = ver["images"].as_array().and_then(|a| a.first()).and_then(|i| i["url"].as_str());
+    let file_obj = json!({
+        "name": fname, "size": size, "sha256": sha256, "url": dl_url, "primary": true,
+    });
+    Some(json!({
+        "source": "civitai",
+        "source_label": "C 站",
+        "id": model_id.to_string(),
+        "version": version_id,
+        "exact": true,
+        "match_kind": match_kind,
+        "score": 100,
+        "title": title,
+        "author": Value::Null,
+        "url": format!("https://civitai.com/models/{model_id}?modelVersionId={version_id}"),
+        "image": image,
+        "family": fam,
+        "family_label": fam.and_then(family).map(|x| x.label),
+        "base": base,
+        "downloads": ver["stats"]["downloadCount"].as_u64().unwrap_or(0),
+        "file": file_obj,
+        "download": {
+            "source": "civitai",
+            "id": model_id.to_string(),
+            "kind": kind,
+            "family": fam.unwrap_or(""),
+            "base": base,
+            "version": version_id,
+            "file": { "name": fname, "size": size, "sha256": sha256, "url": dl_url },
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -705,5 +985,53 @@ mod tests {
         assert_eq!((items[0]["downloads"].as_u64(), items[0]["url"].as_str()), (Some(12), Some("https://www.runninghub.cn/post/2004520621293486081")));
         assert!(rh_items(&json!({"code": 500, "msg": "busy"})).unwrap_err().contains("busy"));
         assert_eq!(rh_body("qwen", 0)["pageNum"], 1);
+    }
+
+    #[test]
+    fn lora_search_terms_and_scoring_for_cn_and_en_names() {
+        assert_eq!(infer_family_from_model_name("moss_image_sft_int8_convrot.safetensors"), Some("moss"));
+        assert_eq!(infer_family_from_model_name("qwen_image_2.1_turbo.safetensors"), Some("qwen21"));
+        assert_eq!(infer_family_from_model_name("anima_v1.safetensors"), Some("anima"));
+
+        let t1 = lora_search_terms("加速_16步高画质_cfg1.safetensors");
+        assert_eq!(t1[0], "16步高画质");
+
+        let t2 = lora_search_terms("画风_MJ中式美学_触发词MJCN_Style.safetensors");
+        assert!(t2.iter().any(|s| s.contains("MJ中式美学")), "{t2:?}");
+        assert!(t2.iter().any(|s| s.contains("MJCN")), "{t2:?}");
+
+        let t3 = lora_search_terms("优化_摆脱AI眼神_TheLook.safetensors");
+        assert!(t3.iter().any(|s| s == "摆脱AI眼神"), "{t3:?}");
+        assert!(t3.iter().any(|s| s == "TheLook"), "{t3:?}");
+
+        let t4 = lora_search_terms("优化_暖阳辉光_Afterlight.safetensors");
+        assert!(t4.iter().any(|s| s == "暖阳辉光"), "{t4:?}");
+        assert!(t4.iter().any(|s| s == "Afterlight"), "{t4:?}");
+
+        let (s_exact, k_exact) = score_lora_candidate(
+            "优化_暖阳辉光_Afterlight.safetensors",
+            Some("moss"),
+            "暖阳辉光",
+            Some("moss"),
+            "sub/优化_暖阳辉光_Afterlight.safetensors",
+        );
+        assert_eq!((s_exact, k_exact), (95, "exact_file"));
+
+        let (s_match, k_match) = score_lora_candidate(
+            "优化_暖阳辉光_Afterlight.safetensors",
+            Some("moss"),
+            "暖阳辉光 Afterlight",
+            Some("moss"),
+            "afterlight_v1.safetensors",
+        );
+        let (s_wrong_fam, _) = score_lora_candidate(
+            "优化_暖阳辉光_Afterlight.safetensors",
+            Some("moss"),
+            "暖阳辉光 Afterlight",
+            Some("sdxl"),
+            "afterlight_v1.safetensors",
+        );
+        assert_eq!(k_match, "keyword");
+        assert!(s_match > s_wrong_fam, "{s_match} vs {s_wrong_fam}");
     }
 }

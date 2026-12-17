@@ -427,24 +427,75 @@ pub(crate) fn sorted_ids(m: &Map<String, Value>) -> Vec<String> {
 /// 一個提示詞要換的欄位們：(節點, 欄位)。同一個節點可以有好幾格（SDXL 的 text_g＋text_l、Flux 的 clip_l＋t5xxl…），每一格都換
 pub(crate) type Slots = Vec<(String, String)>;
 
-/// 只有一格文字的節點（CLIPTextEncode 的 text、各種編碼器的 prompt）
-const TEXT_KEYS: [&str; 2] = ["text", "prompt"];
+/// 只有一格文字的節點（CLIPTextEncode 的 text、各種編碼器的 prompt／user_prompt）
+const TEXT_KEYS: [&str; 3] = ["text", "prompt", "user_prompt"];
 /// 有好幾格文字的節點，有哪格換哪格：CLIPTextEncodeSDXL（text_g、text_l）、CLIPTextEncodeFlux（clip_l、t5xxl）、
 /// CLIPTextEncodeSD3（clip_l、clip_g、t5xxl）、HunyuanDiT（bert、mt5xl）
 const MULTI_TEXT_KEYS: [&str; 7] = [
     "text_g", "text_l", "clip_l", "clip_g", "t5xxl", "bert", "mt5xl",
 ];
-/// 文字框的欄位接到別的節點時，那個「放字串的節點」把字串放在哪個欄位（Primitive String、StringConstant、Text Multiline、CR Text…）
-const STRING_KEYS: [&str; 5] = ["value", "string", "text", "prompt", "String"];
+/// 文字框的欄位接到別的節點時，那個「放字串的節點」把字串放在哪個欄位（Primitive String、StringConstant、Text Multiline、CR Text、ImpactWildcard…）
+const STRING_KEYS: [&str; 14] = [
+    "populated_text",
+    "value",
+    "string",
+    "text",
+    "prompt",
+    "String",
+    "prompt_text",
+    "user_prompt",
+    "multiline_string",
+    "string_field",
+    "wildcard_text",
+    "input_text",
+    "caption",
+    "instruction",
+];
 
-/// 文字欄位接到別的節點（Primitive、String、Text Multiline…）：順著連線找到真正放字串的節點欄位；上游沒有放字串的欄位就 None
-pub(crate) fn text_source(m: &Map<String, Value>, link: &Value) -> Option<(String, String)> {
+fn text_source_inner(
+    m: &Map<String, Value>,
+    link: &Value,
+    depth: usize,
+    seen: &mut std::collections::HashSet<String>,
+) -> Option<(String, String)> {
+    if depth >= 8 {
+        return None;
+    }
     let from = link.get(0)?.as_str()?;
-    let inp = m.get(from)?.get("inputs")?.as_object()?;
-    STRING_KEYS
+    if !seen.insert(from.to_string()) {
+        return None;
+    }
+    let node = m.get(from)?;
+    let inp = node.get("inputs")?.as_object()?;
+    if let Some(k) = STRING_KEYS
         .iter()
         .find(|k| inp.get(**k).is_some_and(Value::is_string))
-        .map(|k| (from.to_string(), (*k).to_string()))
+    {
+        return Some((from.to_string(), (*k).to_string()));
+    }
+    // 中繼節點（Reroute、ShowText、PreviewAny、Switch、Translator 等）：若只有一個上游字串連線，繼續往上游追
+    let relay_keys = ["text", "string", "value", "prompt", "input", "anything", "*", "text_0"];
+    for k in relay_keys {
+        if let Some(v) = inp.get(k).filter(|v| is_link(v)) {
+            if let Some(hit) = text_source_inner(m, v, depth + 1, seen) {
+                return Some(hit);
+            }
+        }
+    }
+    let cls = class(Some(node)).to_lowercase();
+    if cls.contains("reroute") || cls.contains("showtext") || cls.contains("preview") || cls.contains("anythingeverywhere") {
+        let links: Vec<&Value> = inp.values().filter(|v| is_link(v)).collect();
+        if links.len() == 1 {
+            return text_source_inner(m, links[0], depth + 1, seen);
+        }
+    }
+    None
+}
+
+/// 文字欄位接到別的節點（Primitive、String、Text Multiline、Reroute、ShowText…）：順著連線找到真正放字串的節點欄位；上游沒有放字串的欄位就 None
+pub(crate) fn text_source(m: &Map<String, Value>, link: &Value) -> Option<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    text_source_inner(m, link, 0, &mut seen)
 }
 
 /// 這個節點自己放的提示詞欄位（沒有就空）：text／prompt；SDXL、Flux、SD3 的多格欄位；Efficiency Eff. Loader 的 positive／negative 字串欄位。
@@ -475,22 +526,34 @@ fn text_here(m: &Map<String, Value>, id: &str, inp: &Map<String, Value>, neg: bo
     }) {
         return vec![s];
     }
-    let own = if neg { "negative" } else { "positive" };
-    if is_str(own) {
-        return vec![(id.to_string(), own.to_string())];
+    let own_keys: &[&str] = if neg {
+        &["negative", "text_negative", "negative_prompt"]
+    } else {
+        &["positive", "text_positive", "positive_prompt"]
+    };
+    if let Some(k) = own_keys.iter().find(|k| is_str(k)) {
+        return vec![(id.to_string(), (*k).to_string())];
+    }
+    if let Some(s) = own_keys.iter().find_map(|k| {
+        inp.get(*k)
+            .filter(|v| is_link(v))
+            .and_then(|v| text_source(m, v))
+    }) {
+        return vec![s];
     }
     vec![]
 }
 
-/// 從某個節點往回找文字框：先走 positive（找負面時先走 negative），再走 conditioning 開頭的輸入。
-/// neg＝找的是負面提示詞（Eff. Loader 這類把 positive、negative 都放在同一個節點的，要看是哪一邊）
+/// 從某個節點往回找文字框：先走 positive（找負面時先走 negative），再走 conditioning／cond／ctx／pipe 或 Reroute。
+/// neg＝找的是負面提示詞（Eff. Loader、rgthree Context 這類把 positive、negative 都放在同一個節點的，要看是哪一邊）
 pub(crate) fn walk_text(
     m: &Map<String, Value>,
     id: &str,
     depth: usize,
     neg: bool,
 ) -> Option<Slots> {
-    let inp = m.get(id)?.get("inputs")?.as_object()?;
+    let node = m.get(id)?;
+    let inp = node.get("inputs")?.as_object()?;
     let here = text_here(m, id, inp, neg);
     if !here.is_empty() {
         return Some(here);
@@ -499,15 +562,30 @@ pub(crate) fn walk_text(
         return None;
     }
     let link = |k: &str| inp.get(k).filter(|v| is_link(v));
+    let cls = class(Some(node)).to_lowercase();
     let next = neg
-        .then(|| link("negative"))
+        .then(|| link("negative").or_else(|| link("neg")))
         .flatten()
+        .or_else(|| (!neg).then(|| link("positive").or_else(|| link("pos"))).flatten())
         .or_else(|| link("positive"))
         .or_else(|| {
             inp.iter()
-                .filter(|(k, v)| k.starts_with("conditioning") && is_link(v))
+                .filter(|(k, v)| (k.starts_with("conditioning") || k.as_str() == "cond" || k.ends_with("_cond")) && is_link(v))
                 .map(|(_, v)| v)
                 .next()
+        })
+        .or_else(|| {
+            ["base_ctx", "ctx", "context", "basic_pipe", "pipe"]
+                .into_iter()
+                .find_map(link)
+        })
+        .or_else(|| {
+            if cls.contains("reroute") {
+                let links: Vec<&Value> = inp.values().filter(|v| is_link(v)).collect();
+                (links.len() == 1).then(|| links[0])
+            } else {
+                None
+            }
         })?;
     walk_text(m, next[0].as_str()?, depth + 1, neg)
 }
