@@ -45,8 +45,17 @@ fn note(s: impl Into<String>) {
 /// 引擎狀態（導演台顯示用）；開著自動更新、超過一天沒問官方就在背景問，有新版且閒置就換上
 async fn status(app: &Shared) -> serde_json::Value {
     let (root, models) = (root(app), models(app));
-    let (r, m) = (root.clone(), models.clone());
-    let (mut needs, st) = blocking(move || (crate::tela::missing(&r, &m), crate::tela::load(&r))).await;
+    let mut roots = app.paths.lora_roots();
+    roots.push(root.join("models").join("loras"));
+    let (r, m, lr) = (root.clone(), models.clone(), roots);
+    let (mut needs, st, (h3_loras, all_loras)) = blocking(move || {
+        (
+            crate::tela::missing(&r, &m),
+            crate::tela::load(&r),
+            scan_loras(&lr),
+        )
+    })
+    .await;
     if crate::studio::tools(&app.paths.data).ffmpeg.is_none() {
         needs.push("FFmpeg".into())
     }
@@ -56,6 +65,7 @@ async fn status(app: &Shared) -> serde_json::Value {
     }
     let newer = st.latest.as_ref().filter(|l| installed && st.version.as_deref().is_some_and(|v| crate::tela::newer(&l.tag, v)));
     json!({"available":needs.is_empty(),"missing":needs,"model":CHECKPOINT,"busy":ACTIVE.lock().unwrap().is_some(),"pack":"tela",
+        "h3_loras":h3_loras,"loras":all_loras,
         "engine":{"installed":installed,"version":st.version,"previous":st.previous,"verified":st.verified,"auto":st.auto,
             "latest":st.latest.as_ref().map(|l| &l.tag),"update":newer.map(|l| &l.tag),"skip":st.skip,"pin":crate::tela::PIN_TAG,
             "task":ENGINE.lock().unwrap().clone(),"note":NOTE.lock().unwrap().clone()}})
@@ -208,6 +218,16 @@ pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>)
     }
     Ok(Json(status(&app).await).into_response())
 }
+fn default_strength() -> f64 {
+    1.0
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LoraSpec {
+    name: String,
+    #[serde(default = "default_strength")]
+    strength: f64,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Shot {
@@ -223,6 +243,64 @@ pub(super) struct Shot {
     last: Option<String>,
     refs: Vec<String>,
     motion: Vec<String>,
+    #[serde(default)]
+    loras: Vec<LoraSpec>,
+}
+fn lora_name_ok(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 260 || s.starts_with(['/', '\\']) || s.contains(':') || s.chars().any(char::is_control) {
+        return false;
+    }
+    if s.split(['/', '\\']).any(|p| p.is_empty() || p == "." || p == "..") {
+        return false;
+    }
+    let low = s.to_ascii_lowercase();
+    low.ends_with(".safetensors") || low.ends_with(".sft") || low.ends_with(".pt")
+}
+fn scan_loras(roots: &[PathBuf]) -> (Vec<String>, Vec<String>) {
+    fn walk(base: &Path, dir: &Path, seen: &mut std::collections::BTreeSet<String>, h3: &mut std::collections::BTreeSet<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                walk(base, &p, seen, h3);
+            } else if p.is_file() {
+                let Ok(rel) = p.strip_prefix(base) else { continue };
+                let name = rel.to_string_lossy().replace('\\', "/");
+                if !lora_name_ok(&name) {
+                    continue;
+                }
+                if seen.insert(name.clone()) && crate::families::is_h3(&p) {
+                    h3.insert(name);
+                }
+            }
+        }
+    }
+    let (mut all, mut h3) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for r in roots {
+        walk(r, r, &mut all, &mut h3);
+    }
+    (h3.into_iter().collect(), all.into_iter().collect())
+}
+fn resolve_loras(roots: &[PathBuf], loras: &[LoraSpec]) -> Result<Vec<(PathBuf, f64)>, String> {
+    let mut out = Vec::with_capacity(loras.len());
+    for l in loras {
+        let found = roots
+            .iter()
+            .filter_map(|r| crate::comfy::join_inside(r, l.name.trim()))
+            .find(|p| p.is_file());
+        let Some(path) = found else {
+            return Err(format!("找不到影片 LoRA：{}", l.name));
+        };
+        out.push((path, l.strength));
+    }
+    Ok(out)
+}
+fn lora_arg(path: &Path, strength: f64) -> String {
+    let s = format!("{strength:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    let s = if s == "-0" || s.is_empty() { "0" } else { s };
+    format!("{}:{s}", path.display())
 }
 fn ticket_ok(s: &str) -> bool {
     s.len() == 36
@@ -277,6 +355,14 @@ impl Shot {
         {
             return Err("首幀、參考圖或接續畫面無效".into());
         }
+        if self.loras.len() > 8
+            || self
+                .loras
+                .iter()
+                .any(|l| !lora_name_ok(&l.name) || !l.strength.is_finite() || !(-2.0..=2.0).contains(&l.strength))
+        {
+            return Err("影片 LoRA 名稱或強度無效（最多 8 顆，強度 -2～2）".into());
+        }
         Ok(())
     }
 }
@@ -302,7 +388,19 @@ async fn run(c: &mut Command, stage: &str) -> Result<(), String> {
     }
     Ok(())
 }
-async fn render(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot) -> Result<(), String> {
+struct RenderJob<'a> {
+    root: &'a Path,
+    models: &'a Path,
+    dir: &'a Path,
+    input: &'a Path,
+    ff: &'a Path,
+    shot: &'a Shot,
+    loras: &'a [(PathBuf, f64)],
+}
+async fn render(job: &RenderJob<'_>) -> Result<(), String> {
+    let (root, models, dir, input, ff, s, resolved_loras) = (
+        job.root, job.models, job.dir, job.input, job.ff, job.shot, job.loras,
+    );
     let tmp = tempfile::Builder::new()
         .prefix("media-")
         .tempdir_in(dir)
@@ -349,8 +447,6 @@ async fn render(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path,
             "--offline",
             "--checkpoint",
             CHECKPOINT,
-            "--lora",
-            "none",
             "--quant",
             "dit=w4a8",
             "--quant",
@@ -386,6 +482,13 @@ async fn render(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path,
             "--prompt",
             "@prompt.txt",
         ]);
+    if resolved_loras.is_empty() {
+        c.args(["--lora", "none"]);
+    } else {
+        for (p, st) in resolved_loras {
+            c.arg("--lora").arg(lora_arg(p, *st));
+        }
+    }
     fs::write(wd.join("prompt.txt"), &s.prompt)
         .await
         .map_err(|e| e.to_string())?;
@@ -435,11 +538,11 @@ async fn render(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path,
         .map_err(|e| e.to_string())
 }
 /// 拍一次（可以停、最多兩小時）
-async fn take(root: &Path, models: &Path, dir: &Path, input: &Path, ff: &Path, s: &Shot, cancel: &CancellationToken) -> Result<(), String> {
+async fn take(job: &RenderJob<'_>, cancel: &CancellationToken) -> Result<(), String> {
     tokio::select! {
         _ = cancel.cancelled() => Err("拍攝已停止".into()),
         _ = tokio::time::sleep(Duration::from_secs(7200)) => Err("拍攝逾時".into()),
-        r = render(root, models, dir, input, ff, s) => r,
+        r = render(job) => r,
     }
 }
 /// 目前版本還沒拍成功過、又有上一版：退回上一版（目前版本記成不相容）。回傳 (退掉的版本, 退回的版本)
@@ -488,6 +591,9 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
     if s.inputs().any(|n| !input.join(n).is_file()) {
         return Err(bad("拍攝素材已遺失，請重新選取"));
     }
+    let mut lora_roots = app.paths.lora_roots();
+    lora_roots.push(root.join("models").join("loras"));
+    let resolved_loras = resolve_loras(&lora_roots, &s.loras).map_err(bad)?;
     if let Ok(q) = app.comfy.get("/queue").await {
         if ["queue_running", "queue_pending"]
             .iter()
@@ -518,13 +624,22 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
     }
     let ticket = s.ticket.clone();
     tokio::spawn(async move {
-        let mut result = take(&root, &models, &dir, &input, &ff, &s, &cancel).await;
+        let job = RenderJob {
+            root: &root,
+            models: &models,
+            dir: &dir,
+            input: &input,
+            ff: &ff,
+            shot: &s,
+            loras: &resolved_loras,
+        };
+        let mut result = take(&job, &cancel).await;
         // 自動換上的新版還沒拍成功過就失敗：退回上一版重拍一次。舊版成功＝新版跟模型不相容（留在 skip），舊版也失敗＝不是版本的問題
         let mut fell = None;
         if result.is_err() && !cancel.is_cancelled() {
             if let Some((bad_tag, back)) = fall_back(&root).await {
                 note(format!("Tela {bad_tag} 拍攝失敗，已退回 {back} 重拍"));
-                result = take(&root, &models, &dir, &input, &ff, &s, &cancel).await;
+                result = take(&job, &cancel).await;
                 note(if result.is_ok() {
                     format!("Tela {bad_tag} 跟目前的模型不相容，已退回 {back}（之後不再自動裝 {bad_tag}）")
                 } else {
@@ -614,6 +729,22 @@ mod tests {
         s.frames = 362;
         assert!(s.validate().is_ok());
         s.size = "--help".into();
+        assert!(s.validate().is_err());
+    }
+    #[test]
+    fn validates_and_formats_loras() {
+        let mut s = sample();
+        s.loras = vec![LoraSpec { name: "h3/style_a.safetensors".into(), strength: 0.75 }];
+        assert!(s.validate().is_ok());
+        assert_eq!(lora_arg(Path::new("F:\\loras\\style_a.safetensors"), 0.75), "F:\\loras\\style_a.safetensors:0.75");
+        assert_eq!(lora_arg(Path::new("a.safetensors"), 1.0), "a.safetensors:1");
+        for bad_name in ["", "../a.safetensors", "/abs.safetensors", "a.safetensors:1:ref", "not_a_lora.txt"] {
+            s.loras = vec![LoraSpec { name: bad_name.into(), strength: 1.0 }];
+            assert!(s.validate().is_err(), "{bad_name}");
+        }
+        s.loras = vec![LoraSpec { name: "ok.safetensors".into(), strength: 2.5 }];
+        assert!(s.validate().is_err());
+        s.loras = vec![LoraSpec { name: "ok.safetensors".into(), strength: 1.0 }; 9];
         assert!(s.validate().is_err());
     }
 }

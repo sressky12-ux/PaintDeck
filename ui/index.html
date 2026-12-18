@@ -146,10 +146,9 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p><strong>圖庫 2.0</strong>：★ 收藏自動防誤刪鎖定，改為三欄工作台與橫向時間流，新增抽卡堆挑贏家、零彈窗鍵盤挑片、15 秒撤銷、拖曳歸檔、清倉精靈與衍生進化譜系。</p>
-        <p><strong>PoseWear v1.6+</strong>：左側與抽屜正名為 PoseWear，升級無限空間畫布、多圖對比、獨立髮型／場景槽位、參考拼圖匯出與一鍵「交給繪匣」。</p>
-        <p><strong>讀圖片參數與匯入工作流</strong>：強化 ComfyUI 自訂／串接／Wildcard 文字節點讀詞，缺主模型、LoRA 或 VAE 可直接從 C 站／魔塔搜尋下載。</p>
-        <p><strong>Tela 高速影片引擎（選配）</strong>：安裝精靈與導演台支援一鍵安裝、自動跟隨官方新版與失敗退版重拍（模型權重需另行確認下載）。</p>
+        <p><strong>導演台影片 LoRA（H3＋Tela）</strong>：右欄「拍攝設定」新增影片 LoRA 選單，自動區分 H3 影片與其他本機 LoRA，最多疊加 8 顆並獨立微調強度，ComfyUI H3 與 Tela 雙引擎皆支援。</p>
+        <p><strong>角色設定圖工坊</strong>：優化男性四視圖「做裸體版」提示詞，補寫自然美型比例並收斂背面視角，推薦使用 Qwen 2.1。</p>
+        <p><strong>沿用 26.1218.3 重點</strong>：圖庫 2.0（★ 收藏防誤刪與三欄工作台）、PoseWear v1.6+、讀圖片參數缺檔自動搜尋下載與 Tela 一鍵安裝。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -2220,7 +2219,7 @@
     </section>
     <section class="cs-step">
       <span class="sub">④ 裸體版（選填）：拿選好的轉身圖，走四視圖編輯的「全裸」</span>
-      <div class="row gap wrap"><button class="akey" id="csNudeGo" type="button">做裸體版</button><span class="muted sm">男性的句子還沒實測過</span></div>
+      <div class="row gap wrap"><button class="akey" id="csNudeGo" type="button">做裸體版</button><span class="muted sm">男女四視圖皆已實測（推薦 Qwen 2.1）</span></div>
       <div class="dir-pic" id="csNude"></div>
       <div class="dir-cands" id="csNudeCands" hidden></div>
     </section>

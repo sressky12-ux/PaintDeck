@@ -33,6 +33,12 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1218.4
+
+- **Director Video LoRA Picker (ComfyUI H3 + Tela)**: Added a video LoRA selector inside the Director workspace right-panel shoot settings. Automatically groups H3 video LoRAs and other local LoRAs (including offline disk scan for Tela), deduplicates cross-platform paths, supports stacking up to 8 LoRAs with per-item strength (`-2` to `2`), and reflects active LoRAs in the shoot plan inspector.
+- **Character Sheet Workshop**: Refined the male turnaround sheet prompt for cleaner, well-proportioned anatomy and clean back-view alignment (recommended with Qwen 2.1).
+- Updated [PaintDeck skill](resources/extras/fablecut/paintdeck/SKILL.md) and [skill package](https://github.com/sressky12-ux/PaintDeck/releases/download/v26.1218.4/paintdeck.zip).
+
 ## What’s in 26.1218.3
 
 - **Gallery 2.0**: Favorited (★) images are automatically deletion-protected across single, batch, and album actions. Rebuilt as a three-pane workspace with horizontal date-grouped strips, batch stacks with side-by-side picker, modal-free keyboard culling (`F`/`X`/`Space`), 15-second `Ctrl+Z` undo, drag-to-album organization, cleanup wizard, FTS5 search, and derivative lineage (with automatic pre-migration database backup).

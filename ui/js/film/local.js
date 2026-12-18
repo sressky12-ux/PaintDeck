@@ -39,6 +39,7 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
     if (!capabilities.motion_native) throw Error("目前後端未支援沿用原片尺寸");
     params.motion_native = true;
   }
+  if (cfg.loras.length) params.loras = cfg.loras.map(({ name, strength }) => ({ name, strength }));
   if (capabilities.pick) params.model = capabilities.pick;
   if (capabilities.chunk) params.ff_chunks = 8;
   if (capabilities.split_encode) params.split_encode = "on";

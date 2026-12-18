@@ -773,3 +773,12 @@ footer {
 #flowNodes button:disabled {opacity:1;cursor:default}
 #runRows article {height:auto}
 #slate {height:65px;min-height:50px}
+#loraBox {margin:10px 0;padding:8px;border:1px solid #b5ab9655;border-radius:6px;display:flex;flex-direction:column;gap:6px}
+#loraBox .lora-add {flex-wrap:nowrap;gap:6px}
+#loraBox .lora-add select {flex:1;min-width:0}
+#loraList {display:flex;flex-direction:column;gap:5px}
+#loraList:empty {display:none}
+.lora-row {display:grid;grid-template-columns:minmax(0,1fr) 68px auto;align-items:center;gap:6px;padding:4px 6px;border-radius:5px;background:rgba(128,128,128,.12)}
+.lora-row span {font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lora-row input {width:100%;padding:3px 5px;font-size:12px}
+.lora-row button {padding:2px 7px;font-size:12px}

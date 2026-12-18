@@ -1565,6 +1565,86 @@ import { directing } from "./directing.js";
 const endpoint = "/api/film/tela";
 directing({project:()=>project,focus:()=>focusIndex,select,change,api,endpoint,action,videos,grab,flushPrompt});
 const configFields = { engine:"engine", nativeSize:"size", genQuality:"quality", sampleSteps:"steps", vram:"budget", spark:"spark", sampler:"sampler", selflift:"selflift", speedup:"speedup" };
+let loraCatalog = null;
+const loraKey = (n) => String(n || "").replace(/\\/g, "/");
+const loraBase = (n) => String(n || "").split(/[\\/]/).pop().replace(/\.(safetensors|sft|pt)$/i, "");
+function paintLoraPick() {
+  const sel = $("loraPick");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.replaceChildren(new Option("選擇 H3 影片 LoRA…", ""));
+  if (!loraCatalog) return;
+  const addGroup = (label, list) => {
+    if (!list.length) return;
+    const g = document.createElement("optgroup");
+    g.label = label;
+    for (const name of list) g.append(new Option(loraBase(name), name));
+    sel.append(g);
+  };
+  const h3Set = new Set(loraCatalog.h3);
+  const others = loraCatalog.all.filter((n) => !h3Set.has(n));
+  addGroup("H3 影片 LoRA", loraCatalog.h3);
+  addGroup("其他本機 LoRA", others);
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  $("loraHint").textContent = loraCatalog.h3.length
+    ? `找到 ${loraCatalog.h3.length} 顆 H3 影片 LoRA（共 ${loraCatalog.all.length} 顆本機 LoRA）；ComfyUI H3 與 Tela 都支援。`
+    : loraCatalog.all.length
+      ? `尚未偵測到 H3 家族 LoRA（其他本機 LoRA 共 ${loraCatalog.all.length} 顆）；請把 H3 LoRA 放進 ComfyUI\\models\\loras 後按重新整理。`
+      : "目前沒有掃到本機 LoRA；放進 ComfyUI\\models\\loras 後按重新整理就會出現。";
+}
+async function loadLoras(force = false) {
+  if (loraCatalog && !force) return;
+  const all = new Map(), h3 = new Set();
+  const add = (n, isH3) => {
+    const k = loraKey(n);
+    if (!k) return;
+    if (!all.has(k)) all.set(k, n);
+    if (isH3) h3.add(k);
+  };
+  const [h3Info, telaInfo] = await Promise.all([
+    api("/api/h3/info").catch(() => null),
+    api(endpoint).catch(() => null),
+  ]);
+  for (const n of h3Info?.local?.h3_loras || []) add(n, true);
+  for (const n of h3Info?.local?.loras || []) add(n, false);
+  for (const n of telaInfo?.h3_loras || []) add(n, true);
+  for (const n of telaInfo?.loras || []) add(n, false);
+  const sortVal = (keys) => keys.map((k) => all.get(k)).sort((a, b) => a.localeCompare(b));
+  loraCatalog = { h3: sortVal([...h3]), all: sortVal([...all.keys()]) };
+  paintLoraPick();
+}
+function paintLoraList(s, list) {
+  const box = $("loraList");
+  if (!box) return;
+  box.replaceChildren(...list.map((item, idx) => {
+    const row = document.createElement("div");
+    row.className = "lora-row";
+    const label = document.createElement("span");
+    label.textContent = loraBase(item.name);
+    label.title = item.name;
+    const strength = document.createElement("input");
+    strength.type = "number";
+    strength.min = "-2";
+    strength.max = "2";
+    strength.step = "0.05";
+    strength.value = String(item.strength);
+    strength.ariaLabel = label.textContent + " 強度";
+    strength.onchange = () => {
+      const v = Math.max(-2, Math.min(2, Number(strength.value) || 0));
+      change(() => {
+        const next = settings(s).loras.map((x, i) => (i === idx ? { ...x, strength: v } : x));
+        setSetup(s, "loras", next);
+      });
+    };
+    const del = document.createElement("button");
+    del.type = "button";
+    del.textContent = "✕";
+    del.title = "移除這顆 LoRA";
+    del.onclick = () => change(() => setSetup(s, "loras", settings(s).loras.filter((_, i) => i !== idx)));
+    row.append(label, strength, del);
+    return row;
+  }));
+}
 function showSettings(s) {
   const cfg = settings(s), tela = cfg.engine === "tela";
   for (const [name,k] of Object.entries(configFields)) {
@@ -1573,7 +1653,9 @@ function showSettings(s) {
     else el.value = cfg[k];
   }
   $("cues").textContent="分時提示 · "+(s.beats?.length || 0);
-  $("recipeLabel").textContent=tela?"Tela · "+cfg.size:"H3 · "+({fast:"快速",standard:"標準",high:"細緻"})[cfg.quality];
+  const loraTag = cfg.loras.length ? " · " + cfg.loras.length + " LoRA" : "";
+  $("recipeLabel").textContent=(tela?"Tela · "+cfg.size:"H3 · "+({fast:"快速",standard:"標準",high:"細緻"})[cfg.quality])+loraTag;
+  paintLoraList(s, cfg.loras);
   $("runChain").hidden=!s.job?.chainLocal;
   $("telaFields").hidden = !tela;
   $("comfyFields").hidden = tela;
@@ -1614,6 +1696,17 @@ for(const [name,k] of Object.entries(configFields)) $(name).onchange=()=>{
   change(()=>setSetup(shot(),k,val));
 };
 $("accelerate").onchange=()=>change(()=>setSetup(shot(),"accelerate",$("accelerate").checked));
+$("recipe").addEventListener("toggle", () => { if ($("recipe").open) void loadLoras(false); });
+$("loraPick").addEventListener("focus", () => void loadLoras(false));
+$("loraRefresh").onclick = () => void loadLoras(true);
+$("loraAdd").onclick = () => {
+  const name = $("loraPick").value;
+  if (!name) return notify("請先選一顆影片 LoRA");
+  const cur = settings(shot()).loras;
+  if (cur.some((x) => loraKey(x.name) === loraKey(name))) return notify("這顆 LoRA 已經加入了");
+  if (cur.length >= 8) return notify("單鏡最多掛 8 顆 LoRA");
+  change(() => setSetup(shot(), "loras", [...cur, { name, strength: 1 }]));
+};
 function previousFor(s) {
   if (!s.link) return null;
   const prev=clips()[focusIndex-1];
@@ -1718,6 +1811,7 @@ action("inspectRecipe",async()=>{
     ["接續方式",state.motion?"22 格動作":state.link?"尾格":state.first?"首幀":"獨立","link"],
     ["引擎",q.size?"Tela · "+q.size:"ComfyUI · "+(q.quality||"fast"),"recipeLabel"],
     ["取樣",q.steps+" 步 · "+(q.size?"LCM":q.selflift?"SelfLift":q.sampler),"sampleSteps"],
+    ["LoRA",(q.loras?.length||0) ? q.loras.length+" 顆" : "無","loraPick"],
     ["時間軸",state.length+" 格","seconds"]
   ];
   $("flowNodes").replaceChildren(...nodes.map(([name,label,field])=>{

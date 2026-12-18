@@ -2133,17 +2133,21 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
                     g.decode(&samples, aw, ah)
                 };
                 let merged = if st.get("merge").map(|v| truthy(Some(v))).unwrap_or(true) {
-                    // 改到的地方＝原圖和 Qwen 結果任一色版差超過門檻；先縮一點去掉線條錯位的雜點，再撐大、縮回補洞，最後柔化邊緣
-                    let diff = g.add("ImageBlend", json!({"image1": src, "image2": qimg, "blend_factor": 1.0, "blend_mode": "difference"}));
+                    // 改到的地方＝原圖和一採結果雙向相減（ComfyUI ImageBlend difference 為單向 clamp(A-B,0,1)，深色衣物需雙向才不會漏遮罩）；
+                    // 先縮一點去掉線條錯位的雜點，再撐大、縮回補洞，最後柔化邊緣
+                    let diff_a = g.add("ImageBlend", json!({"image1": src, "image2": qimg, "blend_factor": 1.0, "blend_mode": "difference"}));
+                    let diff_b = g.add("ImageBlend", json!({"image1": qimg, "image2": src, "blend_factor": 1.0, "blend_mode": "difference"}));
                     let th = f(st.get("threshold"), 0.15);
                     let mut m: Option<Ref> = None;
-                    for ch in ["red", "green", "blue"] {
-                        let c = g.add("ImageToMask", json!({"image": diff, "channel": ch}));
-                        let t = g.add("ThresholdMask", json!({"mask": c, "value": th}));
-                        m = Some(match m {
-                            None => t,
-                            Some(prev) => g.add("MaskComposite", json!({"destination": prev, "source": t, "x": 0, "y": 0, "operation": "or"})),
-                        });
+                    for diff in [&diff_a, &diff_b] {
+                        for ch in ["red", "green", "blue"] {
+                            let c = g.add("ImageToMask", json!({"image": diff, "channel": ch}));
+                            let t = g.add("ThresholdMask", json!({"mask": c, "value": th}));
+                            m = Some(match m {
+                                None => t,
+                                Some(prev) => g.add("MaskComposite", json!({"destination": prev, "source": t, "x": 0, "y": 0, "operation": "or"})),
+                            });
+                        }
                     }
                     let mut m = m.unwrap();
                     for e in [-2, 20, -14] {
@@ -3150,7 +3154,11 @@ mod tests {
         // Anima 生成頁掛的 LoRA 只套在精修那段
         assert_eq!(all("LoraLoaderModelOnly").len(), 1);
         assert_eq!(all("KSampler")[0]["inputs"]["denoise"], 0.35);
-        assert_eq!(all("ImageBlend")[0]["inputs"]["blend_mode"], "difference");
+        let blends = all("ImageBlend");
+        assert_eq!(blends.len(), 2);
+        assert!(blends.iter().all(|b| b["inputs"]["blend_mode"] == "difference"));
+        assert_eq!(blends[0]["inputs"]["image1"], blends[1]["inputs"]["image2"]);
+        assert_eq!(blends[0]["inputs"]["image2"], blends[1]["inputs"]["image1"]);
         assert_eq!(all("ImageCompositeMasked").len(), 1);
         assert_eq!(all("SaveImage")[0]["inputs"]["filename_prefix"], "AnimaWeb/strip");
         assert_eq!(info["mode"], "strip");

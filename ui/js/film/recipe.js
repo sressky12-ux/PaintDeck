@@ -2,9 +2,25 @@ import { compose } from "./beats.js";
 import { checkRefs, enabledRefs, motionCount, resolveMentions } from "./continuity.js";
 
 export const sizes = ["864x480", "960x544", "1344x768", "1920x1088"];
-export const defaults = { engine:"comfy", size:"960x544", quality:"fast", steps:8, spark:true, budget:5500, sampler:"res_multistep", selflift:true, speedup:true };
+export const defaults = { engine:"comfy", size:"960x544", quality:"fast", steps:8, spark:true, budget:5500, sampler:"res_multistep", selflift:true, speedup:true, loras:[] };
+export function normalizeLoras(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list) || list.length > 8) throw Error("影片 LoRA 最多 8 顆");
+  const out = [], seen = new Set();
+  for (const item of list) {
+    const name = typeof item?.name === "string" ? item.name.trim() : "";
+    const strength = item?.strength == null ? 1 : Number(item.strength);
+    if (!name || !Number.isFinite(strength) || strength < -2 || strength > 2)
+      throw Error("影片 LoRA 名稱或強度無效（強度需介於 -2～2）");
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({ name, strength: Math.round(strength * 100) / 100 });
+  }
+  return out;
+}
 export function settings(s) {
   const p = {...defaults,...s.setup};
+  p.loras = normalizeLoras(p.loras);
   if (!["comfy","tela"].includes(p.engine) || !sizes.includes(p.size) ||
       !["fast","standard","high"].includes(p.quality) || !["res_multistep","euler","lcm"].includes(p.sampler) ||
       !Number.isInteger(p.steps) || p.steps<4 || p.steps>16 || !Number.isInteger(p.budget) || p.budget<3000 || p.budget>24000 ||
@@ -27,8 +43,10 @@ export function telaPlan(s, ticket, seed, first, motion) {
   const count=refs.length || (first?1:0)+(s.last?1:0);
   for(const m of prompt.matchAll(/<Picture (\d+)>/g))
     if(+m[1]<1||+m[1]>count) throw Error(m[0]+" 沒有對應素材");
-  return {ticket,prompt,seed,frames,size:p.size,steps:p.steps,spark:p.spark,budget:p.budget,
+  const req = {ticket,prompt,seed,frames,size:p.size,steps:p.steps,spark:p.spark,budget:p.budget,
     first:first||null,last:s.last||null,refs,motion};
+  if (p.loras.length) req.loras = p.loras;
+  return req;
 }
 export function snapshotRecipe(s,request,prev) {
   const {prompt,first,last,character,scene,prop,propOff,aliases,slate,characterOff,sceneOff,seed,link,motion,motionNative,length,setup,legacyRefs,legacyOff,beats}=s;

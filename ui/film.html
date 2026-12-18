@@ -111,6 +111,12 @@
               <label><input id="speedup" type="checkbox" />INT8 與稀疏注意力</label>
             </div>
             <label>取樣步數<input id="sampleSteps" type="number" min="4" max="16" /></label>
+            <div id="loraBox">
+              <div class="row"><label for="loraPick" style="margin:0">影片 LoRA</label><span class="space"></span><button id="loraRefresh" type="button">重新整理</button></div>
+              <div class="row lora-add"><select id="loraPick" aria-label="選擇影片 LoRA"><option value="">選擇 H3 影片 LoRA…</option></select><button id="loraAdd" type="button">＋ 加入</button></div>
+              <div id="loraList"></div>
+              <small id="loraHint">放進 ComfyUI 的 models\loras 就會出現在這裡；同時支援 ComfyUI H3 與 Tela。</small>
+            </div>
             <div class="row"><button id="inspectRecipe">檢查拍攝單</button><button id="reuseRecipe">複製此版重拍</button></div>
           </details>
           <div class="row"><button id="shotPlan">全片檢查</button><button id="cues">分時提示</button><button id="library">資產庫</button></div>

@@ -469,6 +469,14 @@ test("逐鏡畫質和獨立加速選項傳到 ComfyUI",async()=>{
  assert.equal(req.params.steps,10);assert.equal(req.params.quality,"high");assert.equal(req.params.selflift,undefined);assert.equal(req.params.speedup,true);
  assert.doesNotThrow(()=>checkMotionSize({width:1344,height:768},"high"));
  assert.doesNotThrow(()=>checkMotionSize({width:960,height:544},"standard"));
+ // 影片 LoRA：同時支援 ComfyUI H3 與 Tela，不掛時不汙染舊 payload
+ const reqLora=localRequest({segments:[{secs:5,text:"x"}]},{},"id",false,{setup:{loras:[{name:"h3/style.safetensors",strength:0.75}]}});
+ assert.deepEqual(reqLora.params.loras,[{name:"h3/style.safetensors",strength:0.75}]);
+ assert.equal(req.params.loras,undefined);
+ const {telaPlan}=await import("../ui/js/film/recipe.js");
+ const tp=telaPlan({prompt:"walk",length:124,setup:{engine:"tela",loras:[{name:"h3/style.safetensors",strength:0.8}]}},"dry",1,null,[]);
+ assert.deepEqual(tp.loras,[{name:"h3/style.safetensors",strength:0.8}]);
+ assert.throws(()=>telaPlan({prompt:"walk",length:124,setup:{engine:"tela",loras:[{name:"a.safetensors",strength:3}]}},"dry",1,null,[]));
 });
 test("舊案參考與種子進副本，關閉舊參考不影響原始專案",async()=>{
  const {fromLegacy,draft}=await core;

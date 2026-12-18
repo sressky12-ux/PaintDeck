@@ -49,12 +49,14 @@ test('qwenParams：不是同一顆 Qwen 用官方 Turbo 參數、不掛 LoRA；�
   assert.deepEqual(p2.loras, [{ name: 'y' }]);
 });
 
-test('nudeReq：女性用四視圖那句，男性另一句', () => {
+test('nudeReq：女性用四視圖那句，男性明確描述自然男性解剖細節', () => {
   const { nudeReq } = load();
   assert.equal(nudeReq('f'), NUDE_F);
   const m = nudeReq('m');
   assert.match(m, /成年男性/);
-  assert.doesNotMatch(m, /阴部|胸部|乳头/);
+  assert.match(m, /阴茎/);
+  assert.match(m, /阴囊/);
+  assert.doesNotMatch(m, /阴部|大阴唇|胸部/);
 });
 
 test('rolesToSave：定稿＋轉身圖＋臉部；定稿本來就在資產裡就不再存', () => {
