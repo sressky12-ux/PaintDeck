@@ -1112,6 +1112,41 @@ impl Brains {
         Ok(Brain::Api { remote: p.remote(), vision: p.vision_known(), profile_id: pid })
     }
 
+    /// The picker sends a concrete target. Older clients sent a local preference
+    /// that the Comics route could override.
+    pub(crate) fn comic_script(&self, choice: &str) -> Result<(Brain, Option<Preset>), String> {
+        let target = match choice {
+            "" | "35b" | "9b" => {
+                let page = if choice == "9b" { "9b" } else { "35b" };
+                let (brain, preset, _) = self.resolve("comic", page)?;
+                return Ok((brain, preset));
+            }
+            "local:35b" => "35b",
+            "local:9b" => "9b",
+            "cloud" | "api" => choice,
+            id if id.starts_with("api:") && id.len() > 4 => id,
+            _ => return Err("請重新選擇分鏡模型".into()),
+        };
+        let brain = self.page_brain(target)?;
+        let preset = self.route("comic").preset.and_then(|id| self.preset(&id));
+        Ok((brain, preset))
+    }
+
+    /// Explicit API opt-in. Never send a manuscript to a different profile if the selected one disappears.
+    pub(crate) fn comic_api(&self, needs_vision: bool) -> Result<(Brain, Option<Preset>), String> {
+        let route = self.route("comic");
+        let choice = match route.brain.as_str() {
+            "page" => "api",
+            id if id.starts_with("api:") => id,
+            _ => return Err("請在 API 頁將「漫畫台」設為外接 API 或跟隨頁面選擇".into()),
+        };
+        let brain = self.page_brain(choice)?;
+        if needs_vision && matches!(brain, Brain::Api { vision: Some(false), .. }) {
+            return Err("漫畫台的 API 模型不支援看圖，請選純文字或切換視覺模型".into());
+        }
+        Ok((brain, route.preset.as_deref().and_then(|id| self.preset(id))))
+    }
+
     /// 這次用哪顆腦袋、套哪組預設，第三個是給使用者看的提示（對照表指到的東西不見了之類）
     pub fn resolve(&self, feature: &str, page_choice: &str) -> Result<(Brain, Option<Preset>, Option<String>), String> {
         let r = self.route(feature);
@@ -1158,6 +1193,39 @@ mod tests {
         assert!(p.is_none() && h.is_none());
         assert!(matches!(b.resolve("translate", "cloud").unwrap().0, Brain::Cloud));
         assert!(matches!(b.resolve("translate", "api").unwrap().0, Brain::Api { ref profile_id, .. } if profile_id == DEFAULT_ID));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn comic_script_respects_explicit_choice_and_legacy_routes() {
+        let (b, d) = brains("comic-script");
+        let preset = b.preset_save(&json!({"name":"Storyboard"})).unwrap();
+        b.routes_save(&json!({"comic":{"brain":"api:default","preset":preset.id}})).unwrap();
+        assert!(b.comic_script("9b").unwrap().0.is_api());
+        for size in ["9b", "35b"] {
+            let (brain, p) = b.comic_script(&format!("local:{size}")).unwrap();
+            assert!(matches!(brain, Brain::Local(m) if m == size));
+            assert_eq!(p.unwrap().id, preset.id);
+        }
+        assert!(b.comic_script("api:deleted").is_err());
+        assert!(b.comic_script("anything").is_err());
+        b.routes_save(&json!({"comic":{"brain":"35b"}})).unwrap();
+        assert!(b.comic_script("api:default").unwrap().0.is_api());
+        assert!(matches!(b.comic_script("cloud").unwrap().0, Brain::Cloud));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn comic_api_requires_the_selected_profile() {
+        let (b, d) = brains("comic-api");
+        assert!(matches!(b.comic_api(false).unwrap().0, Brain::Api { .. }));
+        b.profiles.set_vision(DEFAULT_ID, false).unwrap();
+        assert!(b.comic_api(true).is_err());
+        assert!(b.comic_api(false).is_ok());
+        for id in ["api:deleted", "35b", "cloud"] {
+            b.routes_save(&json!({"comic":{"brain":id}})).unwrap();
+            assert!(b.comic_api(false).is_err());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
