@@ -1112,6 +1112,21 @@ impl Brains {
         Ok(Brain::Api { remote: p.remote(), vision: p.vision_known(), profile_id: pid })
     }
 
+    /// Explicit API opt-in. Never send a manuscript to a different profile if the selected one disappears.
+    pub(crate) fn comic_api(&self, needs_vision: bool) -> Result<(Brain, Option<Preset>), String> {
+        let route = self.route("comic");
+        let choice = match route.brain.as_str() {
+            "page" => "api",
+            id if id.starts_with("api:") => id,
+            _ => return Err("請在 API 頁將「漫畫台」設為外接 API 或跟隨頁面選擇".into()),
+        };
+        let brain = self.page_brain(choice)?;
+        if needs_vision && matches!(brain, Brain::Api { vision: Some(false), .. }) {
+            return Err("漫畫台的 API 模型不支援看圖，請選純文字或切換視覺模型".into());
+        }
+        Ok((brain, route.preset.as_deref().and_then(|id| self.preset(id))))
+    }
+
     /// 這次用哪顆腦袋、套哪組預設，第三個是給使用者看的提示（對照表指到的東西不見了之類）
     pub fn resolve(&self, feature: &str, page_choice: &str) -> Result<(Brain, Option<Preset>, Option<String>), String> {
         let r = self.route(feature);
@@ -1158,6 +1173,20 @@ mod tests {
         assert!(p.is_none() && h.is_none());
         assert!(matches!(b.resolve("translate", "cloud").unwrap().0, Brain::Cloud));
         assert!(matches!(b.resolve("translate", "api").unwrap().0, Brain::Api { ref profile_id, .. } if profile_id == DEFAULT_ID));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn comic_api_requires_the_selected_profile() {
+        let (b, d) = brains("comic-api");
+        assert!(matches!(b.comic_api(false).unwrap().0, Brain::Api { .. }));
+        b.profiles.set_vision(DEFAULT_ID, false).unwrap();
+        assert!(b.comic_api(true).is_err());
+        assert!(b.comic_api(false).is_ok());
+        for id in ["api:deleted", "35b", "cloud"] {
+            b.routes_save(&json!({"comic":{"brain":id}})).unwrap();
+            assert!(b.comic_api(false).is_err());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

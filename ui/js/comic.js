@@ -851,11 +851,12 @@ function artistInfo(){
   pick.textContent=brain.selectedOptions[0]?.textContent||"本機助手";
   pick.disabled=running||brain.disabled;
   const ready=brain.value&&brain.value!=="35b"&&brain.value!=="9b";
-  pick.title="到漫畫助手選本機模型和指引";
+  pick.title="到漫畫助手選模型和指引";
   btn.disabled=running||brain.disabled||!ready||!supported||!META?.artist||!F("cmScript").value.trim();
   F("cmArtistNote").textContent=!META?.artist ? "請更新繪匣主程式以使用試畫。" :
     !supported ? "試畫請在「繪圖模型」選 Anima 或 MOSS-Image。" :
-    !ready ? "等候本機畫家清單。若未安裝，請到「安裝與修復」選生圖助手。" :
+    brain.value==="api" ? "劇本、角色文字與美術設定會送至漫畫台 API，繪圖沿用本頁模型。" :
+    !ready ? "請選外接 API 或安裝本機助手。" :
     "由本機助手自由分鏡，交給 "+PAGE_FAMS[fam]+" 畫一張。沿用本頁劇本、角色文字與美術設定，原有分鏡和選圖都會保留。";
 }
 

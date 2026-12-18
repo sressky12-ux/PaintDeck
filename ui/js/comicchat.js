@@ -169,26 +169,26 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
   let current=null,job=null;
   const brain=F("cmChatBrain");
   function brains(){
-    const files=models()||[];
-    if(!files.length){
-      brain.replaceChildren(new Option("本機自動選擇","35b"));
-      brain.title="未找到本機助手時，請在安裝與修復勾選 AI 改寫、生圖助手";
-      return;
-    }
-    const options=files.filter(f=>f.name).map(f=>{
+    const files=(models()||[]).filter(f=>f.name);
+    const options=files.map(f=>{
       const name=f.name.replace(/\.gguf$/i,"").replace(/-00001-of-\d+$/,"");
       const brief=name.match(/^Qwen[0-9.]+[-_]\d+B(?:[-_]A\d+B)?/i)?.[0];
       const o=new Option(brief&&files.filter(x=>x.name.startsWith(brief)).length===1?brief.replaceAll("-"," "):name,f.name);
       o.title=f.name;
       return o;
     });
-    if(!options.length)return;
+    if(!options.length)options.push(new Option("本機自動選擇","35b"));
     const old=brain.value;
-    brain.replaceChildren(...options);
-    brain.value=options.find(o=>o.value===old)?.value||options.find(o=>/^qwen4[-_]35b/i.test(o.value))?.value||options[0].value;
-    brain.title=brain.value;
+    const apiOption=new Option("外接 API（漫畫台）","api");
+    apiOption.title="使用 API 頁的漫畫台連線，跟隨頁面時使用預設 API";
+    brain.replaceChildren(...options,apiOption);
+    brain.value=old==="api"?old:options.find(o=>o.value===old)?.value||options.find(o=>/^qwen4[-_]35b/i.test(o.value))?.value||options[0].value;
+    brain.title=brain.selectedOptions[0]?.title||brain.value;
   }
-  brain.onchange=()=>{brain.title=brain.value;artistInfo?.();};
+  brain.onchange=()=>{
+    brain.title=brain.selectedOptions[0]?.title||brain.value;
+    if(current)render(current);else artistInfo?.();
+  };
   function scopeLabel(){
     const badge=F("cmScope");
     badge.hidden=!current?.scope;
@@ -230,7 +230,8 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     F("cmCancel").disabled=!!job?.stop;
     F("cmSend").hidden=waiting;
     F("cmReset").disabled=waiting||!s.messages.length;
-    F("cmChatState").textContent=waiting?(job.progress||"正在讀稿…"):job?"其他頁回覆中":busy()?"作業中，可按上方「停止」":"指定整頁或格號就能直接畫";
+    F("cmChatState").textContent=waiting?(job.progress||"正在讀稿…"):job?"其他頁回覆中":busy()?"作業中，可按上方「停止」":
+      brain.value==="api"?"劇本、對話與所選附圖會送至漫畫台 API。":"指定整頁或格號就能直接畫";
     const content=[];
     if(!s.messages.length)content.push(el("div",{class:"cm-greeting"},
       el("div",{class:"cm-avatar","aria-hidden":"true"}),el("strong",{},"這一頁想怎麼演？"),
@@ -303,7 +304,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     const req={session:s,rid,stop:false};
     job=req;s.scope="";scopeLabel();s.messages.push({role:"user",text});s.draft=input.value="";render(s);
     try {
-      // 已有分鏡的純繪製指令可直接送出，包含新情節時由 Qwen 構思這次使用的畫面。
+      // 已有分鏡的純繪製指令可直接送出，包含新情節時由所選助手構思這次使用的畫面。
       const vision=F("cmVision").value;
       const images=visualRefs(p,vision);
       if(produce){

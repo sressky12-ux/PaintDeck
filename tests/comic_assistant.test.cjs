@@ -232,3 +232,38 @@ test("逐格預覽丟棄晚到的舊回覆，只能複製本次內容，切頁�
   box["words-change"]();s.P={panels:[]};waiters[2](result("other"));await new Promise(r=>setImmediate(r));
   assert.notEqual(txt.textContent,"other");assert.equal(copy.disabled,true);
 });
+
+test("漫畫助手沒有 GGUF 時仍可選外接 API，重新整理保留明確選擇",()=>{
+  const fields=new Proxy({}, {get:(o,k)=>o[k]??=( {
+    classList:{toggle(){}},querySelectorAll:()=>[],addEventListener(){},setAttribute(){},
+    replaceChildren(...opts){this.options=opts;},
+    get selectedOptions(){return this.options.filter(o=>o.value===this.value);}
+  })});
+  const {mountAssistant}=moduleFns("comicchat","mountAssistant",{
+    document:{getElementById:id=>fields[id]},innerWidth:1200,
+    Option:class {constructor(label,value){this.label=label;this.value=value;}}
+  });
+  let files=[];
+  const ui=mountAssistant({models:()=>files,layout(){}});
+  ui.refreshBrains();
+  const brain=fields.cmChatBrain;
+  assert.equal(brain.value,"35b");
+  assert.ok(brain.options.some(o=>o.value==="api"));
+  brain.value="api";
+  files=[{name:"Qwen4-35B.gguf"}];
+  ui.refreshBrains();
+  assert.equal(brain.value,"api");
+  brain.value=files[0].name;
+  ui.refreshBrains();
+  assert.equal(brain.value,files[0].name);
+});
+
+test("一句話試畫和聊天整頁試畫均使用明確選擇的 API",async()=>{
+  const s=artistForm();
+  s.fields.cmChatBrain.value="api";
+  s.artistInfo();
+  await s.tryArtist();
+  assert.equal(s.request.artist,"api");
+  const p={script:"港口",panels:[{}]};
+  assert.equal(renderPlan(p,{target:"page",direct:true},{},[],"畫這頁","api").artist,"api");
+});
