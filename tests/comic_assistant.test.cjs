@@ -117,7 +117,7 @@ test("未回覆時鎖格、手改或換頁均使舊預覽失效，不會半套�
 
 function artistForm(){
   const source=readFileSync(join(__dirname,"../ui/js/comic.js"),"utf8");
-  const fields={cmInstructions:{value:"brief"},cmChatBrain:{selectedOptions:[{textContent:"Qwen4 35B"}],value:"Qwen4-35B.gguf"},
+  const fields={cmScriptBrain:{value:"local:35b"},cmInstructions:{value:"brief"},cmChatBrain:{selectedOptions:[{textContent:"Qwen4 35B"}],value:"Qwen4-35B.gguf"},
     cmArtistGo:{},cmArtistPick:{},cmArtistNote:{},cmScript:{value:"港口。"}};
   const state={F:key=>fields[key],P:{id:"page",updated:1},META:{artist:true},running:false,fields,
     PAGE_FAMS:{moss:"MOSS-Image",anima:"Anima"},cmFamily:()=>state.P.image,
@@ -266,4 +266,38 @@ test("一句話試畫和聊天整頁試畫均使用明確選擇的 API",async()=
   assert.equal(s.request.artist,"api");
   const p={script:"港口",panels:[{}]};
   assert.equal(renderPlan(p,{target:"page",direct:true},{},[],"畫這頁","api").artist,"api");
+});
+
+test("分鏡模型顯示漫畫台指定的連線，手動選擇不改全站，刪除後不偷換連線",async()=>{
+  const source=readFileSync(join(__dirname,"../ui/js/comic.js"),"utf8");
+  const picker={replaceChildren(...opts){this.options=opts;},get selectedOptions(){return this.options.filter(o=>o.value===this.value);}};
+  const data={routes:{comic:{brain:"api:a"}},profiles:[{id:"a",name:"Work",model:"vision",ready:true},{id:"b",name:"Other",model:"text",ready:true}]};
+  const ctx={F:()=>picker,api:async()=>data,Option:class {constructor(textContent,value){Object.assign(this,{textContent,value});}}};
+  vm.runInNewContext(source.slice(source.indexOf("let scriptRoute"),source.indexOf("export async function show()")),ctx);
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"api:a");
+  assert.match(picker.title,/Work.*vision/);
+  picker.value="api:b";
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"api:b");
+  assert.equal(data.routes.comic.brain,"api:a");
+  data.profiles.pop();
+  await ctx.refreshScriptModels();
+  assert.equal(picker.selectedOptions[0].disabled,true);
+  data.routes.comic.brain="page";
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"local:35b");
+});
+
+test("拆分鏡送出指定連線，失效選項不送出",async()=>{
+  const s=artistForm();
+  s.visibleCards=()=>[{}];
+  s.fields.cmScriptFill={checked:true};
+  const option={disabled:true};
+  s.fields.cmScriptBrain={value:"api:test",selectedOptions:[option]};
+  await s.splitScript();
+  assert.equal(s.request,undefined);
+  option.disabled=false;
+  await s.splitScript();
+  assert.equal(s.request.brain,"api:test");
 });

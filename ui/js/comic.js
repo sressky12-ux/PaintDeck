@@ -113,8 +113,52 @@ async function refreshSlots() {
 }
 
 // ---------------------------------------------------------------- 載入
+let scriptRoute, scriptRefresh = 0;
+async function refreshScriptModels() {
+  const serial = ++scriptRefresh;
+  const select = F("cmScriptBrain");
+  let data;
+  try {
+    data = await api("/api/llm");
+  } catch (e) {
+    if (serial === scriptRefresh) toast("讀不到 API 設定：" + e.message, "err");
+    return;
+  }
+  if (serial !== scriptRefresh) return;
+  const route = data.routes?.comic?.brain || "page";
+  const preferred = route === "page" ? "local:35b" : ["35b","9b"].includes(route) ? "local:"+route : route;
+  const value = scriptRoute === route ? select.value : preferred;
+  scriptRoute = route;
+  const options = [new Option("本機 35B","local:35b"), new Option("本機 9B（沒有時用 35B）","local:9b"),
+    new Option("雲端","cloud")];
+  for (const p of data.profiles || []) {
+    const label = "API · " + [p.name, p.model !== p.name && p.model].filter(Boolean).join(" / ");
+    const opt = new Option(label + (p.ready ? "" : "（沒填好）"), "api:"+p.id);
+    opt.disabled = !p.ready;
+    options.push(opt);
+  }
+  if (!data.profiles?.length) {
+    const empty = new Option("請先在 API 頁新增連線", "");
+    empty.disabled = true;
+    options.push(empty);
+  }
+  if (!options.some(o => o.value === value)) {
+    const missing = new Option("原 API 連線已移除，請重新選擇", value);
+    missing.disabled = true;
+    options.push(missing);
+  }
+  select.replaceChildren(...options);
+  select.value = value;
+  select.onchange = () => {
+    select.title = select.selectedOptions[0]?.textContent + " · " +
+      (select.value.startsWith("api:") ? "劇本與分鏡資料會送至此 API。" : "只影響 AI 拆分鏡。");
+  };
+  select.onchange();
+}
+
 export async function show() {
   shown = true;
+  await refreshScriptModels();
   if (!META) {
     try { META = await api("/api/comic/meta"); } catch (e) { return toast("讀不到漫畫台設定：" + e.message, "err"); }
     fillStatic();
@@ -914,6 +958,8 @@ async function splitScript() {
   if (!P || running) return;
   const story = F("cmScript").value.trim();
   if (!story) return toast("先在上面寫這段劇情（中文就好）", "err");
+  const picker = F("cmScriptBrain");
+  if (picker.selectedOptions?.[0]?.disabled) return toast("請重新選擇分鏡模型", "err");
   const fillOnly = F("cmScriptFill").checked;
   const editable = visibleCards().filter(c => !c.locked);
   if (!editable.length) return toast("這一頁都鎖定了，先解除要改的格子", "err");
@@ -921,7 +967,7 @@ async function splitScript() {
   if (!fillOnly && editable.some(cardHasText)
       && !confirm("會蓋掉這一頁未鎖定格子的分鏡、台詞和提示詞。繼續？")) return;
   P.script = F("cmScript").value;
-  return startSaved("script", {story, mode:fillOnly ? "fill" : "all", brain:F("cmScriptBrain").value}, "排分鏡中…", "board");
+  return startSaved("script", {story, mode:fillOnly ? "fill" : "all", brain:picker.value}, "排分鏡中…", "board");
 }
 
 /** websocket：main.js 收到 type=comic 轉給這裡 */

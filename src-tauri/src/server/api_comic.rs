@@ -909,8 +909,8 @@ pub async fn layout_ai(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     Err(bad("AI 回的版面讀不出來，再按一次試試，或換 35B"))
 }
 
-// ================================================================ AI 排分鏡（35B）
-/// {id, story, mode}：叫通用版的 35B 把這段劇情拆成每一格，填回作品。
+// ================================================================ AI 排分鏡
+/// {id, story, mode, brain}：用所選模型把這段劇情拆成每一格，填回作品。
 /// 背景跑，進度用 type=comic phase=script；結束一樣走 end／error（網頁重讀作品就拿到新的格）。
 /// mode＝"fill"（只填空白的格，預設）／"all"（整頁重寫，原本寫好的會被蓋掉）
 pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
@@ -920,8 +920,7 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         return Err(bad("先寫這段劇情（中文就好），AI 才有東西可以拆"));
     }
     let all = tx(&b["mode"]) == "all";
-    // 排分鏡用哪顆：預設 35B（台詞好）；記憶體不夠可以指定 9b
-    let brain = if tx(&b["brain"]) == "9b" { "9b" } else { "35b" };
+    let selection = app.brains.comic_script(&tx(&b["brain"])).map_err(bad)?;
     let (run, p) = begin_saved(&app, &id, &b).await?;
     let n = c::layout_of(&p).map_err(bad)?.1.len();
     if !(1..=c::MAX_PANELS).contains(&n) { return Err(bad("版型不對，先重新選一個版型")); }
@@ -929,7 +928,7 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let (a, key, token) = (app.clone(), id.clone(), run.token());
     spawn(&app, &id, run, async move {
         emit(&a, &key, "script", "AI 排分鏡中…", None);
-        let panels = write_script(&a, &key, messages, n, brain, &token).await?;
+        let panels = write_script(&a, &key, messages, n, selection, &token).await?;
         // 跟停止共用作品鎖。推論期間不持鎖，拿到鎖後再檢查一次以免晚到的結果蓋掉原稿。
         let filled = {
             let _guard = a.comic.lock.lock().await;
@@ -945,13 +944,19 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 }
 
 async fn write_script(
-    app: &Shared, id: &str, (sys, user): (String, String), n: usize, brain: &str, token: &CancellationToken,
+    app: &Shared, id: &str, (sys, user): (String, String), n: usize,
+    (brain, preset): (crate::brains::Brain, Option<crate::brains::Preset>), token: &CancellationToken,
 ) -> Result<Vec<Value>, String> {
     let rid = format!("comic-{id}");
+    let cloud = match brain {
+        crate::brains::Brain::Cloud => Some(app.agent.cloud.endpoints().ok_or("雲端還沒開好：先到「雲端」開機")?.remote()),
+        _ => None,
+    };
     let max_tokens = (n as i64 * 360).max(2000);
     for temperature in [0.7, 0.9] {
         if token.is_cancelled() { return Err("已停止".into()); }
-        let r = super::api_llm::chat(app, "comic", brain, &rid, &sys, &user, &[], max_tokens, temperature).await?;
+        let r = app.pe.general_chat_with(&rid, &sys, &user, &[], max_tokens, temperature, &brain,
+            cloud.as_ref(), preset.as_ref(), crate::brains::format_note("comic"), app.brains.budget("comic")).await?;
         if token.is_cancelled() { return Err("已停止".into()); }
         if let Some(panels) = c::parse_script(&r, n) { return Ok(panels); }
     }

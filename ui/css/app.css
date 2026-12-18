@@ -3013,7 +3013,8 @@ html.solo .side-nav { display: none; }
 #cbDesk #cmPreview {padding:8px 10px}
 #cbDesk #cmPreview summary {font:700 14px var(--f-ui,sans-serif)}
 #cbStory .cm-split label {display:flex;align-items:center;gap:6px;white-space:nowrap}
-#cbStory #cmScriptBrain {width:auto}
+#cbStory .cm-split label:has(#cmScriptBrain) {max-width:100%;min-width:0}
+#cbStory #cmScriptBrain {width:auto;min-width:0;max-width:26em;text-overflow:ellipsis}
 #cbStory .cb-intro {flex-wrap:nowrap}
 #cbStory .cb-intro>div {min-width:0;overflow-wrap:anywhere}
 #cbMap svg {width:82px;max-height:122px}
