@@ -113,12 +113,62 @@ async function refreshSlots() {
 }
 
 // ---------------------------------------------------------------- 載入
+let scriptRoute, scriptRefresh = 0;
+async function refreshScriptModels() {
+  const serial = ++scriptRefresh;
+  const select = F("cmScriptBrain");
+  let data;
+  try {
+    data = await api("/api/llm");
+  } catch (e) {
+    if (serial === scriptRefresh) toast("讀不到 API 設定：" + e.message, "err");
+    return;
+  }
+  if (serial !== scriptRefresh) return;
+  const route = data.routes?.comic?.brain || "page";
+  const preferred = route === "page" ? "local:35b" : ["35b","9b"].includes(route) ? "local:"+route : route;
+  // Keep an explicit local selection even if the route changes in another tab.
+  const value = scriptRoute === route || select.manualLocal ? select.value : preferred;
+  scriptRoute = route;
+  const options = [new Option("本機 35B","local:35b"), new Option("本機 9B（沒有時用 35B）","local:9b"),
+    new Option("雲端","cloud")];
+  for (const p of data.profiles || []) {
+    const label = "API · " + [p.name, p.model !== p.name && p.model].filter(Boolean).join(" / ");
+    const opt = new Option(label + (p.ready ? "" : "（沒填好）"), "api:"+p.id);
+    opt.disabled = !p.ready || !p.target_id;
+    opt.apiTarget = p.target_id;
+    options.push(opt);
+  }
+  if (!data.profiles?.length) {
+    const empty = new Option("請先在 API 頁新增連線", "");
+    empty.disabled = true;
+    options.push(empty);
+  }
+  if (!options.some(o => o.value === value)) {
+    const missing = new Option("原 API 連線已移除，請重新選擇", value);
+    missing.disabled = true;
+    options.push(missing);
+  }
+  const assistantId = route === "page" ? data.default : route.startsWith("api:") ? route.slice(4) : null;
+  const profile = data.profiles?.find(p => p.id === assistantId && p.ready && p.target_id);
+  comicChat?.setApiProfile(profile);
+  select.replaceChildren(...options);
+  select.value = value;
+  select.onchange = event => {
+    if (event) select.manualLocal = select.value.startsWith("local:");
+    select.title = select.selectedOptions[0]?.textContent + " · " +
+      (select.value.startsWith("api:") ? "劇本與分鏡資料會送至此 API。" : "只影響 AI 拆分鏡。");
+  };
+  select.onchange();
+}
+
 export async function show() {
   shown = true;
   if (!META) {
     try { META = await api("/api/comic/meta"); } catch (e) { return toast("讀不到漫畫台設定：" + e.message, "err"); }
     fillStatic();
   }
+  if (META.comic_api) await refreshScriptModels();
   if (running) return reload();
   if (dirty && !await save()) return;
   await loadProjects(store.get("cmProject", null));
@@ -850,12 +900,13 @@ function artistInfo(){
   const supported=["anima","moss"].includes(fam);
   pick.textContent=brain.selectedOptions[0]?.textContent||"本機助手";
   pick.disabled=running||brain.disabled;
-  const ready=brain.value&&brain.value!=="35b"&&brain.value!=="9b";
-  pick.title="到漫畫助手選本機模型和指引";
+  const ready=brain.value&&!brain.selectedOptions[0]?.disabled&&brain.value!=="35b"&&brain.value!=="9b";
+  pick.title="到漫畫助手選模型和指引";
   btn.disabled=running||brain.disabled||!ready||!supported||!META?.artist||!F("cmScript").value.trim();
   F("cmArtistNote").textContent=!META?.artist ? "請更新繪匣主程式以使用試畫。" :
     !supported ? "試畫請在「繪圖模型」選 Anima 或 MOSS-Image。" :
-    !ready ? "等候本機畫家清單。若未安裝，請到「安裝與修復」選生圖助手。" :
+    brain.value==="api" ? "劇本、角色文字與美術設定會送至漫畫台 API，繪圖沿用本頁模型。" :
+    !ready ? "請選外接 API 或安裝本機助手。" :
     "由本機助手自由分鏡，交給 "+PAGE_FAMS[fam]+" 畫一張。沿用本頁劇本、角色文字與美術設定，原有分鏡和選圖都會保留。";
 }
 
@@ -903,16 +954,23 @@ async function stopCurrent() {
 }
 
 async function tryArtist(){
-  const artist=F("cmChatBrain").value;
+  const picker=F("cmChatBrain"), artist=picker.value;
+  const target=artist==="api"?{api_target:picker.selectedOptions[0]?.apiTarget||""}:{};
   if(!P||running||F("cmArtistGo").disabled||!artist)return;
   P.script=F("cmScript").value;
-  return startSaved("run", {artist, count:1,instructions:F("cmInstructions").value}, "準備試畫…", "quick");
+  return startSaved("run", {artist, ...target, count:1,instructions:F("cmInstructions").value}, "準備試畫…", "quick");
 }
 
 async function splitScript() {
   if (!P || running) return;
   const story = F("cmScript").value.trim();
   if (!story) return toast("先在上面寫這段劇情（中文就好）", "err");
+  const picker = F("cmScriptBrain");
+  // Older servers silently treat unknown choices (including local:9b) as the routed default.
+  if (!META?.comic_api) return toast("請更新繪匣主程式以選擇分鏡模型。", "err");
+  const option = picker.selectedOptions?.[0];
+  if (!picker.value || option?.disabled) return toast("請重新選擇分鏡模型", "err");
+  const target = picker.value.startsWith("api:") ? {api_target:option?.apiTarget || ""} : {};
   const fillOnly = F("cmScriptFill").checked;
   const editable = visibleCards().filter(c => !c.locked);
   if (!editable.length) return toast("這一頁都鎖定了，先解除要改的格子", "err");
@@ -920,7 +978,7 @@ async function splitScript() {
   if (!fillOnly && editable.some(cardHasText)
       && !confirm("會蓋掉這一頁未鎖定格子的分鏡、台詞和提示詞。繼續？")) return;
   P.script = F("cmScript").value;
-  return startSaved("script", {story, mode:fillOnly ? "fill" : "all", brain:F("cmScriptBrain").value}, "排分鏡中…", "board");
+  return startSaved("script", {story, mode:fillOnly ? "fill" : "all", brain:picker.value, ...target}, "排分鏡中…", "board");
 }
 
 /** websocket：main.js 收到 type=comic 轉給這裡 */
@@ -978,7 +1036,7 @@ export function init() {
         drawing=[index];undoBoard=null;
         return startSaved("panels",{indexes:[index],ratios:Board.ratios(P),count:1,draw_draft:plan.draft},"準備繪製第 "+plan.index+" 格…","draw");
       }
-      const body=plan.artist?{artist:plan.artist,artist_story:plan.story,instructions:plan.instructions}:{draw_draft:plan.draft};
+      const body=plan.artist?{artist:plan.artist,artist_story:plan.story,instructions:plan.instructions,api_target:plan.api_target}:{draw_draft:plan.draft};
       return startSaved("run",{count:1,...body},"準備繪製本頁…","quick");
     },
     sync:p=>{

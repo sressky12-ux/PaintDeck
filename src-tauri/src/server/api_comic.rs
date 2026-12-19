@@ -63,7 +63,7 @@ pub async fn meta() -> ApiResult {
         .map(|(id, zh, _, slots)| json!({"id": id, "name": zh, "slots": slots.iter().map(|s| s.1).collect::<Vec<_>>()}))
         .collect();
     let pairs = |v: &[(&str, &str)]| v.iter().map(|(en, zh)| json!([en, zh])).collect::<Vec<_>>();
-    ok(json!({"artist":true, "panel_words":true, "layouts": layouts, "custom": {"id": "custom", "max_rows": 6, "max_cells": 4, "max_panels": c::MAX_PANELS, "max_insets": c::MAX_INSETS},
+    ok(json!({"artist":true, "comic_api":true, "panel_words":true, "layouts": layouts, "custom": {"id": "custom", "max_rows": 6, "max_cells": 4, "max_panels": c::MAX_PANELS, "max_insets": c::MAX_INSETS},
               "shots": pairs(c::SHOTS), "bubbles": pairs(c::BUBBLES)}))
 }
 
@@ -436,6 +436,16 @@ pub async fn panels(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 mod board_tests {
     use super::*;
     #[test]
+    fn advice_can_reply_without_requesting_a_drawing() {
+        for text in [r#"{"reply":"hello"}"#, r#"{"panels":[]}"#, "plain text", r#"{"draw":{"target":"panel"}}"#] {
+            assert!(advice_response(text).unwrap()["draw"].is_null());
+        }
+        assert_eq!(advice_response("plain text").unwrap()["reply"], "plain text");
+        let draw = json!({"target":"panel","index":1});
+        assert_eq!(advice_response(&json!({"draw":draw}).to_string()).unwrap()["draw"], draw);
+    }
+
+    #[test]
     fn chat_draw_is_scoped_to_the_requested_unlocked_cards() {
         let saved = json!({"layout":"L3","panels":[{"what":"original","pick":5},{"locked":true},{}]});
         let mut p = saved.clone();
@@ -560,7 +570,7 @@ mod board_tests {
     }
 }
 
-// 試畫只讀劇本及共用的美術文字。整頁的鏡頭、讀序、台詞由本機畫家自行決定。
+// 試畫只讀劇本及共用的美術文字。整頁的鏡頭、讀序、台詞由所選助手自行決定。
 fn artist_brief(p: &Value) -> Result<String, String> {
     let story = p["script"].as_str().unwrap_or("").trim();
     if story.is_empty() || story.chars().count() > 4000 {
@@ -574,16 +584,26 @@ fn artist_brief(p: &Value) -> Result<String, String> {
     Ok(brief)
 }
 
+enum ComicArtist {
+    Local(crate::pe::LocalAgentPlan),
+    Api(crate::pe::Remote, Option<Box<crate::brains::Preset>>),
+}
+
 async fn ask_artist(
-    app: &Shared, id: &str, fam: &str, (brief, trigger): (&str, &str), plan: &crate::pe::LocalAgentPlan,
+    app: &Shared, id: &str, fam: &str, (brief, trigger): (&str, &str), plan: &ComicArtist,
     token: &CancellationToken, guide: bool,
 ) -> Result<artist::Drawing, String> {
     let mut msgs = if guide { artist::guide_messages(fam, brief) } else { artist::messages(fam, brief) };
     let rid = format!("comic-artist-{id}");
+    let (local, remote, preset) = match plan {
+        ComicArtist::Local(p) => (Some(p), None, None),
+        ComicArtist::Api(r, preset) => (None, Some(r), preset.as_deref()),
+    };
+    let level = app.brains.level("comic");
     for attempt in 0..2 {
         if token.is_cancelled() { return Err("已停止".into()); }
-        let (raw, _) = app.pe.agent_chat_with_plan(&rid, &msgs, ag::think_max_tokens(app.brains.level("comic")), 0.7,
-            app.brains.budget("comic"), "35b", None, None, None, Some(plan)).await?;
+        let (raw, _) = app.pe.agent_chat_with_plan(&rid, &msgs, ag::think_max_tokens(level), 0.7,
+            ag::think_budget(level), "35b", remote, preset, crate::brains::format_note("comic"), local).await?;
         if token.is_cancelled() { return Err("已停止".into()); }
         let result = if guide {
             artist::trial_for(&raw, fam, brief, trigger, None, true)
@@ -603,20 +623,27 @@ async fn ask_artist(
     Err("畫家沒有交回可用的提示詞".into())
 }
 
-/// 畫這一頁：{id, count?}。另可指定 {artist: 本機模型檔名, revision} 從短劇本獨立試畫一張。
+/// 畫這一頁：{id, count?}。另可指定 {artist: 本機模型檔名或 "api", revision} 從短劇本獨立試畫一張。
 pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let id = tx(&b["id"]);
     let (run, mut p) = begin_saved(&app, &id, &b).await?;
     draw_draft(&mut p, &b).map_err(bad)?;
     let artist = if let Some(value) = b.get("artist") {
         let name = value.as_str().filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(['/', '\\', ':']))
-            .ok_or_else(|| bad("請選擇本機助手模型"))?.to_string();
+            .ok_or_else(|| bad("請選擇助手模型"))?.to_string();
         if let Some(story) = b.get("artist_story") {
             p["script"] = json!(story.as_str().ok_or_else(|| bad("試畫故事格式錯誤"))?);
         }
         let brief = artist_brief(&p).map_err(bad)?;
-        let a = app.clone();
-        let plan = blocking(move || a.pe.comic_artist(&name)).await.map_err(bad)?;
+        let plan = if name == "api" {
+            let (brain, preset) = app.brains.comic_api(false).map_err(bad)?;
+            brain.check_comic_target(b.get("api_target")).map_err(bad)?;
+            let crate::brains::Brain::Api { remote, .. } = brain else { return Err(bad("請選擇外接 API")); };
+            ComicArtist::Api(remote, preset.map(Box::new))
+        } else {
+            let a = app.clone();
+            ComicArtist::Local(blocking(move || a.pe.comic_artist(&name)).await.map_err(bad)?)
+        };
         Some((plan, brief, b["instructions"] == "brief"))
     } else {
         if c::filled_panels(&p) == 0 { return Err(bad("每一格的「內容」至少要寫一格")); }
@@ -638,8 +665,11 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         let (app, id, token) = (a, id2, t2);
         let trial = if let Some((plan, brief, guide)) = artist {
             if token.is_cancelled() { return Err("已停止".into()); }
-            let name = plan.model_name();
-            emit(&app, &id, "msg", "本機畫家正在構思整頁…", None);
+            let name = match &plan {
+                ComicArtist::Local(p) => p.model_name(),
+                ComicArtist::Api(r, _) => r.model.clone(),
+            };
+            emit(&app, &id, "msg", "漫畫助手正在構思整頁…", None);
             let art = ask_artist(&app, &id, fam, (&brief, &tx(&p["trigger"])), &plan, &token, guide).await?;
             q.insert("prompt".into(), json!(art.prompt));
             q.insert("idea".into(), json!(brief));
@@ -774,9 +804,10 @@ pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     if !rid.starts_with("comic-chat-") || rid.len() > 80 || !rid.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
         return Err(bad("漫畫助手請求編號不正確"));
     }
-    // Only local filenames are accepted. Core::model_files resolves them against discovered files.
+    // Only explicit API requests may send page data outside the local assistant.
     let wanted = tx(&b["brain"]);
     let brain = match wanted.as_str() {
+        "api" => "api",
         "" | "35b" => "35b",
         "9b" => "9b",
         file if file.len() <= 512 && file.to_ascii_lowercase().ends_with(".gguf")
@@ -831,10 +862,22 @@ pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 本輪為成品校對。看本頁實際成品，對照劇本及角色圖，只將需要重繪的未鎖定格以 panels 回傳，各附完整修正後 what。已合格就回傳空陣列。reply 說明理由。"#),
         _ => {}
     }
-    let text = app.pe.general_chat_local(&rid, &system, &user, paths, 4096, 0.55, Some(brain), None, None, app.brains.budget("comic"))
-        .await.map_err(bad)?;
-    let v = crate::director::json_in(&text).unwrap_or_default();
-    let reply = v.get("reply").and_then(Value::as_str).filter(|r| !r.trim().is_empty()).unwrap_or(&text);
+    let budget = app.brains.budget("comic");
+    let text = if brain == "api" {
+        let needs_vision = !paths.is_empty() || matches!(b["stage"].as_str(), Some("plan" | "review"));
+        let (selected, preset) = app.brains.comic_api(needs_vision).map_err(bad)?;
+        selected.check_comic_target(b.get("api_target")).map_err(bad)?;
+        app.pe.general_chat_paths(&rid, &system, &user, paths, 4096, 0.55, &selected, None,
+            preset.as_ref(), crate::brains::format_note("comic"), budget).await
+    } else {
+        app.pe.general_chat_local(&rid, &system, &user, paths, 4096, 0.55, Some(brain), None, None, budget).await
+    }.map_err(bad)?;
+    ok(advice_response(&text)?)
+}
+
+fn advice_response(text: &str) -> Result<Value, ApiError> {
+    let v = Value::Object(crate::director::json_in(text).unwrap_or_default());
+    let reply = v.get("reply").and_then(Value::as_str).filter(|r| !r.trim().is_empty()).unwrap_or(text);
     if reply.trim().is_empty() { return Err(bad("助手沒有回覆，請換個說法再試")); }
     let draw = match v["draw"]["target"].as_str() {
         Some("page") => json!({"target":"page"}),
@@ -842,7 +885,7 @@ pub async fn advice(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             .map(|index| json!({"target":"panel","index":index})).unwrap_or(Value::Null),
         _ => Value::Null,
     };
-    ok(json!({"reply":reply,"script":v.get("script"),"panels":v.get("panels"),"draw":draw}))
+    Ok(json!({"reply":reply,"script":v.get("script"),"panels":v.get("panels"),"draw":draw}))
 }
 
 /// 用說的排版（站內助手幫忙拉格子）：{project, ask, brain} → {custom}（排版工作台的 v2 格式，已經整理過）。
@@ -869,8 +912,8 @@ pub async fn layout_ai(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     Err(bad("AI 回的版面讀不出來，再按一次試試，或換 35B"))
 }
 
-// ================================================================ AI 排分鏡（35B）
-/// {id, story, mode}：叫通用版的 35B 把這段劇情拆成每一格，填回作品。
+// ================================================================ AI 排分鏡
+/// {id, story, mode, brain}：用所選模型把這段劇情拆成每一格，填回作品。
 /// 背景跑，進度用 type=comic phase=script；結束一樣走 end／error（網頁重讀作品就拿到新的格）。
 /// mode＝"fill"（只填空白的格，預設）／"all"（整頁重寫，原本寫好的會被蓋掉）
 pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
@@ -880,8 +923,8 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         return Err(bad("先寫這段劇情（中文就好），AI 才有東西可以拆"));
     }
     let all = tx(&b["mode"]) == "all";
-    // 排分鏡用哪顆：預設 35B（台詞好）；記憶體不夠可以指定 9b
-    let brain = if tx(&b["brain"]) == "9b" { "9b" } else { "35b" };
+    let selection = app.brains.comic_script(&tx(&b["brain"])).map_err(bad)?;
+    selection.0.check_comic_target(b.get("api_target")).map_err(bad)?;
     let (run, p) = begin_saved(&app, &id, &b).await?;
     let n = c::layout_of(&p).map_err(bad)?.1.len();
     if !(1..=c::MAX_PANELS).contains(&n) { return Err(bad("版型不對，先重新選一個版型")); }
@@ -889,7 +932,7 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let (a, key, token) = (app.clone(), id.clone(), run.token());
     spawn(&app, &id, run, async move {
         emit(&a, &key, "script", "AI 排分鏡中…", None);
-        let panels = write_script(&a, &key, messages, n, brain, &token).await?;
+        let panels = write_script(&a, &key, messages, n, selection, &token).await?;
         // 跟停止共用作品鎖。推論期間不持鎖，拿到鎖後再檢查一次以免晚到的結果蓋掉原稿。
         let filled = {
             let _guard = a.comic.lock.lock().await;
@@ -905,13 +948,20 @@ pub async fn script(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 }
 
 async fn write_script(
-    app: &Shared, id: &str, (sys, user): (String, String), n: usize, brain: &str, token: &CancellationToken,
+    app: &Shared, id: &str, (sys, user): (String, String), n: usize,
+    (brain, preset): (crate::brains::Brain, Option<crate::brains::Preset>), token: &CancellationToken,
 ) -> Result<Vec<Value>, String> {
     let rid = format!("comic-{id}");
+    let cloud = match brain {
+        crate::brains::Brain::Cloud => Some(app.agent.cloud.endpoints().ok_or("雲端還沒開好：先到「雲端」開機")?.remote()),
+        _ => None,
+    };
     let max_tokens = (n as i64 * 360).max(2000);
+    let budget = app.brains.budget("comic");
     for temperature in [0.7, 0.9] {
         if token.is_cancelled() { return Err("已停止".into()); }
-        let r = super::api_llm::chat(app, "comic", brain, &rid, &sys, &user, &[], max_tokens, temperature).await?;
+        let r = app.pe.general_chat_with(&rid, &sys, &user, &[], max_tokens, temperature, &brain,
+            cloud.as_ref(), preset.as_ref(), crate::brains::format_note("comic"), budget).await?;
         if token.is_cancelled() { return Err("已停止".into()); }
         if let Some(panels) = c::parse_script(&r, n) { return Ok(panels); }
     }

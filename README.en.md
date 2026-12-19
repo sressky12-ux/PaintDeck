@@ -95,7 +95,7 @@ If you still use the former Windows application **Anima 生圖站**, exit it fro
 
 - **Generation workspace** — Drag the dividers to resize panels, focus on the canvas and press Esc to return. Browse results in the filmstrip.
 - **Image editing** — Drop multiple references at once or keep adding them after the second image. Each thumbnail now has separate role and remove controls. Qwen 2.1 supports up to 10 images and MiniMax H3 Image up to 16.
-- **Comics** — Choose a drawing model in the comic workspace. Preview script, shot and dialogue changes with local Qwen4 before applying them.
+- **Comics** — Choose a drawing model in the comic workspace. The assistant defaults to local inference. To use an external model, assign a connection to Comics on the API page, then select “External API (Comics)” in the assistant. If the route follows the page, this uses the default API. The service receives the script, chat and selected images. Use text-only mode to omit images. Page review requires vision. Quick sketches use the same assistant to plan the page and ComfyUI to draw it. The storyboard model picker starts with the Comics route (local 35B when following the page). Choosing a local model, cloud or named API connection here affects only AI storyboarding.
 - **Setup** — Compare download speeds and use verified ModelScope alternatives for 40 model files. Other downloads depend on their original providers.
 
 [Release notes and checksums](https://github.com/sressky12-ux/PaintDeck/releases/tag/v26.1212.11)

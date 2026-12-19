@@ -80,6 +80,69 @@ async fn post(base: &str, path: &str, body: Value) -> (u16, Value) {
     (code, r.json().await.unwrap_or(Value::Null))
 }
 
+#[tokio::test]
+async fn comic_api_keeps_the_selected_destination_across_requests() {
+    use axum::{Json, Router, extract::Path, routing::post as route};
+    use std::sync::{Arc, Mutex};
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let capture = sent.clone();
+    let fake = Router::new().route("/{service}/v1/chat/completions", route(
+        move |Path(service): Path<String>, Json(body): Json<Value>| async move {
+            capture.lock().unwrap().push((service, body));
+            let delta = json!({"choices":[{"delta":{"content":r#"{"reply":"ok"}"#}}]});
+            format!("data: {delta}\n\ndata: [DONE]\n\n")
+        }
+    ));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = socket.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(socket, fake).await.unwrap() });
+
+    let base = station("comic_api_target").await;
+    let save = |id: &str, service: &str| json!({"id":id,"url":format!("http://{host}/{service}"),"model":"artist"});
+    let (status, first) = post(&base, "/api/llm/profile", save("a","first")).await;
+    assert_eq!(status, 200);
+    assert_eq!(post(&base, "/api/llm/profile", save("b","second")).await.0, 200);
+    let mut request = json!({"rid":"comic-chat-demo","ask":"plan","brain":"api","stage":"plan","api_target":first["target_id"]});
+    let (status, result) = post(&base, "/api/comic/advice", request.clone()).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["reply"], "ok");
+    assert!(result["draw"].is_null());
+
+    // Planning and review are separate requests. Changing the default must not redirect the artwork.
+    request["stage"] = json!("review");
+    assert_eq!(post(&base, "/api/llm/profile/delete", json!({"id":"a"})).await.0, 200);
+    let status = post(&base, "/api/comic/advice", request.clone()).await.0;
+    assert_eq!(sent.lock().unwrap().iter().map(|(s,_)|s.as_str()).collect::<Vec<_>>(), ["first"]);
+    assert_eq!(status, 400);
+    // Reusing an ID with a new endpoint also requires a fresh selection.
+    let (_, changed) = post(&base, "/api/llm/profile", save("a","second")).await;
+    assert_eq!(post(&base,"/api/llm/routes",json!({"comic":{"brain":"api:a"}})).await.0,200);
+    assert_eq!(post(&base, "/api/comic/advice", request.clone()).await.0, 400);
+    let (_, p) = post(&base, "/api/comic/project/new", json!({})).await;
+    let story = json!({"id":p["id"],"revision":p["updated"],"story":"river","brain":"api:a","api_target":first["target_id"]});
+    assert_eq!(post(&base, "/api/comic/script", story).await.0, 400);
+    let trial = json!({"id":p["id"],"revision":p["updated"],"artist_story":"river","artist":"api","api_target":first["target_id"]});
+    let (status, error) = post(&base, "/api/comic/run", trial).await;
+    assert_eq!(status, 400);
+    assert!(error.to_string().contains("連線已變更"), "{error}");
+    assert_eq!(sent.lock().unwrap().len(), 1);
+
+    let input = std::env::temp_dir().join("anima_route_test/comic_api_target/comfy/input");
+    std::fs::create_dir_all(&input).unwrap();
+    image::RgbImage::new(2,2).save(input.join("測試.png")).unwrap();
+    request["api_target"] = changed["target_id"].clone();
+    request["images"] = json!([{"kind":"input","id":"../測試.png","label":"test"}]);
+    assert_eq!(post(&base, "/api/comic/advice", request.clone()).await.0, 400);
+    request["images"][0]["id"] = json!("測試.png");
+    assert_eq!(post(&base, "/api/comic/advice", request).await.0, 200);
+    let calls = sent.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "second");
+    let content = &calls[1].1["messages"][1]["content"];
+    assert_eq!(content[0]["type"], "image_url");
+    assert_eq!(content[1]["type"], "text");
+}
+
 fn txt2img() -> Value {
     json!({"mode": "txt2img", "model": "x.safetensors", "prompt": "1girl", "negative": "",
            "width": 1024, "height": 1024, "steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "simple", "seed": 1})

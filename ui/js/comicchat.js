@@ -166,29 +166,42 @@ export async function completePage({project,ask,paint,progress,check,rounds}) {
 }
 export function mountAssistant({project, busy, sync, models, layout, artistInfo, draw, stop, paint, finish}) {
   const sessions=new Map(), pane=F("cmAssistant"), input=F("cmAsk"), feed=F("cmFeed"), desk=F("cbDesk");
-  let current=null,job=null;
+  let current=null,job=null,apiProfile;
+  function setApiProfile(profile){
+    // Keep the UI selection and its destination together. Require a fresh choice after an edit.
+    const changed=brain.value==="api" && apiProfile?.target_id!==profile?.target_id;
+    apiProfile=profile && {name:profile.name,model:profile.model,target_id:profile.target_id};
+    brains(changed);
+    if(current)render(current);
+  }
   const brain=F("cmChatBrain");
-  function brains(){
-    const files=models()||[];
-    if(!files.length){
-      brain.replaceChildren(new Option("本機自動選擇","35b"));
-      brain.title="未找到本機助手時，請在安裝與修復勾選 AI 改寫、生圖助手";
-      return;
-    }
-    const options=files.filter(f=>f.name).map(f=>{
+  function brains(changed=false){
+    const files=(models()||[]).filter(f=>f.name);
+    const options=files.map(f=>{
       const name=f.name.replace(/\.gguf$/i,"").replace(/-00001-of-\d+$/,"");
       const brief=name.match(/^Qwen[0-9.]+[-_]\d+B(?:[-_]A\d+B)?/i)?.[0];
       const o=new Option(brief&&files.filter(x=>x.name.startsWith(brief)).length===1?brief.replaceAll("-"," "):name,f.name);
       o.title=f.name;
       return o;
     });
-    if(!options.length)return;
+    if(!options.length)options.push(new Option("本機自動選擇","35b"));
     const old=brain.value;
-    brain.replaceChildren(...options);
-    brain.value=options.find(o=>o.value===old)?.value||options.find(o=>/^qwen4[-_]35b/i.test(o.value))?.value||options[0].value;
-    brain.title=brain.value;
+    const label="外接 API（漫畫台）";
+    const apiOption=new Option(apiProfile?label+" · "+apiProfile.name+" / "+apiProfile.model:label,"api");
+    apiOption.title="使用 API 頁的漫畫台連線，跟隨頁面時使用預設 API";
+    apiOption.apiTarget=apiProfile?.target_id;
+    apiOption.disabled=!apiOption.apiTarget;
+    const stale=changed || old==="missing";
+    const missing=new Option("漫畫台 API 連線已變更，請重新選擇模型","missing");
+    missing.disabled=true;
+    brain.replaceChildren(...options,apiOption,...(stale?[missing]:[]));
+    brain.value=stale?"missing":old==="api"?old:options.find(o=>o.value===old)?.value||options.find(o=>/^qwen4[-_]35b/i.test(o.value))?.value||options[0].value;
+    brain.title=brain.selectedOptions[0]?.title||brain.value;
   }
-  brain.onchange=()=>{brain.title=brain.value;artistInfo?.();};
+  brain.onchange=()=>{
+    brain.title=brain.selectedOptions[0]?.title||brain.value;
+    if(current)render(current);else artistInfo?.();
+  };
   function scopeLabel(){
     const badge=F("cmScope");
     badge.hidden=!current?.scope;
@@ -230,7 +243,8 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     F("cmCancel").disabled=!!job?.stop;
     F("cmSend").hidden=waiting;
     F("cmReset").disabled=waiting||!s.messages.length;
-    F("cmChatState").textContent=waiting?(job.progress||"正在讀稿…"):job?"其他頁回覆中":busy()?"作業中，可按上方「停止」":"指定整頁或格號就能直接畫";
+    F("cmChatState").textContent=waiting?(job.progress||"正在讀稿…"):job?"其他頁回覆中":busy()?"作業中，可按上方「停止」":
+      brain.value==="api"?"劇本、對話與所選附圖會送至漫畫台 API。":"指定整頁或格號就能直接畫";
     const content=[];
     if(!s.messages.length)content.push(el("div",{class:"cm-greeting"},
       el("div",{class:"cm-avatar","aria-hidden":"true"}),el("strong",{},"這一頁想怎麼演？"),
@@ -288,6 +302,10 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     if(produce&&!p.panels.some(c=>!c.locked))return toast("本頁沒有可繪製的格子。","err");
     const page=pageText(p),anchor=fingerprint(p),beforeDraw=drawAnchor(p),scope=s.scope;
     const brain=F("cmChatBrain").value, instructions=F("cmInstructions").value;
+    const selected=F("cmChatBrain").selectedOptions[0];
+    if(!selected || selected.disabled)return toast("漫畫台 API 連線已變更，請重新選擇模型","err");
+    // One snapshot for planning, every review and any subsequent quick draw.
+    const destination=brain==="api"?{api_target:selected.apiTarget||""}:{};
     let target;
     try {
       if(!produce)target=drawRequest(text,scope);
@@ -303,7 +321,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     const req={session:s,rid,stop:false};
     job=req;s.scope="";scopeLabel();s.messages.push({role:"user",text});s.draft=input.value="";render(s);
     try {
-      // 已有分鏡的純繪製指令可直接送出，包含新情節時由 Qwen 構思這次使用的畫面。
+      // 已有分鏡的純繪製指令可直接送出，包含新情節時由所選助手構思這次使用的畫面。
       const vision=F("cmVision").value;
       const images=visualRefs(p,vision);
       if(produce){
@@ -315,7 +333,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
         const reply=await completePage({
           project,check,rounds,
           progress:msg=>{req.progress=msg;render(s);},
-          ask:(stage,doc)=>api("/api/comic/advice",{json:{rid,ask:text,history,page:pageText(doc),brain,instructions,stage,
+          ask:(stage,doc)=>api("/api/comic/advice",{json:{rid,ask:text,history,page:pageText(doc),brain,...destination,instructions,stage,
             images:visualRefs(doc,vision)},timeout:0}),
           paint:async(next,indexes)=>{
             req.rendering=true;
@@ -330,7 +348,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
       }
       const ready=!images.length&&target?.direct && (target.target==="panel" ? p.panels[target.index-1].what?.trim() : p.panels.some(c=>c.what?.trim()));
       const result=ready ? {draw:target} :
-        await api("/api/comic/advice",{json:{rid,ask:text,history,page,brain,target,instructions,images},timeout:0});
+        await api("/api/comic/advice",{json:{rid,ask:text,history,page,brain,...destination,target,instructions,images},timeout:0});
       if(req.stop)return;
       const m={role:"assistant",text:result.reply||"請確認以下改稿。",anchor,items:scopedItems(proposal(p,result),scope)};
       if(target && (current!==s || !project() || beforeDraw!==drawAnchor(project()) || busy()))
@@ -339,7 +357,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
       if(target && !plan)m.text+="\n尚未送圖。可按「畫這頁」直接繪製現有分鏡。";
       if(plan) {
         req.rendering=true;
-        const accepted=await draw({...plan,instructions});
+        const accepted=await draw({...plan,...destination,instructions});
         if(req.stop)return;
         if(!accepted)throw new Error("繪製沒有送出，請檢查儲存狀態和繪圖模型。");
         m.text=(plan.target==="panel"?"第 "+plan.index+" 格已送出，請在「繪製」查看候選圖。":"整頁已送出，請在「整頁直出與舊圖」查看。")+
@@ -397,5 +415,5 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
   };
   pane.addEventListener("keydown",e=>{if(e.key==="Escape"){toggle(false);F("cmChatToggle").focus();}});
   toggle(innerWidth>=1200);
-  return {refresh,toggle,refreshBrains:brains,stopDrawing:()=>{if(job?.rendering)job.stop=true;}};
+  return {refresh,toggle,setApiProfile,refreshBrains:brains,stopDrawing:()=>{if(job?.rendering)job.stop=true;}};
 }

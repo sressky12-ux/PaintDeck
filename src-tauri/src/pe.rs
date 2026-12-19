@@ -3350,7 +3350,7 @@ impl Service {
         let r = req
             .send()
             .await
-            .map_err(|e| Fail::Error(format!("連不到 llama-server：{e}")))?;
+            .map_err(|e| Fail::Error(format!("連不到 llama-server：{}", e.without_url())))?;
         let status = r.status();
         if status.as_u16() >= 400 {
             let text = r.text().await.unwrap_or_default();
@@ -3377,7 +3377,7 @@ impl Service {
                     buf.extend_from_slice(&b);
                     false
                 }
-                Some(Err(e)) => return Err(Fail::Error(format!("llama-server 連線中斷：{e}"))),
+                Some(Err(e)) => return Err(Fail::Error(format!("llama-server 連線中斷：{}", e.without_url()))),
                 None => true,
             };
             // 一行一行處理；最後一段沒有換行也要處理
@@ -4328,7 +4328,7 @@ impl Service {
     pub async fn joycaption(self: &Arc<Self>, rid: &str, name: String, prompt: &str) -> Result<String, String> {
         let core = self.core.clone().ok_or_else(|| self.error.clone().unwrap_or_default())?;
         let session = core.clone();
-        self.hub_chat(&session, rid, "joycaption", true, |em| async move {
+        self.hub_chat(Some(&session), rid, "joycaption", |em| async move {
             let dir = self.input_dir.clone();
             let images = run_blocking(move || Service::load_images(&dir, &[name])).await?;
             let img = images.first().ok_or_else(|| PeError("請先選一張圖片".into()))?;
@@ -4401,7 +4401,7 @@ impl Service {
             .ok_or_else(|| self.error.clone().unwrap_or_default())?;
         let c = core.clone();
         let wanted = model.map(str::to_owned);
-        self.hub_chat(&core, rid, "director_llm", true, |em| async move {
+        self.hub_chat(Some(&core), rid, "director_llm", |em| async move {
             let core = c;
             let imgs = if images.is_empty() {
                 vec![]
@@ -4465,34 +4465,53 @@ impl Service {
         format_note: Option<&str>,
         budget: Option<i64>,
     ) -> Result<String, String> {
+        self.general_chat_paths(rid, system, user, Self::input_paths(&self.input_dir, images),
+            max_tokens, temperature, brain, cloud, preset, format_note, budget).await
+    }
+
+    /// Only for paths already resolved and checked by the server (gallery, assets or input).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn general_chat_paths(
+        self: &Arc<Self>,
+        rid: &str,
+        system: &str,
+        user: &str,
+        images: Vec<PathBuf>,
+        max_tokens: i64,
+        temperature: f64,
+        brain: &crate::brains::Brain,
+        cloud: Option<&Remote>,
+        preset: Option<&crate::brains::Preset>,
+        format_note: Option<&str>,
+        budget: Option<i64>,
+    ) -> Result<String, String> {
         use crate::brains::Brain;
         let (remote, api) = match brain {
             Brain::Local(m) => {
                 let m = Some(m.as_str()).filter(|m| !m.is_empty() && *m != "auto" && *m != "page");
-                return self.general_chat_local(rid, system, user, Self::input_paths(&self.input_dir, images), max_tokens, temperature, m, preset, format_note, budget).await;
+                return self.general_chat_local(rid, system, user, images, max_tokens, temperature, m, preset, format_note, budget).await;
             }
             Brain::Cloud => (cloud.ok_or("雲端斷線了：到「雲端」那裡看狀態")?, false),
             Brain::Api { remote, .. } => (remote, true),
         };
         // 看不到圖的 API 模型不送圖（呼叫端要自己給文字說明）
         let send_images = !matches!(brain, Brain::Api { vision: Some(false), .. });
-        let core = self.core.clone().ok_or_else(|| self.error.clone().unwrap_or_default())?;
-        let imgs = if images.is_empty() || !send_images {
-            vec![]
-        } else {
-            let (dir, names) = (self.input_dir.clone(), images.to_vec());
-            run_blocking(move || Service::load_images(&dir, &names)).await.map_err(|e| e.0)?
-        };
-        let content = if imgs.is_empty() {
-            json!(user)
-        } else {
-            let mut parts: Vec<Value> = imgs.iter().map(|b| image_part(b)).collect();
-            parts.push(json!({"type": "text", "text": user}));
-            Value::Array(parts)
-        };
-        let msgs = crate::brains::apply(preset, &json!([{"role": "system", "content": system}, {"role": "user", "content": content}]), format_note);
-        crate::diagnostics::snapshot("general_chat_request", &json!({"rid": rid, "messages": msgs, "max_tokens": max_tokens, "temperature": temperature, "api": api, "model": remote.model}));
-        self.hub_chat(&core, rid, "director_llm", false, |em| async move {
+        self.hub_chat(None, rid, "director_llm", |em| async move {
+            let imgs = if images.is_empty() || !send_images {
+                vec![]
+            } else {
+                run_blocking(move || Service::load_paths(&images)).await?
+            };
+            let content = if imgs.is_empty() {
+                json!(user)
+            } else {
+                let mut parts: Vec<Value> = imgs.iter().map(|b| image_part(b)).collect();
+                parts.push(json!({"type": "text", "text": user}));
+                Value::Array(parts)
+            };
+            let msgs = crate::brains::apply(preset, &json!([{"role": "system", "content": system}, {"role": "user", "content": content}]), format_note);
+            crate::diagnostics::snapshot("general_chat_request", &json!({"rid": rid, "messages": msgs, "max_tokens": max_tokens, "temperature": temperature, "api": api, "model": remote.model}));
+            em.check()?;
             em.emit("status", json!({"phase": "generating", "msg": "撰寫中…"})).await?;
             let out = if api {
                 let mut b = api_body(&remote.model, &msgs, temperature, max_tokens + budget.unwrap_or(0), budget.is_some());
@@ -4542,7 +4561,7 @@ impl Service {
             json!([image_part(png.get_ref()),{"type":"text","text":"Describe the colors and composition in detail."}])
         } else { json!("用繁體中文詳細介紹台灣山區的氣候與地形。".repeat(8)) };
         let c = core.clone();
-        let result = self.hub_chat(&core,id,"compute_bench",false,|em| async move {
+        let result = self.hub_chat(None,id,"compute_bench",|em| async move {
             let load = self.ensure_with_files(&c, &plan.kind, (&plan.model,plan.mmproj.as_deref()),ngl,&em,cfg).await?;
             em.check()?;
             c.set_busy(1);
@@ -4659,13 +4678,8 @@ impl Service {
             }
         };
         crate::diagnostics::snapshot("assistant_request", &json!({"rid":rid,"messages":messages,"max_tokens":max_tokens,"temperature":temperature,"think":think,"brain":brain,"remote":remote.is_some()}));
-        let core = self
-            .core
-            .clone()
-            .ok_or_else(|| self.error.clone().unwrap_or_default())?;
-        let (c, local) = (core.clone(), remote.is_none());
-        self.hub_chat(&core, rid, "agent_llm", local, |em| async move {
-            let core = c;
+        let local = if remote.is_none() { self.core.as_ref() } else { None };
+        self.hub_chat(local, rid, "agent_llm", |em| async move {
             let seed = (now() * 1000.0) as i64;
             let body = |model: &str| agent_payload(model, messages, temperature, seed, max_tokens, think);
             let busy = if think.is_some() { "思考中…" } else { "撰寫中…" };
@@ -4696,6 +4710,7 @@ impl Service {
                     self.chat_at(&r.base, r.key.as_deref(), &b, &em, false).await
                 }
                 None => {
+                    let core = local.cloned().ok_or_else(|| Fail::Error(self.error.clone().unwrap_or_default()))?;
                     let (kind, model_path, mmproj_path) = match plan {
                         Some(p) => (p.kind.clone(), p.model.clone(), p.mmproj.clone()),
                         None => {
@@ -4760,10 +4775,9 @@ impl Service {
     /// 跑完收尾（local＝用了本機 llama-server：重設閒置計時，或照設定立刻關閉）
     async fn hub_chat<T, Fut>(
         &self,
-        core: &Arc<Core>,
+        local_core: Option<&Arc<Core>>,
         rid: &str,
         event: &'static str,
-        local: bool,
         work: impl FnOnce(Emitter) -> Fut,
     ) -> Result<T, String>
     where
@@ -4821,7 +4835,7 @@ impl Service {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(rid);
-        if local {
+        if let Some(core) = local_core {
             if truthy(Some(&self.opt("pe_close_after"))) && !self.locked() {
                 let c = core.clone();
                 if let Err(e) = run_blocking(move || c.stop("設定：改寫完立刻關閉")).await {

@@ -117,9 +117,9 @@ test("未回覆時鎖格、手改或換頁均使舊預覽失效，不會半套�
 
 function artistForm(){
   const source=readFileSync(join(__dirname,"../ui/js/comic.js"),"utf8");
-  const fields={cmInstructions:{value:"brief"},cmChatBrain:{selectedOptions:[{textContent:"Qwen4 35B"}],value:"Qwen4-35B.gguf"},
+  const fields={cmScriptBrain:{value:"local:35b"},cmInstructions:{value:"brief"},cmChatBrain:{selectedOptions:[{textContent:"Qwen4 35B"}],value:"Qwen4-35B.gguf"},
     cmArtistGo:{},cmArtistPick:{},cmArtistNote:{},cmScript:{value:"港口。"}};
-  const state={F:key=>fields[key],P:{id:"page",updated:1},META:{artist:true},running:false,fields,
+  const state={F:key=>fields[key],P:{id:"page",updated:1},META:{artist:true,comic_api:true},running:false,fields,
     PAGE_FAMS:{moss:"MOSS-Image",anima:"Anima"},cmFamily:()=>state.P.image,
     status(){},toast(){},setRunning:v=>state.running=v,go:v=>state.view=v,reload(){},
     async save(){state.P.updated=2;return true;},
@@ -231,4 +231,93 @@ test("逐格預覽丟棄晚到的舊回覆，只能複製本次內容，切頁�
   assert.match(nodes.find(n=>n.class==="sm cm-checked").textContent,/jetski → jet ski/);
   box["words-change"]();s.P={panels:[]};waiters[2](result("other"));await new Promise(r=>setImmediate(r));
   assert.notEqual(txt.textContent,"other");assert.equal(copy.disabled,true);
+});
+
+test("漫畫助手沒有 GGUF 時仍可選外接 API，重新整理保留明確選擇",()=>{
+  const fields=new Proxy({}, {get:(o,k)=>o[k]??=( {
+    classList:{toggle(){}},querySelectorAll:()=>[],addEventListener(){},setAttribute(){},
+    replaceChildren(...opts){this.options=opts;},
+    get selectedOptions(){return this.options.filter(o=>o.value===this.value);}
+  })});
+  const {mountAssistant}=moduleFns("comicchat","mountAssistant",{
+    document:{getElementById:id=>fields[id]},innerWidth:1200,
+    Option:class {constructor(label,value){this.label=label;this.value=value;}}
+  });
+  let files=[];
+  const ui=mountAssistant({models:()=>files,layout(){}});
+  ui.refreshBrains();
+  const brain=fields.cmChatBrain;
+  assert.equal(brain.value,"35b");
+  assert.equal(brain.options.find(o=>o.value==="api").disabled,true);
+  ui.setApiProfile({name:"First",model:"m",target_id:"first"});
+  brain.value="api";
+  assert.equal(brain.selectedOptions[0].apiTarget,"first");
+  files=[{name:"Qwen4-35B.gguf"}];
+  ui.refreshBrains();
+  assert.equal(brain.value,"api");
+  ui.setApiProfile({name:"Second",model:"m",target_id:"second"});
+  ui.refreshBrains();
+  assert.equal(brain.selectedOptions[0].disabled,true);
+  assert.equal(brain.value,"missing");
+  brain.value="api";
+  assert.equal(brain.selectedOptions[0].apiTarget,"second");
+  brain.value=files[0].name;
+  ui.refreshBrains();
+  assert.equal(brain.value,files[0].name);
+});
+
+test("一句話試畫和聊天整頁試畫均使用明確選擇的 API",async()=>{
+  const s=artistForm();
+  s.fields.cmChatBrain.value="api";
+  s.fields.cmChatBrain.selectedOptions[0].apiTarget="chosen";
+  s.artistInfo();
+  await s.tryArtist();
+  assert.equal(s.request.artist,"api");
+  assert.equal(s.request.api_target,"chosen");
+  const p={script:"港口",panels:[{}]};
+  assert.equal(renderPlan(p,{target:"page",direct:true},{},[],"畫這頁","api").artist,"api");
+});
+
+test("分鏡模型顯示漫畫台指定的連線，手動選擇不改全站，刪除後不偷換連線",async()=>{
+  const source=readFileSync(join(__dirname,"../ui/js/comic.js"),"utf8");
+  const picker={replaceChildren(...opts){this.options=opts;},get selectedOptions(){return this.options.filter(o=>o.value===this.value);}};
+  const data={routes:{comic:{brain:"api:a"}},profiles:[{id:"a",name:"Work",model:"vision",ready:true,target_id:"a1"},{id:"b",name:"Other",model:"text",ready:true,target_id:"b1"}]};
+  const ctx={comicChat:null,F:()=>picker,api:async()=>data,Option:class {constructor(textContent,value){Object.assign(this,{textContent,value});}}};
+  vm.runInNewContext(source.slice(source.indexOf("let scriptRoute"),source.indexOf("export async function show()")),ctx);
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"api:a");
+  assert.match(picker.title,/Work.*vision/);
+  picker.value="api:b";
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"api:b");
+  assert.equal(data.routes.comic.brain,"api:a");
+  data.profiles.pop();
+  await ctx.refreshScriptModels();
+  assert.equal(picker.selectedOptions[0].disabled,true);
+  data.routes.comic.brain="page";
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"local:35b");
+  picker.value="local:9b";
+  picker.onchange({});
+  data.routes.comic.brain="api:a";
+  await ctx.refreshScriptModels();
+  assert.equal(picker.value,"local:9b");
+});
+
+test("拆分鏡送出指定連線，失效選項不送出",async()=>{
+  const s=artistForm();
+  s.visibleCards=()=>[{}];
+  s.fields.cmScriptFill={checked:true};
+  const option={disabled:true,apiTarget:"chosen"};
+  s.fields.cmScriptBrain={value:"api:test",selectedOptions:[option]};
+  await s.splitScript();
+  assert.equal(s.request,undefined);
+  option.disabled=false;
+  s.META.comic_api=false;
+  await s.splitScript();
+  assert.equal(s.request,undefined);
+  s.META.comic_api=true;
+  await s.splitScript();
+  assert.equal(s.request.brain,"api:test");
+  assert.equal(s.request.api_target,"chosen");
 });
