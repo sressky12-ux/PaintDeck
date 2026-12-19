@@ -1,3 +1,4 @@
+import { isGroup } from "./loragroups.js";
 // 資產庫頁：角色、場景、道具…全站共用（後端 server\api_assets.rs；資料跟提示詞庫同一張 prompt_lib 表）。
 // 整套設定、提示詞片段也列在這裡，點下去沿用提示詞庫原本的編輯窗（library.js）
 import { $, $$, api, el, toast, pickFile, uploadFile, openModal, closeModal } from "./util.js";
@@ -61,7 +62,7 @@ const splitList = (s) => s.split(/[,，、\n]/).map((t) => t.trim()).filter(Bool
 
 export async function load() {
   const seq = ++loadSeq;
-  try { const data = await api("/api/lib"); if (seq !== loadSeq) return; items = data; loaded = true; } catch (e) { return toast("讀不到資產庫：" + e.message, "err"); }
+  try { const data = await api("/api/lib"); if (seq !== loadSeq) return; items = data.filter(x=>!isGroup(x)); loaded = true; } catch (e) { return toast("讀不到資產庫：" + e.message, "err"); }
   paint();
   notifyAssets();
 }

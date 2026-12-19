@@ -1410,3 +1410,18 @@ async fn remote_node_ssh_config_and_remote_models_listing() {
     assert_eq!(loras.iter().find(|l| l["name"] == "moss/remote_char.safetensors").unwrap()["family"], "moss");
     assert_eq!(loras.iter().find(|l| l["name"] == "custom_remote.safetensors").unwrap()["family"], "other");
 }
+
+#[tokio::test]
+async fn lora_group_cloud_roundtrip() {
+    let base = station("lora_group_cloud").await;
+    let status: Value = reqwest::get(format!("{base}/api/app/update")).await.unwrap().json().await.unwrap();
+    assert_eq!(status["platform"], std::env::consts::OS);
+    assert_eq!(status["arch"], std::env::consts::ARCH);
+    let data = json!({"loras":[{"name":"a","strength":0.65,"enabled":true},
+        {"name":"b","strength":-0.55,"strength_clip":0,"enabled":false}]});
+    let (code, item) = post(&base,"/api/lib",json!({"kind":"lora_group","name":"too_high","family":"anima","data":data})).await;
+    assert_eq!(code,200,"{item}");
+    assert_eq!(item["data"],data);
+    let items = lib_all(&base).await;
+    assert!(items.iter().any(|row| row["id"] == item["id"] && row["kind"] == "lora_group" && row["data"] == data));
+}

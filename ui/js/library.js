@@ -1,3 +1,4 @@
+import { isGroup } from "./loragroups.js";
 import { choiceButton } from "./choice.js";
 // 提示詞庫：整套設定（生成頁的表單）和片段放在一起管理。
 // 分資料夾、標籤、適用模型（沒指定＝通用；舊的預設組照當初用的模型自動分）、置頂收藏、縮圖（存的時候自動抓目前預覽的圖）。
@@ -86,7 +87,7 @@ export function init(c) {
 }
 
 // 同一張表也放資產庫的資產（角色、場景…），這裡只管整套設定和片段
-const ownKinds = (all) => all.filter((x) => x.kind === "set" || x.kind === "snippet");
+const ownKinds = (all) => all.filter((x) => (x.kind === "set" && !isGroup(x)) || x.kind === "snippet");
 
 let loadSeq = 0, migrating;
 export async function load() {

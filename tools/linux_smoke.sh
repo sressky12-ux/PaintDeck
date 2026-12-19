@@ -33,6 +33,10 @@ ANIMA_ROOT="$work/root" ANIMA_WEB="$ROOT/ui" ANIMA_RES="$ROOT/resources" COMFY_R
   ANIMA_PORT=8191 COMFY_URL=http://127.0.0.1:9 "$REL/anima-server" >"$work/server.log" 2>&1 &
 pids+=($!)
 if wait_http http://127.0.0.1:8191/api/state 60 && wait_http http://127.0.0.1:8191/ 5; then
+  bash "$ROOT/tools/linux_check.sh" 8191 || fail=1
+  if ! curl -fsS -H 'Content-Type: application/json' --data '{"kind":"lora_group","name":"smoke","data":{"loras":[{"name":"A","strength":0.65}]}}' http://127.0.0.1:8191/api/lib | grep -q 'lora_group'; then
+    echo "LoRA group save failed"; fail=1
+  fi
   curl -s http://127.0.0.1:8191/api/state | head -c 300; echo
   echo "  OK"
 else

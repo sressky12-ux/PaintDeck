@@ -38,6 +38,7 @@ test('導演首頁固定載入新工作台，不再掛舊介面和初始化程�
 });
 test('舊專案匯入、刀剪、鏡頭重拍與本機長片同頁提供',()=>{
   const film=fs.readFileSync(path.join(__dirname,'../ui/film.html'),'utf8');
-  for(const id of ['legacy','cutImport','engine','inspectRecipe','reuseRecipe','runChain','inspectJoin','backup','recover','mp4'])
+  for(const id of ['legacy','cutImport','engine','inspectRecipe','reuseRecipe','runChain','inspectJoin','projectActions','retakeDialog','retakeStatus','retakeStop','recover','mp4'])
     assert.equal(count(film,'id="'+id+'"'),1,id);
+  for(const op of ["rename","copy","backup","delete"])assert.equal(count(film,'data-op="'+op+'"'),1,op);
 });

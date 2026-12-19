@@ -3071,17 +3071,49 @@ body:has(#page-comic.on) #toasts {pointer-events:none;right:50%;transform:transl
 #lgQuick:not([hidden]) {flex-wrap:nowrap;overflow-x:auto;padding-bottom:5px;scrollbar-width:thin}
 #lgQuick button {max-width:13em;overflow:hidden;text-overflow:ellipsis;display:block;flex:none}
 #lgQuick [aria-pressed=true] {background:var(--screen);color:var(--ph-green);border-color:var(--acc)}
-#lgDialog {width:min(94vw,420px);max-height:86dvh;margin:auto;padding:16px;background:var(--case);color:var(--label);border:1px solid var(--case-lo);border-radius:10px}
+#lgDialog {width:min(94vw,620px);max-height:90dvh;margin:auto;padding:18px;background:var(--case);color:var(--label);border:1px solid var(--case-lo);border-radius:12px;box-sizing:border-box;box-shadow:0 16px 56px #0005}
+#lgDialog[open] {display:flex;flex-direction:column;gap:10px}
 #lgDialog::backdrop {background:#0009}
-#lgInput {display:block;width:100%;margin:12px 0;min-height:40px;padding:6px}
-#lgList {max-height:45dvh;overflow:auto;overflow-wrap:anywhere}
-.lg-entry {display:flex;align-items:center;gap:8px;padding:4px 2px 8px}
-.lg-entry .lg-pick {flex:1;min-width:0;text-align:left;display:block;white-space:normal;overflow-wrap:anywhere;height:auto;padding:9px}
-.lg-pick small {display:block;margin-top:.25rem;font-weight:400}
-#lgError {color:var(--label);border-left:3px solid var(--acc);padding-left:8px;overflow-wrap:anywhere;margin:10px 0}
-#lgError:empty {display:none}
-#lgDialog .lg-tools {justify-content:flex-end;margin:14px 0 0}
-
+#lgTitle {font-size:17px;border-left:4px solid var(--acc);padding-left:9px;overflow-wrap:anywhere}
+#lgInput {display:block;width:100%;min-height:39px;padding:7px 10px;box-sizing:border-box}
+#lgHint,.lg-file small,.lg-entry summary small {font-size:12px;color:var(--label-dim)}
+#lgList {min-height:60px;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}
+.lg-entry {background:var(--case-hi);border:1px solid var(--case-lo);border-radius:8px;padding:0 10px;margin:0 0 8px}
+.lg-entry summary {cursor:pointer;display:flex;gap:8px;align-items:center;padding:10px 0}
+.lg-entry summary:before {content:"▸";color:var(--warn)}
+.lg-entry[open] summary:before {content:"▾"}
+.lg-entry summary b {flex:1;min-width:0}
+.lg-entry summary small {white-space:nowrap}
+.lg-entry[open] {border-color:var(--acc);padding-bottom:10px}
+.lg-summary,.lg-actions {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.lg-summary {padding:6px 8px;color:var(--label);font-size:13px;background:var(--case-2);border-radius:6px 6px 0 0}
+.lg-summary span {font:12px var(--f-data);color:var(--label-dim)}
+.lg-stack {border:1px solid var(--case-3);border-radius:0 0 6px 6px;overflow:hidden;background:var(--field)}
+.lg-line {display:grid;grid-template-columns:22px minmax(0,1fr) 56px 54px 48px;align-items:center;gap:7px;padding:9px;font-size:13px;line-height:1.45}
+.lg-line+.lg-line {border-top:1px solid var(--case-3)}
+.lg-line>span:first-child,.lg-columns,.lg-line.lg-off {color:var(--label-dim)}
+.lg-line>span:first-child,.lg-line>:nth-child(3),.lg-line>:nth-child(4) {font-variant-numeric:tabular-nums}
+.lg-line>:nth-child(n+3) {text-align:right}
+.lg-line>span:last-child,.lg-columns {font-size:12px}
+.lg-line.lg-ok>span:last-child {color:var(--ok)}
+.lg-line.lg-bad>span:last-child,.lg-problem,#lgError {color:var(--err)}
+.lg-line.lg-bad {background:color-mix(in srgb,var(--err) 6%,var(--field))}
+.lg-file {overflow-wrap:anywhere;font-weight:550}
+.lg-file small {display:block;font-weight:400}
+.lg-actions {justify-content:flex-end;margin-top:10px}
+.lg-actions button:not(.go) {margin-right:auto}
+#lgWarning,#lgError,.lg-problem {font-size:13px;overflow-wrap:anywhere;padding:7px 10px;border-left:3px solid currentColor;background:var(--case-hi);max-height:16dvh;overflow:auto}
+#lgWarning {color:var(--warn)}
+.lg-diff {white-space:pre-wrap;font:12px/1.65 var(--f-data);margin-top:4px}
+#lgWarning:empty,#lgError:empty {display:none}
+#lgDialog .lg-tools {justify-content:flex-end;margin:0}
+#lgDialog button:focus-visible,#lgDialog summary:focus-visible {outline:2px solid var(--acc);outline-offset:-2px}
+@media(max-width:510px){
+ #lgDialog {padding:12px;gap:8px}
+ .lg-entry {padding-inline:6px}
+ .lg-line {grid-template-columns:17px minmax(0,1fr) 39px 37px 39px;padding:7px 5px;gap:4px;font-size:12px}
+ .lg-line>span:last-child,.lg-file small {font-size:11px}
+}
 
 /* 助手生圖設定：同一組控制可放在側欄或下方膠囊。不要讓長模型檔名撐開網格。 */
 .cap-pop:has(#agBaseEdit) { width:min(536px,calc(100vw - 20px)); max-height:min(78dvh,860px); box-sizing:border-box; }

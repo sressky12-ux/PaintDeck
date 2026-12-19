@@ -86,9 +86,9 @@ try {
   await run("click('legacy')");
   await waitFor("$('dialog').open");
   await run("$('choices').value=[...$('choices').options].find(o=>o.value.startsWith('h')).value;click('accept')");
-  await waitFor("!document.body.inert&&$('projects').selectedOptions[0]?.text.includes('拍攝稿')");
+  await waitFor("!document.body.inert&&$('projectName').textContent.includes('拍攝稿')");
   await run("window.prompt=()=> '試片';click('new')");
-  await waitFor("$('projects').selectedOptions[0]?.text==='試片'");
+  await waitFor("$('projectName').textContent==='試片'");
   const { root: dom } = await e.send("DOM.getDocument");
   const { nodeId } = await e.send("DOM.querySelector", { nodeId: dom.nodeId, selector: "#file" });
   const send = () => e.send("DOM.setFileInputFiles", { nodeId, files: [base + "/moving.mp4"] });
@@ -202,9 +202,12 @@ try {
   );
   await e.screenshot(base + "/bridge.png");
   await run(
-    "HTMLAnchorElement.prototype.click=async function(){window.savedFilm=await(await fetch(this.href)).blob()};click('backup')",
+    "HTMLAnchorElement.prototype.click=async function(){window.savedFilm=await(await fetch(this.href)).blob()};click('projects')",
   );
+  await waitFor("document.querySelector('.pm-item:has([aria-current=true]) [data-op=backup]')");
+  await run("document.querySelector('.pm-item:has([aria-current=true]) [data-op=backup]').click()");
   await waitFor("window.savedFilm?.size>0");
+  await run("if($('fileMenu').matches(':popover-open'))$('fileMenu').hidePopover()");
   await run("click('undo');click('undo')");
   await waitFor("$('strip').children.length===2&&$('notice').textContent.startsWith('已存')");
   console.log(
@@ -247,7 +250,7 @@ try {
     "const dt=new DataTransfer();dt.items.add(new File([window.savedFilm],'sample.pdFilm'));$('bundle').files=dt.files;$('bundle').dispatchEvent(new Event('change'))",
   );
   await waitFor(
-    "!document.body.inert&&$('projects').selectedOptions[0].text.includes('還原')&&$('movie').readyState>=2&&!$('musicTrack').hidden&&$('strip').children.length===3",
+    "!document.body.inert&&$('projectName').textContent.includes('還原')&&$('movie').readyState>=2&&!$('musicTrack').hidden&&$('strip').children.length===3",
   );
   await run("$('strip').children[1].click()");
   await waitFor(

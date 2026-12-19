@@ -37,7 +37,7 @@ export async function api(path, opts = {}) {
     let data = null;
     try { data = await r.json(); } catch { /* 非 JSON */ }
     if (ac?.signal.aborted) throw new Error("timeout");
-    if (!r.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${r.status}`), { data });
+    if (!r.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${r.status}`), { data, status:r.status });
     return data;
   } catch (e) {
     if (ac?.signal.aborted) throw new Error(`伺服器超過 ${Math.ceil(timeout / 1000)} 秒沒有回應`);

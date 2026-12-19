@@ -3,6 +3,8 @@ use axum::extract::State;
 
 pub async fn status(State(app): State<Shared>) -> ApiResult {
     let mut v = app.updates.view();
+    v["platform"] = serde_json::json!(std::env::consts::OS);
+    v["arch"] = serde_json::json!(std::env::consts::ARCH);
     v["busy_reason"] = serde_json::json!(super::update_idle(&app).await.err());
     ok(v)
 }

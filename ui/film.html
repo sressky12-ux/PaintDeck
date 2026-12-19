@@ -9,14 +9,24 @@
     <header>
       <div class="deskGroup">
         <span class="deskLogo" title="繪匣影音工作台" aria-label="繪匣"></span>
-        <select id="projects" aria-label="作品"></select>
-        <button popovertarget="fileMenu">檔案 ▾</button>
+        <button id="projects" popovertarget="fileMenu" aria-label="作品清單"><span id="projectName" translate="no">作品</span> ▾</button>
         <button id="importBtn">＋ 匯入影片</button>
-        <div id="fileMenu" popover>
-          <button id="new">新建</button><button id="copy">另存</button><button id="backup">備份</button>
-          <button id="recover">還原副本</button><button id="legacy">匯入舊案</button>
-          <button id="cutImport">匯入剪輯舊案</button><button id="export">錄製 WebM 預覽</button>
-          <button id="resetPanels">重設面板大小</button>
+        <div id="fileMenu" popover aria-label="作品管理">
+          <div class="pm-line"><strong>我的作品</strong><small id="projectCount"></small><button id="new">＋ 新建作品</button></div>
+          <div class="pm-line">
+            <input id="projectSearch" type="search" placeholder="搜尋作品名稱" aria-label="搜尋作品名稱">
+            <select id="projectSort" aria-label="作品排序"><option value="updated">最近編輯</option><option value="title">作品名稱</option><option value="length">片長優先</option></select>
+          </div>
+          <div id="projectError" role="alert"></div>
+          <div id="projectRows"></div>
+          <template id="projectActions">
+            <button data-op="rename">重新命名</button><button data-op="copy">另存副本</button>
+            <button data-op="backup">備份</button><button data-op="delete">刪除…</button>
+          </template>
+          <div class="pm-tools">
+            <button id="recover">還原副本</button><button id="legacy">匯入舊案</button><button id="cutImport">匯入剪輯舊案</button>
+            <button id="export">錄製 WebM 預覽</button><button id="resetPanels">重設面板大小</button>
+          </div>
         </div>
         <input id="bundle" type="file" accept=".pdFilm" hidden />
         <input id="cutFiles" type="file" accept=".json,video/*" multiple hidden />
@@ -316,6 +326,11 @@
       <div popover id="shootMenu"><button id="single">儲存單鏡</button><button id="chain">儲存長片</button><button id="runChain" hidden>本機拍長片</button></div>
       <button id="stopShoot">停止拍攝</button><button id="fetchTake">取回成品</button><button id="shoot" class="hot">本機拍此鏡</button>
     </footer>
+    <dialog id="retakeDialog" aria-labelledby="retakeHeading">
+      <h3 id="retakeHeading">Tela 自動重拍</h3>
+      <p id="retakeStatus" role="status">準備拍攝…</p>
+      <button id="retakeStop" type="button">停止重拍</button>
+    </dialog>
     <dialog id="writer">
       <div class="row"><h3>鏡頭提示詞</h3><span id="writerName"></span><div class="space"></div><output id="letterCount"></output></div>
       <div id="mentionBar" class="row"></div>

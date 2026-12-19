@@ -146,9 +146,9 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p><strong>導演台影片 LoRA（H3＋Tela）</strong>：右欄「拍攝設定」新增影片 LoRA 選單，自動區分 H3 影片與其他本機 LoRA，最多疊加 8 顆並獨立微調強度，ComfyUI H3 與 Tela 雙引擎皆支援。</p>
-        <p><strong>角色設定圖工坊</strong>：優化男性四視圖「做裸體版」提示詞，補寫自然美型比例並收斂背面視角，推薦使用 Qwen 2.1。</p>
-        <p><strong>沿用 26.1218.3 重點</strong>：圖庫 2.0（★ 收藏防誤刪與三欄工作台）、PoseWear v1.6+、讀圖片參數缺檔自動搜尋下載與 Tela 一鍵安裝。</p>
+        <p><strong>影音作品管理</strong>：在左上角搜尋、排序，點作品旁的「⋯」改名、另存、備份或刪除。修復 Tela 自動重拍進度視窗。</p>
+        <p><strong>LoRA 卡匣</strong>：逐列檢查權重和啟用狀態，覆寫前比對差異，支援舊版伺服器相容儲存。</p>
+        <p><strong>版本檢查</strong>：網頁與後端版本不一致時顯示提醒，Linux 無頭版附檢查工具。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -1785,6 +1785,8 @@
       <div class="row gap"><span>目前版本：</span><b id="updateVersion">—</b><button class="akey" type="button" id="updateCheck" disabled>檢查更新</button><button class="akey go" type="button" id="updateDetails" hidden>查看更新說明</button></div>
       <div class="sm muted" id="updateLocation" hidden style="overflow-wrap:anywhere"></div>
       <label class="check"><input type="checkbox" id="updateAuto" disabled>自動檢查更新</label>
+      <p class="muted sm" id="updateRuntime" hidden></p>
+      <p id="versionMismatch" role="status" hidden></p>
       <p class="muted sm" id="updateHint"></p>
     </section>
     <section class="box" id="setAiBox" data-group="ai">
@@ -1993,6 +1995,7 @@
 <dialog id="lgDialog" aria-labelledby="lgTitle">
   <strong id="lgTitle"></strong>
   <input id="lgInput" type="text" maxlength="100" autocomplete="off">
+  <div id="lgHint"></div><div id="lgWarning" role="status"></div>
   <div id="lgList"></div><div id="lgError" role="alert"></div>
   <div class="lg-tools"><button type="button" class="akey" id="lgClose">關閉</button>
     <button type="button" class="akey go" id="lgConfirm">儲存</button></div>

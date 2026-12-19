@@ -10,6 +10,11 @@
 # 用法（在專案根目錄、Linux 上）：bash tools/linux_headless.sh [輸出資料夾，預設 src-tauri/target/release/headless]
 set -euo pipefail
 
+if [[ "$(uname -m)" != x86_64 ]]; then
+  echo "This package bundles x86_64 ONNX Runtime. Do not label a native $(uname -m) build as linux-x64." >&2
+  exit 1
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/src-tauri/target/release/headless}"
 VER="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/src-tauri/Cargo.toml" | head -1)"
@@ -26,6 +31,7 @@ cp "$ROOT/src-tauri/target/release/anima-server" "$STAGE/"
 cp -r "$ROOT/ui" "$STAGE/ui"
 cp -r "$ROOT/resources" "$STAGE/resources"
 cp "$ROOT/vendor/onnxruntime/libonnxruntime.so" "$STAGE/"
+cp "$ROOT/tools/linux_check.sh" "$STAGE/"
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/"
 
 cat > "$STAGE/paintdeck-server.service" <<'EOF'
@@ -80,7 +86,15 @@ cat > "$STAGE/README-linux.txt" <<'EOF'
 5. 結束：Ctrl+C（或 systemctl --user stop paintdeck-server），自己開的 ComfyUI 會一起關掉。
    ComfyUI 的 log 在 <資料資料夾>/data/logs/comfyui.log。
 
-沒有 App 內更新：到 https://github.com/sressky12-ux/PaintDeck/releases 下載新版，解開蓋掉舊的程式資料夾就好（資料在你選的資料夾，不會動）。
+6. Linux 沒有 App 內更新。請先執行 uname -m；此發行包僅供 x86_64，不能覆蓋 aarch64 或供應商自編的版本。
+   先用 bash linux_check.sh 8190 比較目前服務與網頁版本。非預設連接埠請換掉 8190。
+   從 https://github.com/sressky12-ux/PaintDeck/releases 下載，核對 SHA256SUMS.txt，解壓到新目錄，保留舊版和資料。
+   等待任務完成再停舊服務。手動啟動請使用新版 anima-server 完整路徑與原有參數。
+   若使用 systemd，更新使用者服務的 ExecStart，保留原參數，再執行：
+     systemctl --user daemon-reload && systemctl --user restart paintdeck-server
+   在新目錄再執行 bash linux_check.sh 8190，核對兩個版本都是目標版。瀏覽器重新整理。
+   如需回退，用相同步驟切回舊路徑。不要只換 ui 或覆蓋正在執行的程式。
+   反向代理請將 /static、/static-*、/api 和首頁送到同一服務，避開舊快取。
 EOF
 
 chmod +x "$STAGE/anima-server"

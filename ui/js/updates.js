@@ -21,9 +21,10 @@ export function canInstall(s) {
 }
 
 let announced = "";
+const UI_VERSION = "26.1219.1";
 async function welcome(version) {
   const box = F("releaseWelcome");
-  if (!box || version !== "26.1218.4" || announced === version) return;
+  if (!box || version !== UI_VERSION || announced === version) return;
   announced = version;
   const key = "paintdeck.release." + version;
   try { if (localStorage.getItem(key)) return; } catch {}
@@ -49,9 +50,22 @@ async function refreshDependencies() {
 }
 
 function paint(s) {
+  const mismatch = s.current_version && s.current_version !== UI_VERSION;
+  const message = mismatch ? `網頁 ${UI_VERSION} · 後端 ${s.current_version} 版本不同。請確認服務啟動路徑，使用同一版程式與 ui，重啟服務後重新整理。` : "";
+  const warning = F("versionMismatch");
+  if (warning) {
+    warning.hidden = !message;
+    if (warning.textContent !== message) warning.textContent = message;
+  }
+  if (message && state?.current_version !== s.current_version && typeof toast === "function") toast(message,"err");
   void welcome(s.current_version);
   state = s;
   F("updateVersion").textContent = s.current_version;
+  const runtime = F("updateRuntime");
+  if (runtime && s.platform && s.arch) {
+    runtime.textContent = s.platform + " · " + s.arch;
+    runtime.hidden = false;
+  }
   const location = F("updateLocation");
   if (location) {
     location.hidden = !s.install_dir;
@@ -67,6 +81,7 @@ function paint(s) {
     : s.phase === "checking" ? "正在檢查更新…"
     : s.phase === "current" ? "目前已是最新版。"
     : s.update ? "有新版可用，查看更新說明後再決定是否安裝。" : "開啟程式時會在背景檢查，每 12 小時再檢查一次。";
+  if (!s.enabled && s.platform === "linux") F("updateHint").textContent = "Linux 請手動更新。解壓至新目錄，停止舊服務，切換啟動路徑再啟動。";
   if (s.update_warning) F("updateHint").textContent = s.update_warning;
   F("updateDetails").hidden = !s.update || privateBuild;
   F("updateNotice").hidden = !s.update || privateBuild;

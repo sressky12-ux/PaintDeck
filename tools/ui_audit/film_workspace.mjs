@@ -102,7 +102,7 @@ try {
   );
   await sleep(1800);
   console.log(
-    await run("return [$('projects').selectedOptions[0].text,$('notice').textContent,$('strip').children.length]"),
+    await run("return [$('projectName').textContent,$('notice').textContent,$('strip').children.length]"),
   );
   await run("$('strip').children[1].click();$('seek').value=220;$('seek').dispatchEvent(new Event('input'));");
   await sleep(1600);

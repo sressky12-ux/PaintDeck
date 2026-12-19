@@ -103,7 +103,7 @@ try {
   };
   const seek = (n) => run("$('seek').value=" + n + ";$('seek').dispatchEvent(new Event('input'))");
   await run("window.confirm=()=>true;window.prompt=()=> '潮風 · 月台與列車';click('new')");
-  await waitFor("$('projects').selectedOptions[0]?.text.includes('潮風')");
+  await waitFor("$('projectName').textContent.includes('潮風')");
   if (!a) {
     ffmpeg(
       "-f",
@@ -161,7 +161,7 @@ try {
     await check("seeds.length===2&&$('versions').options.length===2&&$('retryLimit').value==='0'");
     console.log("MOCK RETAKES", await run("return seeds"));
     await run("window.fetch=raw;window.prompt=()=> '實剪';click('new')");
-    await waitFor("$('projects').selectedOptions[0]?.text==='實剪'");
+    await waitFor("$('projectName').textContent==='實剪'");
   }
   await upload("#file", a || base + "/cut.mp4");
   await waitFor("!$('movie').hidden&&$('movie').readyState>=2");
@@ -247,12 +247,15 @@ try {
   await run("window.scrollTo(0,0)");
   await e.screenshot(base + "/tracks.png");
   await run(
-    "HTMLAnchorElement.prototype.click=async function(){window.savedFilm=await(await fetch(this.href)).blob()};click('backup')",
+    "HTMLAnchorElement.prototype.click=async function(){window.savedFilm=await(await fetch(this.href)).blob()};click('projects')",
   );
+  await waitFor("document.querySelector('.pm-item:has([aria-current=true]) [data-op=backup]')");
+  await run("document.querySelector('.pm-item:has([aria-current=true]) [data-op=backup]').click()");
   await waitFor("window.savedFilm?.size>0");
+  await run("if($('fileMenu').matches(':popover-open'))$('fileMenu').hidePopover()");
   writeFileSync(base + "/tracks.pdFilm", await blob("URL.createObjectURL(window.savedFilm)"));
   await upload("#bundle", base + "/tracks.pdFilm");
-  await waitFor("!document.body.inert&&$('projects').selectedOptions[0].text.includes('還原')");
+  await waitFor("!document.body.inert&&$('projectName').textContent.includes('還原')");
   await check("document.querySelectorAll('.tv-clip').length===4&&+$('seek').max+1===" + frames);
   console.log("RESTORED", frames);
   if (!process.argv.includes("--preview")) {

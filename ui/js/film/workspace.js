@@ -87,7 +87,7 @@ function panels() {
     if (e.key === "Escape" && !document.querySelector("dialog[open],:popover-open")) focus(false);
   });
   window.addEventListener("pagehide", () => focus(false));
-  for (const menu of document.querySelectorAll("[popover]")) {
+  for (const menu of document.querySelectorAll("[popover]:not(#fileMenu)")) {
     const trigger = document.querySelector('[popovertarget="' + menu.id + '"]');
     menu.ontoggle = () => {
       if (!menu.matches(":popover-open")) return;

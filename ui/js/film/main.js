@@ -23,6 +23,7 @@ import { multitrack } from "./multitrack.js";
 import { filter, finishPanel } from "./finish.js";
 import { duration } from "./tracks.js";
 import * as db from "./storage.js";
+import { projectMenu } from "./project-menu.js";
 const $ = (id) => document.getElementById(id);
 import { PreviewLayers, addLayer } from "./layers.js";
 import { renderMP4 } from "./offline.js";
@@ -557,6 +558,7 @@ function save() {
       if (ticket === generation) {
         dirty = false;
         notify("已存到此瀏覽器 · " + data.title);
+        if (project.id === data.id) syncProjectTitle();
       }
     })
     .catch((e) => notify("尚未儲存 · " + e.message));
@@ -595,43 +597,72 @@ async function load(p, rev = 0) {
     render();
     if (!rev) await save();
     else notify("已開啟 · " + p.title);
-    await list();
+    syncProjectTitle();
   } finally {
     document.body.inert = false;
   }
 }
-async function list() {
-  const all = await db.projects();
-  $("projects").replaceChildren(...all.map((r) => new Option(r.project.title, r.project.id)));
-  $("projects").value = project.id;
+function syncProjectTitle() {
+  $("projectName").textContent = project.title;
+  $("projects").title = project.title;
 }
-$("projects").onchange = async (e) => {
-  const wanted = e.target.value;
-  try {
-    const r = (await db.projects()).find((r) => r.project.id === wanted);
-    await load(r.project, r.revision);
-  } catch (err) {
-    $("projects").value = project.id;
-    notify(err.message);
+projectMenu({
+  current: () => project,
+  open: (row) => load(row.project, row.revision),
+  notify, stop,
+  async flush() {
+    flushPrompt();
+    await queue;
+  },
+  async manage(row, operation) {
+    const current = row.project.id === project.id;
+    if (current && operation !== "copy" && operation !== "backup" && (dirty || row.revision !== revision))
+      throw Error("作品尚未存妥或已在其他分頁修改，請先另存副本");
+    const target = current ? project : row.project;
+    if (operation === "backup") return backup(target, current ? new Map(pending) : new Map());
+    if (operation === "rename") {
+      const name = title(target.title);
+      if (!name || name === target.title) return;
+      if (current) {
+        change(() => { project.title = name; });
+        await queue;
+        if (dirty) throw Error("改名尚未儲存，請先另存副本");
+        syncProjectTitle();
+      } else await db.write({...target,title:name},row.revision,new Map());
+    } else if (operation === "copy") {
+      const name = title(target.title + " · 副本");
+      if (!name) return;
+      const copy = structuredClone({ ...target, title:name, id:id() });
+      const rev = await db.write(copy, 0, current ? new Map(pending) : new Map());
+      if (current) {
+        pending.clear();
+        dirty = false;
+        project = copy;
+        revision = rev;
+        past.length = future.length = 0;
+        syncProjectTitle();
+        render();
+      }
+      notify("已存到此瀏覽器 · " + name);
+    } else if (operation === "delete") {
+      if (!confirm(`刪除「${target.title}」？\n此瀏覽器內的作品及專用影音素材將永久刪除。其他作品共用的素材、原始檔和匯出檔會保留。`)) return;
+      const next = await db.removeProject(target.id,row.revision);
+      if (current) {
+        try { await load(next.project,next.revision); }
+        catch (error) {
+          await load(create("未命名作品"));
+          notify("已刪除，無法開啟下一部作品：" + error.message);
+        }
+      } else notify("已刪除「" + target.title + "」");
+    }
   }
-};
+});
 function title(defaultTitle) {
   return prompt("作品名稱", defaultTitle)?.trim();
 }
 action("new", async () => {
   const t = title("未命名作品");
   if (t) await load(create(t));
-});
-action("copy", async () => {
-  const t = title(project.title + " · 副本");
-  if (!t) return;
-  await queue;
-  project = { ...project, title: t, id: id() };
-  revision = 0;
-  past.length = future.length = 0;
-  await save();
-  await list();
-  render();
 });
 window.addEventListener("beforeunload", (e) => {
   if (dirty || (project && $("prompt").value !== shot().prompt)) {
@@ -1136,7 +1167,7 @@ for (const output of ["export", "mp4"])
 document.addEventListener("keydown", (e) => {
   if (
     document.body.inert ||
-    document.querySelector("dialog[open]") ||
+    document.querySelector("dialog[open], #fileMenu:popover-open") ||
     $("export").closest("header").inert ||
     e.target.matches("input,textarea,select")
   )
@@ -1293,12 +1324,11 @@ action("repair", async () => {
 });
 
 import { pack, unpack } from "./archive.js";
-action("backup", async () => {
-  await queue;
-  const title = project.title;
+async function backup(target, files) {
+  const title = target.title;
   const file = await pack(
-    project,
-    (key) => pending.get(key) || db.media(key),
+    target,
+    (key) => files.get(key) || db.media(key),
     async (name) => {
       const r = await fetch("/input/" + encodeURIComponent(name));
       if (!r.ok) throw Error("找不到參考圖 " + name);
@@ -1310,7 +1340,7 @@ action("backup", async () => {
   link.href = URL.createObjectURL(file);
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-});
+}
 action("recover", () => $("bundle").click());
 $("bundle").onchange = async (e) => {
   const file = e.target.files[0];

@@ -300,11 +300,13 @@ def rust(src, name):
 
 
 def extract_all():
-    for page in ("index.html", "setup.html"):  # setup.html＝第一次啟動精靈／安裝與修復
+    for page in ("index.html", "setup.html", "film.html"):  # setup.html＝第一次啟動精靈／安裝與修復
         p = H()
         p.feed((ROOT / "ui" / page).read_text("utf-8"))
     for f in sorted((ROOT / "ui" / "js").glob("*.js")):
         JS(f.read_text("utf-8"), f"js/{f.name}").code(0)
+    for f in sorted((ROOT / "ui" / "js" / "film").glob("*.js")):
+        JS(f.read_text("utf-8"), f"js/film/{f.name}").code(0)
     for f in sorted((ROOT / "src-tauri" / "src").rglob("*.rs")):
         rust(f.read_text("utf-8"), str(f.relative_to(ROOT / "src-tauri" / "src")).replace("\\", "/"))
     # SSH 開機腳本用 echo 把進度傳回訓練台。

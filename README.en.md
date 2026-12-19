@@ -33,6 +33,13 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1219.1
+
+- The video workspace now has a searchable, sortable project menu with thumbnails. Rename, duplicate, back up or delete other projects without leaving your edit.
+- Restored the progress and stop controls for automatic Tela retakes.
+- LoRA groups show weights, CLIP strengths, missing files and changes before replacement. Older servers can save groups in a compatible format when they reject the new type.
+- Added web/server version mismatch alerts and a read-only `linux_check.sh` diagnostic for the Linux x86_64 headless package.
+
 ## What’s in 26.1218.4
 
 - **Director Video LoRA Picker (ComfyUI H3 + Tela)**: Added a video LoRA selector inside the Director workspace right-panel shoot settings. Automatically groups H3 video LoRAs and other local LoRAs (including offline disk scan for Tela), deduplicates cross-platform paths, supports stacking up to 8 LoRAs with per-item strength (`-2` to `2`), and reflects active LoRAs in the shoot plan inspector.

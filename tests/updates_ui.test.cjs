@@ -53,3 +53,18 @@ test('Release 說明當純文字；忙碌原因與私人版狀態反映到按鈕
   assert.equal($('#updateInstall').disabled, true);
   assert.equal($('#updateNotice').hidden, true);
 });
+
+test("Linux 前後端混版提示不重複，切回一致版本時清除",()=>{
+ const nodes=new Map(), warnings=[];
+ const $=key=>{if(!nodes.has(key))nodes.set(key,{});return nodes.get(key)};
+ const {paint,UI_VERSION}=load("updates.js",["paint","UI_VERSION"],{$,toast:s=>warnings.push(s)});
+ const old={platform:"linux",arch:"aarch64",channel:"public",enabled:false,current_version:"26.1212.11"};
+ paint(old);paint(old);
+ assert.equal(warnings.length,1);
+ assert.equal($("#versionMismatch").hidden,false);
+ assert.match($("#updateRuntime").textContent,/aarch64/);
+ assert.match($("#updateHint").textContent,/手動更新/);
+ nodes.set("#releaseWelcome",null);
+ paint({...old,current_version:UI_VERSION});
+ assert.equal($("#versionMismatch").hidden,true);
+});
