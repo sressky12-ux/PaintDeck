@@ -521,25 +521,27 @@ fn queue_state(q: &Value) -> QueueState {
     }
 }
 
+async fn refused_locally(url: &str) -> bool {
+    let Some(addr) = loopback(url) else {
+        return false;
+    };
+    // Windows can take just over two seconds to report a loopback refusal.
+    // Only an explicit refusal qualifies. Timeouts never mean the device is idle.
+    matches!(tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect(addr)).await,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
 async fn probe_queue(app: &Shared) -> QueueState {
     match tokio::time::timeout(Duration::from_secs(2), app.comfy.get("/queue")).await {
         Ok(Ok(q)) => queue_state(&q),
-        Ok(Err(_)) => {
-            // Standalone Tela can run without a local ComfyUI server. A timeout, remote
-            // outage or HTTP error on a listening socket is not proof that the GPU is free.
+        Ok(Err(_)) | Err(_) => {
             let live = app.comfy.live();
-            if !live.online && live.queue_remaining <= 0 {
-                if let Some(addr) = loopback(app.comfy.url()) {
-                    if matches!(tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(addr)).await,
-                        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused)
-                    {
-                        return QueueState::Offline;
-                    }
-                }
+            if !live.online && live.queue_remaining <= 0 && refused_locally(app.comfy.url()).await {
+                QueueState::Offline
+            } else {
+                QueueState::Unknown
             }
-            QueueState::Unknown
         }
-        Err(_) => QueueState::Unknown,
     }
 }
 
@@ -945,6 +947,15 @@ mod tests {
         assert!(loopback("http://127.0.0.1:8188").is_some());
         assert!(loopback("http://[::1]:8188").is_some());
         assert!(loopback("http://192.168.1.10:8188").is_none());
+    }
+    #[tokio::test]
+    async fn closed_loopback_port_is_distinct_from_an_unresponsive_listener() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        assert!(!refused_locally(&url).await);
+        drop(listener);
+        assert!(refused_locally(&url).await);
+        assert!(!refused_locally("https://example.invalid").await);
     }
     #[test]
     fn recovery_only_restarts_safe_phases_or_completed_drafts() {
