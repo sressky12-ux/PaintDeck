@@ -37,6 +37,8 @@ mod api_runninghub;
 mod api_sdapi;
 mod api_film;
 mod api_tela;
+pub(crate) use api_tela::jobs::cool as cool_tela;
+mod api_film_assets;
 mod api_studio;
 mod api_video;
 mod api_video_review;
@@ -856,6 +858,13 @@ pub fn router(app: Shared) -> Router {
         .route("/api/voices/{id}/file", get(api_voice::file))
         .route("/api/voices/{id}", delete(api_voice::remove))
         // 影音工作台（剪輯台＝FableCut、拆幀台）
+        .route("/api/film/dependencies", post(api_film_assets::inspect))
+        .route("/api/film/capabilities",get(api_tela::jobs::capabilities))
+        .route("/api/film/jobs",post(api_tela::jobs::submit))
+        .route("/api/film/jobs/{id}",get(api_tela::jobs::progress).delete(api_tela::jobs::cancel))
+        .route("/api/film/jobs/{id}/draft",get(api_tela::jobs::draft))
+        .route("/api/film/jobs/{id}/resume",post(api_tela::jobs::resume))
+        .route("/api/film/tela/catalog", get(api_tela::catalog))
         .route("/api/film/tela", get(api_tela::info).post(api_tela::shoot))
         .route("/api/film/tela/engine", post(api_tela::engine))
         .route("/api/film/tela/{id}", get(api_tela::result).delete(api_tela::stop))
@@ -1076,6 +1085,7 @@ pub async fn start(paths: Paths, comfy_url: &str) -> Result<Shared, String> {
         show_window: OnceLock::new(),
         restart_comfy: OnceLock::new(),
     });
+    api_tela::jobs::recover(app.clone());
     api_cloud::spawn_idle_watch(&app);
     api_diagnostics::start_monitor(&app);
     // 舊版導演台角色卡搬進資產庫（只做一次；失敗下次開導演台或重開站會再試）

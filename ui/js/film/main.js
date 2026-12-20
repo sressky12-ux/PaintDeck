@@ -1589,13 +1589,40 @@ async function compareTail(motion) {
   notify("片尾比較完成");
   $("tailDialog").showModal();
 }
-import { settings, telaLength, telaPlan, snapshotRecipe } from "./recipe.js";
+import { board as mountAdvisor } from "./board.js";
+import { settings, sizes, telaLength, telaPlan, snapshotRecipe } from "./recipe.js";
 import { showTela } from "./tela-setup.js";
 import { directing } from "./directing.js";
 const endpoint = "/api/film/tela";
+for(const n of sizes)if(![...$("nativeSize").options].some(x=>x.value===n))$("nativeSize").add(new Option(n,n));
+const advisor=mountAdvisor({api,shot,notify,go:()=>$("shoot").click(),apply(s,v){
+  flushPrompt();
+  if(s.asset||s.retakeWindow)throw Error("請選未裁切的待拍鏡頭");
+  const enhanced=v.mode&&!["classic","comfy"].includes(v.mode);
+  if(enhanced&&(s.link||s.motion||s.first||s.last||enabledRefs(s).length))throw Error("新版先支援純文字，含參考素材請選原版");
+  if(enhanced&&(current().in||current().out!==s.length||clips().filter(x=>x.id===s.id).length!==1))throw Error("請選未裁切的單鏡頭");
+  change(()=>{
+    if(v.loras)setSetup(s,"loras",v.loras);
+    if(!v.mode)return;
+    setSetup(s,"engine",v.mode==="comfy"?"comfy":"tela");
+    s.setup.accel=null;
+    if(v.mode==="comfy")s.setup.h3Model=v.h3Model;
+    if(enhanced){
+      const {size,frames,budget,steps,loras,...opts}=v;
+      resizeShot(s,frames);
+      Object.assign(s.setup,{size,budget,steps,accel:opts});
+      $("retryLimit").value="0";
+    }
+    $("recipe").open=true;
+  });
+}});
+$("draftClose").onclick=()=>$("draftModal").close();
+$("draftModal").onclose=()=>{$("draftPlayer").pause();$("draftPlayer").removeAttribute("src");$("draftPlayer").load()};
+
 directing({project:()=>project,focus:()=>focusIndex,select,change,api,endpoint,action,videos,grab,flushPrompt});
 const configFields = { engine:"engine", nativeSize:"size", genQuality:"quality", sampleSteps:"steps", vram:"budget", spark:"spark", sampler:"sampler", selflift:"selflift", speedup:"speedup" };
-let loraCatalog = null;
+let loraCatalog = null, catalogRevision=0;
+$("filmLoraSearch").oninput=paintLoraPick;
 const loraKey = (n) => String(n || "").replace(/\\/g, "/");
 const loraBase = (n) => String(n || "").split(/[\\/]/).pop().replace(/\.(safetensors|sft|pt)$/i, "");
 function paintLoraPick() {
@@ -1604,17 +1631,19 @@ function paintLoraPick() {
   const prev = sel.value;
   sel.replaceChildren(new Option("選擇 H3 影片 LoRA…", ""));
   if (!loraCatalog) return;
-  const addGroup = (label, list) => {
-    if (!list.length) return;
-    const g = document.createElement("optgroup");
-    g.label = label;
-    for (const name of list) g.append(new Option(loraBase(name), name));
-    sel.append(g);
+  const search=$("filmLoraSearch").value.toLowerCase().trim();
+  let left=120;
+  const addGroup=(label,list)=>{
+    const g=document.createElement("optgroup");g.label=label;
+    for(const name of list){
+      if(!left)break;
+      if(search&&!name.toLowerCase().includes(search))continue;
+      g.append(new Option(loraBase(name),name));left--;
+    }
+    if(g.childElementCount)sel.append(g);
   };
-  const h3Set = new Set(loraCatalog.h3);
-  const others = loraCatalog.all.filter((n) => !h3Set.has(n));
-  addGroup("H3 影片 LoRA", loraCatalog.h3);
-  addGroup("其他本機 LoRA", others);
+  addGroup("H3 影片 LoRA",loraCatalog.h3);
+  addGroup("其他本機 LoRA",loraCatalog.other);
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
   $("loraHint").textContent = loraCatalog.h3.length
     ? `找到 ${loraCatalog.h3.length} 顆 H3 影片 LoRA（共 ${loraCatalog.all.length} 顆本機 LoRA）；ComfyUI H3 與 Tela 都支援。`
@@ -1631,16 +1660,16 @@ async function loadLoras(force = false) {
     if (!all.has(k)) all.set(k, n);
     if (isH3) h3.add(k);
   };
-  const [h3Info, telaInfo] = await Promise.all([
-    api("/api/h3/info").catch(() => null),
-    api(endpoint).catch(() => null),
-  ]);
+  const revision=++catalogRevision;
+  const telaInfo=await api(endpoint+"/catalog").catch(()=>null);
+  const h3Info=telaInfo?null:await api("/api/h3/info").catch(()=>null);
+  if(revision!==catalogRevision)return;
   for (const n of h3Info?.local?.h3_loras || []) add(n, true);
   for (const n of h3Info?.local?.loras || []) add(n, false);
   for (const n of telaInfo?.h3_loras || []) add(n, true);
   for (const n of telaInfo?.loras || []) add(n, false);
   const sortVal = (keys) => keys.map((k) => all.get(k)).sort((a, b) => a.localeCompare(b));
-  loraCatalog = { h3: sortVal([...h3]), all: sortVal([...all.keys()]) };
+  const names=sortVal([...all.keys()]);loraCatalog={h3:sortVal([...h3]),all:names,other:names.filter(n=>!h3.has(n))};
   paintLoraPick();
 }
 function paintLoraList(s, list) {
@@ -1677,6 +1706,7 @@ function paintLoraList(s, list) {
 }
 function showSettings(s) {
   const cfg = settings(s), tela = cfg.engine === "tela";
+  $("labSummary").textContent=tela&&cfg.accel?({fast:"極速",balanced:"均衡",refine:"精修"}[cfg.accel.mode]+" · "+cfg.size+" · "+(cfg.accel.checkpoint||"10Eros INT4")):(!tela&&cfg.h3Model||"");
   for (const [name,k] of Object.entries(configFields)) {
     const el = $(name);
     if (el.type === "checkbox") el.checked = cfg[k];
@@ -1747,9 +1777,10 @@ const telaPath = ref => endpoint+"/"+encodeURIComponent(ref.ticket);
 let watchTimer, watching;
 function watchTela(s) {
   const ref=s.job, el=$("telaProgress");
+  if(watching!==ref)$("draftActions").hidden=true;
   const pending=ref?.tela&&!s.assets?.some(a=>a.recipe?.request?.ticket===ref.ticket);
   if(!pending){
-    clearTimeout(watchTimer);watching=null;el.hidden=true;return;
+    clearTimeout(watchTimer);watching=null;el.hidden=true;$("draftActions").hidden=true;return;
   }
   el.hidden=false;
   if(watching===ref)return;
@@ -1758,6 +1789,30 @@ function watchTela(s) {
   const poll=async()=>{
     if(watching!==ref)return;
     try{
+      if(ref.enhanced){
+        const url="/api/film/jobs/"+encodeURIComponent(ref.ticket);
+        const r=await api(url,{cache:"no-store"});
+        if(watching!==ref)return;
+        el.textContent=r.error||r.phase;
+        $("stopShoot").hidden=!r.running;
+        $("draftActions").hidden=!r.draft&&!r.error;
+        $("draftWatch").hidden=!r.draft;
+        $("resumeJob").hidden=!r.error;
+        $("resumeJob").textContent=r.draft?"只重試放大":"重新拍攝";
+        $("draftWatch").onclick=()=>{
+          $("draftPlayer").src=$("draftDownload").href=url+"/draft";
+          $("draftModal").showModal();
+        };
+        $("resumeJob").onclick=async()=>{
+          try{await api(url+"/resume",{json:{}});watching=null;watchTela(shot())}catch(e){notify(e.message)}
+        };
+        if(!r.running){
+          if(r.done)advisor.record(ref,r);
+          if(r.done)el.textContent="已可取回成片"+(r.total_ms?" · "+(+r.total_ms/1000).toFixed(1)+" 秒":"");
+          return;
+        }
+        watchTimer=setTimeout(poll,500);return;
+      }
       const response=await fetch(telaPath(ref),{method:"HEAD",cache:"no-store"});
       if(watching!==ref)return;
       if(response.status===202){
@@ -1781,6 +1836,37 @@ async function shootTela(s) {
   const rev=generation, c=current(), prev=previousFor(s);
   const check=()=>{if(shot()!==s||current()!==c||generation!==rev)throw Error("鏡頭已變動，請重新檢查");};
   if(c.in||c.out!==s.length||s.asset)throw Error("請選未裁切的待拍鏡頭");
+  const cfg=settings(s);
+  if(cfg.accel){
+    if(s.link||s.motion||s.first||s.last||enabledRefs(s).length)throw Error("請改用原版 Tela 處理接續或參考圖");
+    if(s.job?.tela){
+      const prevState=await fetch(telaPath(s.job),{method:"HEAD",cache:"no-store"});
+      if(prevState.ok)throw Error("上一鏡仍在拍攝或尚未取回");
+      if(s.job.enhanced&&(await api("/api/film/jobs/"+s.job.ticket)).draft)throw Error("已有初稿，請先取回或繼續放大");
+    }
+    check();
+    const ticket=id(),seed=s.seed??crypto.getRandomValues(new Uint32Array(1))[0];
+    const request=telaPlan(s,ticket,seed,null,[]);
+    if(request.loras)request.loras=request.loras.filter(l=>l.strength!==0);
+    const order=advisor.order(request,cfg.accel);
+    if(!order)return;
+    const recipe=snapshotRecipe(s,request,prev);
+    recipe.model=order.checkpoint||"eros-v1-int4.safetensors";
+    const task={local:true,tela:true,enhanced:true,ticket,recipe,metric:advisor.key(cfg.accel,request),started:Date.now()};
+    change(()=>s.job=task);
+    notify("正在送出拍攝單…");
+    await queue;
+    if(dirty||s.job!==task||!project.shots.includes(s))throw Error("拍攝單未存妥");
+    try{await api("/api/film/jobs",{json:order})}
+    catch(e){
+      if(!(await api("/api/film/jobs/"+ticket).catch(()=>null))){
+        if(s.job===task)change(()=>{delete s.job});
+        throw e;
+      }
+    }
+    if(shot()===s){watching=null;watchTela(s);notify("任務已受理，可繼續編輯。")}
+    return;
+  }
   const info=await api(endpoint);
   check();
   if(!info.available)throw Error("缺少 "+info.missing.join("、")+"。可切回 ComfyUI。");
@@ -1936,8 +2022,9 @@ action("shoot", async () => {
 });
 action("stopShoot", async () => {
   const job = shot().job;
-  if (!job?.local || !confirm("停止這一鏡的本機拍攝？")) return;
-  if (job.tela) await api(telaPath(job),{method:"DELETE"});
+  if (!job?.local || (!job.enhanced&&!confirm("停止這一鏡的本機拍攝？"))) return;
+  if (job.enhanced) await api("/api/film/jobs/"+job.ticket,{method:"DELETE"});
+  else if (job.tela) await api(telaPath(job),{method:"DELETE"});
   else if (job.ticket) {
     const row = await filmJob(api, job);
     if (row && ["queued", "running"].includes(row.status)) await api("/api/cancel", { json: { job: row.id } });

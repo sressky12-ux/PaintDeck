@@ -244,13 +244,16 @@ test("漫畫助手沒有 GGUF 時仍可選外接 API，重新整理保留明確�
     Option:class {constructor(label,value){this.label=label;this.value=value;}}
   });
   let files=[];
-  const ui=mountAssistant({models:()=>files,layout(){}});
+  const memory=new Map();
+  const preferences={get:k=>memory.get(k),set:(k,v)=>memory.set(k,v)};
+  const open=()=>mountAssistant({preferences,models:()=>files,layout(){}});
+  const ui=open();
   ui.refreshBrains();
   const brain=fields.cmChatBrain;
   assert.equal(brain.value,"35b");
   assert.equal(brain.options.find(o=>o.value==="api").disabled,true);
   ui.setApiProfile({name:"First",model:"m",target_id:"first"});
-  brain.value="api";
+  assert.equal(brain.value,"api");
   assert.equal(brain.selectedOptions[0].apiTarget,"first");
   files=[{name:"Qwen4-35B.gguf"}];
   ui.refreshBrains();
@@ -261,9 +264,24 @@ test("漫畫助手沒有 GGUF 時仍可選外接 API，重新整理保留明確�
   assert.equal(brain.value,"missing");
   brain.value="api";
   assert.equal(brain.selectedOptions[0].apiTarget,"second");
+  const second={name:"Second",model:"m",target_id:"second"};
+  brain.onchange();
+  ui.setApiProfile(second,"api:b");
+  assert.equal(brain.value,"api");
   brain.value=files[0].name;
-  ui.refreshBrains();
+  brain.onchange();
+  brain.value="35b";
+  const reopened=open();
+  reopened.setApiProfile(second,"api:b");
   assert.equal(brain.value,files[0].name);
+  files=[];
+  reopened.refreshBrains();
+  assert.equal(brain.value,"missing");
+  brain.value="api";
+  brain.onchange();
+  brain.value="35b";
+  open().setApiProfile({...second,target_id:"replaced"},"api:b");
+  assert.equal(brain.value,"missing");
 });
 
 test("一句話試畫和聊天整頁試畫均使用明確選擇的 API",async()=>{

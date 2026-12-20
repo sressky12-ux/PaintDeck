@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "anima-app"
-version = "26.1219.1"
+version = "26.1221.1"
 dependencies = [
  "axum",
  "base64 0.22.1",

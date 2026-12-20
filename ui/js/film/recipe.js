@@ -1,7 +1,7 @@
 import { compose } from "./beats.js";
 import { checkRefs, enabledRefs, motionCount, resolveMentions } from "./continuity.js";
 
-export const sizes = ["864x480", "960x544", "1344x768", "1920x1088"];
+export const sizes = ["864x480","960x544","1344x768","1920x1088","352x608","448x800","608x352","800x448","640x480","480x640","512x512"];
 export const defaults = { engine:"comfy", size:"960x544", quality:"fast", steps:8, spark:true, budget:5500, sampler:"res_multistep", selflift:true, speedup:true, loras:[] };
 export function normalizeLoras(list) {
   if (list == null) return [];

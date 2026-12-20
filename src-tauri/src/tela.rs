@@ -9,15 +9,15 @@ use std::path::{Path, PathBuf};
 pub const CHECKPOINT: &str = "eros-v1-int4.safetensors";
 pub const TEXT: &str = "qwen3vl_32b_minimax_h3_int4.safetensors";
 pub const VAES: [&str; 2] = ["minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"];
-/// 精靈裝的版本：eros-v1-int4 是用這版轉的，2026-12-16 在 RTX 3070 實拍過
-pub const PIN_TAG: &str = "v0.5.21";
+/// 安裝精靈固定基準版，保留舊版回退與使用者的更新偏好
+pub const PIN_TAG: &str = "v0.5.25";
 /// cu128 要 CUDA 12.8 以上的驅動；cu134 要 13.0 以上，舊驅動不能跑，所以固定用 cu128
 pub const ASSET: &str = if cfg!(windows) { "tela-windows-x86_64-cu128.zip" } else { "tela-linux-x86_64-cu128.tar.gz" };
-const PIN_SIZE: u64 = if cfg!(windows) { 604_272_017 } else { 632_868_070 };
+const PIN_SIZE: u64 = if cfg!(windows) { 607_675_862 } else { 635_193_260 };
 const PIN_SHA: &str = if cfg!(windows) {
-    "5070637e50f69696ae19f60f13c9c3c858047b8c7a573b9738405f701bc98f30"
+    "d3484530f6e35c2ceb823e038dd98d5b43aadb5c77b068a321f90b4afaf5d292"
 } else {
-    "6d3f4bfaaa75481b8471010152157d8f2f2cfeca147d4deee3f97a60175ad81f"
+    "5a637c0274550dbd05b4815f882a1ee868700a0629ec0570342f71ca720c411b"
 };
 pub const LATEST_API: &str = "https://api.github.com/repos/sfumato-ai/tela/releases/latest";
 /// 多久問一次官方最新版
@@ -180,6 +180,18 @@ pub fn should_update(s: &State, installed: bool) -> Option<Release> {
     (installed && s.auto && newer(&l.tag, cur) && !s.skip.contains(&l.tag)).then_some(l)
 }
 
+// Windows may briefly retain the just-probed executable. Retry only transient sharing violations.
+fn swap_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    for delay in [80, 150, 300, 600, 1200, 1800] {
+        match std::fs::rename(src, dst) {
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) =>
+                std::thread::sleep(std::time::Duration::from_millis(delay)),
+            other => return other,
+        }
+    }
+    std::fs::rename(src, dst)
+}
+
 /// 解開下載好的官方壓縮檔換上：先解到 bin.new、確認跑得起來，目前的 bin 搬去 bin.prev（舊的 bin.prev 刪掉）
 pub fn install(root: &Path, archive: &Path, tag: &str) -> Result<State, String> {
     let (bin, new, prev) = (root.join("bin"), root.join("bin.new"), root.join("bin.prev"));
@@ -198,11 +210,11 @@ pub fn install(root: &Path, archive: &Path, tag: &str) -> Result<State, String> 
         if prev.exists() {
             std::fs::remove_dir_all(&prev).map_err(|e| format!("刪掉舊的 bin.prev 失敗：{e}"))?;
         }
-        std::fs::rename(&bin, &prev).map_err(|e| format!("Tela 可能正在使用中，換版失敗：{e}"))?;
+        swap_dir(&bin, &prev).map_err(|e| format!("Tela 可能正在使用中，換版失敗：{e}"))?;
     }
-    if let Err(e) = std::fs::rename(&new, &bin) {
+    if let Err(e) = swap_dir(&new, &bin) {
         if old.is_some() {
-            let _ = std::fs::rename(&prev, &bin);
+            let _ = swap_dir(&prev, &bin);
         }
         return Err(format!("換上新版失敗：{e}"));
     }
@@ -227,7 +239,7 @@ pub fn rollback(root: &Path, bad: bool) -> Result<State, String> {
     if bin.exists() {
         std::fs::rename(&bin, &gone).map_err(|e| format!("Tela 可能正在使用中，退回失敗：{e}"))?;
     }
-    std::fs::rename(&prev, &bin).map_err(|e| format!("退回失敗：{e}"))?;
+    swap_dir(&prev, &bin).map_err(|e| format!("退回失敗：{e}"))?;
     let _ = std::fs::remove_dir_all(&gone);
     if let Some(v) = s.version.take().filter(|_| bad) {
         if !s.skip.contains(&v) {
@@ -266,7 +278,7 @@ mod tests {
         s.skip.clear();
         s.auto = false;
         assert_eq!(should_update(&s, true), None);
-        assert_eq!(pinned().url, format!("https://github.com/sfumato-ai/tela/releases/download/v0.5.21/{ASSET}"));
+        assert_eq!(pinned().url, format!("https://github.com/sfumato-ai/tela/releases/download/v0.5.25/{ASSET}"));
     }
 
     #[test]

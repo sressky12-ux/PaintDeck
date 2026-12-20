@@ -1,0 +1,90 @@
+{
+  "models": [
+    {
+      "name": "10Eros_Max_8stepTurbo_v1.0_hybrid_activation_learned_HQ.safetensors",
+      "rel": "diffusion_models/10Eros_Max_8stepTurbo_v1.0_hybrid_activation_learned_HQ.safetensors",
+      "size": 17921480246,
+      "sha": "42d1e0f0e68a6ed744442d01d28ccc01a125271dbadbb9a54b11ca42c3bb1c05",
+      "url": "https://huggingface.co/LokkenJP/TenEros_Max_optimized_learned/resolve/66459109d70f752ff80b4ba83df94ffa84fabdb5/ErosMax_v1_hybrid/10Eros_Max_8stepTurbo_v1.0_hybrid_activation_learned_HQ.safetensors"
+    },
+    {
+      "name": "10Eros_Max_8stepTurbo_v1.0_hybrid_activation_learned_compact_w4w6int8_14.50gb.safetensors",
+      "rel": "diffusion_models/10Eros_Max_8stepTurbo_v1.0_hybrid_activation_learned_compact_w4w6int8_14.50gb.safetensors",
+      "size": 14499096990,
+      "sha": "569f4337f6101b909c5fcf96efb207464a862a540394cff2723534caea4c73ed",
+      "url": "https://huggingface.co/LokkenJP/TenEros_Max_optimized_learned/resolve/66459109d70f752ff80b4ba83df94ffa84fabdb5/ErosMax_v1_hybrid/10Eros_Max_8stepTurbo_v1.0_hybrid_activation_learned_compact_w4w6int8_14.50gb.safetensors"
+    },
+    {
+      "name": "qwen3vl_32b_minimax_h3_native_w4g128_w6protected_15.35gb.safetensors",
+      "rel": "text_encoders/qwen3vl_32b_minimax_h3_native_w4g128_w6protected_15.35gb.safetensors",
+      "size": 15354664454,
+      "sha": "61cdec876d0a34ced0809664434c013ff2fc8c3f0a39beffae6162942c97c446",
+      "url": "https://huggingface.co/LokkenJP/Qwen3-VL-H3_optimized_learned/resolve/54c82894f562fa978e0d918344c4777d49e3e717/Older_native/qwen3vl_32b_minimax_h3_native_w4g128_w6protected_15.35gb.safetensors"
+    },
+    {
+      "name": "minimax_h3_mt_video_vae_int8_convrot.safetensors",
+      "rel": "vae/minimax_h3_mt_video_vae_int8_convrot.safetensors",
+      "size": 2811065896,
+      "sha": "76b98fe3e0730541f18afbe38ebd698f06352e84f491acbadae1925674a8384b",
+      "url": "https://huggingface.co/Kijai/MiniMax-H3-experimental/resolve/43680538b2fc75274b1852b41b1e9cc7956b5dfb/minimax_h3_mt_video_vae_int8_convrot.safetensors"
+    },
+    {
+      "name": "minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors",
+      "rel": "latent_upscale_models/minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors",
+      "size": 364308928,
+      "sha": "6e0f35692784ba2376704a48a90fb07f90aef76ef21200d5525d6627a54fe909",
+      "url": "https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/resolve/ac1ced10fad08fc720546129b2470cbc1d9979dc/minimax_h3_latent_upscaler_2d_conv_v1/minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors"
+    },
+    {
+      "name": "taeh3_2d_kijai.safetensors",
+      "rel": "vae_approx/taeh3_2d_kijai.safetensors",
+      "size": 9791388,
+      "sha": "f0f60fa072089997f817402098c2fd90777cb2660dd79cf5df42fc1e3e08e527",
+      "url": "https://huggingface.co/t8star/Taeh3-Comfy/resolve/d2d91ae1882a05d98645c912d60441a282cfdb48/models/vae_approx/taeh3_2d_kijai.safetensors"
+    }
+  ],
+  "nodes": [
+    {
+      "name": "ComfyUI-H3-PowerLoraStack",
+      "slug": "cicalooo/ComfyUI-H3-PowerLoraStack",
+      "url": "https://codeload.github.com/cicalooo/ComfyUI-H3-PowerLoraStack/zip/016b4b3f9ff1580bc31272dc82f986a7e47af8db",
+      "sha": "dfe4b392a6b79c42935e964bcdf457602fe05f9062b28f7ba0a518f7676210b5",
+      "size": 241023
+    },
+    {
+      "name": "ComfyUI-KJNodes",
+      "slug": "kijai/ComfyUI-KJNodes",
+      "url": "https://codeload.github.com/kijai/ComfyUI-KJNodes/zip/d7641533d6634eb05f8570c980fce8fc8528dc7b",
+      "sha": "bd43595ed155e184236117f14ddc7afae14585ed3356124e2fd32fbdfc7641fc",
+      "size": 1131805
+    },
+    {
+      "name": "ComfyUI-Lokken-VideoTools",
+      "slug": "LordLocksley/ComfyUI-Lokken-VideoTools",
+      "url": "https://codeload.github.com/LordLocksley/ComfyUI-Lokken-VideoTools/zip/049d273aa6544dbbc14410c4a90eaa7de8829a34",
+      "sha": "0e62d3822260249b89d591640f5e65990ea5b3bc173476b902b548ebb3581914",
+      "size": 48502
+    },
+    {
+      "name": "Comfyui_Minimax_h3_latent_Upscaler",
+      "slug": "LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler",
+      "url": "https://codeload.github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler/zip/f34cadb19f10fee7e36091b690cac39b4eb40573",
+      "sha": "26751e9c6eeedbd63e7ea6cc6383654b3e36bc74a29da5916f2e0c6cf838dd53",
+      "size": 8939153
+    },
+    {
+      "name": "Nvidia_RTX_Nodes_ComfyUI",
+      "slug": "Comfy-Org/Nvidia_RTX_Nodes_ComfyUI",
+      "url": "https://codeload.github.com/Comfy-Org/Nvidia_RTX_Nodes_ComfyUI/zip/38d790ded00650681fa3645362efe28c8560cf40",
+      "sha": "84cab81198addab7af3de652b6af8b3413b9ffed9f3ba418f8b59245c97f6322",
+      "size": 326388
+    },
+    {
+      "name": "rgthree-comfy",
+      "slug": "rgthree/rgthree-comfy",
+      "url": "https://codeload.github.com/rgthree/rgthree-comfy/zip/274be266c91a00b99123230ba6b7cba210e48fd5",
+      "sha": "918028cc28d4a73ca69e2b98e6f05ee8eeb9add0205981e657ccb832f19fdf80",
+      "size": 4117071
+    }
+  ]
+}

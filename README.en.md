@@ -33,6 +33,12 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1221.1
+
+- The comic assistant and quick sketch can use an external API. Select a Comics connection on the API page. If the route follows the page and no local assistant is installed, the default API is selected. Check the destination and attachments before sending. Storyboarding has its own model picker.
+- The director adds local video settings, workflow inspection, side-by-side comparisons, downloads for known dependencies and an H3 guide with eight examples. Balanced mode keeps a draft for separate upscaling retries. Models and engines are separate downloads. Third-party nodes may require additional dependencies.
+- Video jobs retry uncertain ComfyUI queue checks and remember cancellations across restarts. Fixed the gallery close control and startup on Windows with reserved ports.
+
 ## What’s in 26.1219.1
 
 - The video workspace now has a searchable, sortable project menu with thumbnails. Rename, duplicate, back up or delete other projects without leaving your edit.
@@ -95,7 +101,7 @@ If you still use the former Windows application **Anima 生圖站**, exit it fro
 
 - **Generation workspace** — Drag the dividers to resize panels, focus on the canvas and press Esc to return. Browse results in the filmstrip.
 - **Image editing** — Drop multiple references at once or keep adding them after the second image. Each thumbnail now has separate role and remove controls. Qwen 2.1 supports up to 10 images and MiniMax H3 Image up to 16.
-- **Comics** — Choose a drawing model in the comic workspace. The assistant defaults to local inference. To use an external model, assign a connection to Comics on the API page, then select “External API (Comics)” in the assistant. If the route follows the page, this uses the default API. The service receives the script, chat and selected images. Use text-only mode to omit images. Page review requires vision. Quick sketches use the same assistant to plan the page and ComfyUI to draw it. The storyboard model picker starts with the Comics route (local 35B when following the page). Choosing a local model, cloud or named API connection here affects only AI storyboarding.
+- **Comics** — Choose a drawing model in the comic workspace. Assigning an API connection to Comics selects it in the assistant. Follow-page mode prefers a local model and uses the default API if no local model is installed. Manual choices are remembered for the same route. The service receives the script, chat and selected images. Use text-only mode to omit images. Page review requires vision. Quick sketches use the same assistant to plan the page and ComfyUI to draw it. The storyboard model picker starts with the Comics route (local 35B when following the page). Choosing a local model, cloud or named API connection here affects only AI storyboarding.
 - **Setup** — Compare download speeds and use verified ModelScope alternatives for 40 model files. Other downloads depend on their original providers.
 
 [Release notes and checksums](https://github.com/sressky12-ux/PaintDeck/releases/tag/v26.1212.11)

@@ -1,5 +1,7 @@
 //! 本機 Tela。只有服務端能選擇程式與模型來源，瀏覽器只提供拍攝資料。
 //! 引擎的位置、版本、官方更新規則在 crate::tela；這裡管拍攝、引擎按鈕和背景下載換版。
+#[path = "film_jobs.rs"]
+pub(super) mod jobs;
 use super::{bad, blocking, internal, ApiResult, Shared};
 use axum::{
     body::Body,
@@ -45,17 +47,8 @@ fn note(s: impl Into<String>) {
 /// 引擎狀態（導演台顯示用）；開著自動更新、超過一天沒問官方就在背景問，有新版且閒置就換上
 async fn status(app: &Shared) -> serde_json::Value {
     let (root, models) = (root(app), models(app));
-    let mut roots = app.paths.lora_roots();
-    roots.push(root.join("models").join("loras"));
-    let (r, m, lr) = (root.clone(), models.clone(), roots);
-    let (mut needs, st, (h3_loras, all_loras)) = blocking(move || {
-        (
-            crate::tela::missing(&r, &m),
-            crate::tela::load(&r),
-            scan_loras(&lr),
-        )
-    })
-    .await;
+    let (r, m) = (root.clone(), models.clone());
+    let (mut needs,st)=blocking(move || (crate::tela::missing(&r,&m),crate::tela::load(&r))).await;
     if crate::studio::tools(&app.paths.data).ffmpeg.is_none() {
         needs.push("FFmpeg".into())
     }
@@ -65,10 +58,15 @@ async fn status(app: &Shared) -> serde_json::Value {
     }
     let newer = st.latest.as_ref().filter(|l| installed && st.version.as_deref().is_some_and(|v| crate::tela::newer(&l.tag, v)));
     json!({"available":needs.is_empty(),"missing":needs,"model":CHECKPOINT,"busy":ACTIVE.lock().unwrap().is_some(),"pack":"tela",
-        "h3_loras":h3_loras,"loras":all_loras,
         "engine":{"installed":installed,"version":st.version,"previous":st.previous,"verified":st.verified,"auto":st.auto,
             "latest":st.latest.as_ref().map(|l| &l.tag),"update":newer.map(|l| &l.tag),"skip":st.skip,"pin":crate::tela::PIN_TAG,
             "task":ENGINE.lock().unwrap().clone(),"note":NOTE.lock().unwrap().clone()}})
+}
+pub async fn catalog(State(app):State<Shared>) -> ApiResult {
+    let mut roots=app.paths.lora_roots();
+    roots.push(root(&app).join("models/loras"));
+    let (h3,all)=blocking(move ||scan_loras(&roots)).await;
+    Ok(Json(json!({"h3_loras":h3,"loras":all})).into_response())
 }
 pub async fn info(State(app): State<Shared>) -> ApiResult {
     Ok(Json(status(&app).await).into_response())
@@ -132,7 +130,7 @@ fn start(root: PathBuf, rel: Release, why: &str) -> Result<(), String> {
     tokio::spawn(async move {
         let _reset = Reset;
         let dl = root.join("_dl");
-        let zip = dl.join(format!("{}-{}", rel.tag, crate::tela::ASSET));
+        let zip = dl.join(format!("{}-{}", rel.tag, rel.url.rsplit('/').next().unwrap_or(crate::tela::ASSET)));
         let r = async {
             fs::create_dir_all(&dl).await.map_err(|e| e.to_string())?;
             // 上次下載完、換版失敗留下的壓縮檔：大小和 SHA256 都對就不重新下載
@@ -156,6 +154,7 @@ fn start(root: PathBuf, rel: Release, why: &str) -> Result<(), String> {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
             *ENGINE.lock().unwrap() = Some(format!("換上 Tela {}", rel.tag));
+            jobs::cool().await;
             let (r, z, t) = (root.clone(), zip.clone(), rel.tag.clone());
             blocking(move || crate::tela::install(&r, &z, &t)).await
         }
@@ -262,7 +261,7 @@ fn scan_loras(roots: &[PathBuf]) -> (Vec<String>, Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for ent in rd.flatten() {
             let p = ent.path();
-            if p.is_dir() {
+            if p.is_dir() && !p.is_symlink() && p.components().count() < base.components().count()+48 {
                 walk(base, &p, seen, h3);
             } else if p.is_file() {
                 let Ok(rel) = p.strip_prefix(base) else { continue };
@@ -337,10 +336,7 @@ impl Shot {
         {
             return Err("提示詞或工作識別碼無效".into());
         }
-        if !matches!(
-            self.size.as_str(),
-            "864x480" | "960x544" | "1344x768" | "1920x1088"
-        ) || !(4..=16).contains(&self.steps)
+        if !jobs::valid_size(&self.size) || !(4..=16).contains(&self.steps)
             || !(3000..=24000).contains(&self.budget)
             || !(39..=362).contains(&self.frames)
             || !(self.frames - 5).is_multiple_of(17)
@@ -580,6 +576,7 @@ async fn settle(root: &Path, ok: bool, fell: Option<String>) {
 }
 pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult {
     s.validate().map_err(bad)?;
+    jobs::cool().await;
     let (root, models) = (root(&app), models(&app));
     if !crate::tela::missing(&root, &models).is_empty() {
         return Err(bad("缺少 Tela 或模型"));
@@ -594,13 +591,9 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
     let mut lora_roots = app.paths.lora_roots();
     lora_roots.push(root.join("models").join("loras"));
     let resolved_loras = resolve_loras(&lora_roots, &s.loras).map_err(bad)?;
-    if let Ok(q) = app.comfy.get("/queue").await {
-        if ["queue_running", "queue_pending"]
-            .iter()
-            .any(|k| q[*k].as_array().is_some_and(|a| !a.is_empty()))
-        {
-            return Err(bad("ComfyUI 有工作，請稍後再拍"));
-        }
+    let permit = app.comfy.gpu_gate.clone().try_write_owned().map_err(|_| bad("顯卡正在使用，請稍後再拍"))?;
+    if !jobs::confirmed_idle(&app).await.map_err(bad)? {
+        return Err(bad("ComfyUI 有工作，請稍後再拍"));
     }
     let base = app.paths.data.join("film-tela");
     fs::create_dir_all(&base).await.map_err(internal)?;
@@ -624,6 +617,8 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
     }
     let ticket = s.ticket.clone();
     tokio::spawn(async move {
+        let _permit = permit;
+        jobs::cool().await;
         let job = RenderJob {
             root: &root,
             models: &models,
@@ -657,6 +652,7 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
     Ok(Json(json!({"ticket":ticket})).into_response())
 }
 pub async fn stop(Id(id): Id<String>) -> ApiResult {
+    if jobs::request_stop(&id) {return Ok(Json(json!({"ok":true})).into_response());}
     let active = ACTIVE.lock().unwrap();
     let (_, c) = active
         .as_ref()
@@ -677,7 +673,7 @@ pub async fn result(State(app): State<Shared>, Id(id): Id<String>) -> ApiResult 
         )
             .into_response());
     }
-    if ACTIVE
+    if jobs::is_pending(&id) || ACTIVE
         .lock()
         .unwrap()
         .as_ref()

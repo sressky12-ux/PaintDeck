@@ -40,7 +40,8 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
     params.motion_native = true;
   }
   if (cfg.loras.length) params.loras = cfg.loras.map(({ name, strength }) => ({ name, strength }));
-  if (capabilities.pick) params.model = capabilities.pick;
+  if (cfg.h3Model) params.model=cfg.h3Model;
+  else if (capabilities.pick) params.model = capabilities.pick;
   if (capabilities.chunk) params.ff_chunks = 8;
   if (capabilities.split_encode) params.split_encode = "on";
   if (accelerate) {

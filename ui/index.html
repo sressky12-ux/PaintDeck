@@ -146,9 +146,10 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p><strong>影音作品管理</strong>：在左上角搜尋、排序，點作品旁的「⋯」改名、另存、備份或刪除。修復 Tela 自動重拍進度視窗。</p>
-        <p><strong>LoRA 卡匣</strong>：逐列檢查權重和啟用狀態，覆寫前比對差異，支援舊版伺服器相容儲存。</p>
-        <p><strong>版本檢查</strong>：網頁與後端版本不一致時顯示提醒，Linux 無頭版附檢查工具。</p>
+        <p><strong>本機影片</strong>：導演台可直接分析工作流、選底模、補件與開拍。均衡模式會先保留初稿，再進行兩倍放大。</p>
+        <p><strong>漫畫助手</strong>會優先使用 API 頁指定的漫畫台連線。送出前可查看模型，手動選擇會保留。</p>
+        <p><strong>導演台</strong>新增 H3 提示詞指南與八篇範例。拍攝前會確認生圖佇列，重開後可繼續放大初稿。</p>
+        <p>修復圖庫關閉鍵位置，Windows 啟動時會避開系統保留的連接埠。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -1218,6 +1219,9 @@
         <textarea id="cmAsk" rows="3" placeholder="討論劇本、畫這頁，或重畫第 2 格…" aria-label="詢問漫畫助手"></textarea>
         <div class="row gap"><select id="cmChatBrain" aria-label="助手模型"><option value="35b">本機 35B</option><option value="9b">本機 9B</option></select>
         <span class="grow"></span><button id="cmSend" class="akey go" title="Ctrl + Enter">送出 ↑</button><button id="cmCancel" class="akey warn" hidden>停止</button></div>
+        <div class="row gap sm" id="cmBrainHelp" hidden><span id="cmBrainHelpReason"></span>
+          <button type="button" id="cmApiSetup" class="akey sm">設定 API</button>
+          <a class="akey sm" href="/setup#models">下載本機助手</a></div>
         <small id="cmChatState" role="status"></small>
       </div>
     </aside>
@@ -1877,10 +1881,11 @@
   <button class="akey sm" type="button" id="diagReportSave">保存回報</button>
 </div></div>
 <div class="modal" id="lightbox" hidden>
+  <button class="minikey red lb-close" data-close type="button" aria-label="關閉" title="關閉 (Esc)">×</button>
   <div class="lb-body">
     <div class="lb-img"><img id="lbImg" alt=""><video id="lbVid" controls loop playsinline hidden></video><button class="nav prev" id="lbPrev" type="button" aria-label="上一張">‹</button><button class="nav next" id="lbNext" type="button" aria-label="下一張">›</button></div>
     <aside class="lb-side">
-      <div class="row between"><b id="lbTitle"></b><button class="minikey red" data-close data-ic="power" type="button" aria-label="關閉"></button></div>
+      <div class="row between"><b id="lbTitle"></b></div>
       <div class="meta" id="lbMeta"></div>
       <div class="row gap wrap" id="lbActions">
         <button class="akey sm" data-act="reuse" data-ic="loop" title="R" type="button">重用參數</button>

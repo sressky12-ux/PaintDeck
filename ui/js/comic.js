@@ -151,7 +151,7 @@ async function refreshScriptModels() {
   }
   const assistantId = route === "page" ? data.default : route.startsWith("api:") ? route.slice(4) : null;
   const profile = data.profiles?.find(p => p.id === assistantId && p.ready && p.target_id);
-  comicChat?.setApiProfile(profile);
+  comicChat?.setApiProfile(profile,route);
   select.replaceChildren(...options);
   select.value = value;
   select.onchange = event => {
@@ -1002,7 +1002,8 @@ export function init() {
   const instructions=F("cmInstructions");
   instructions.value=store.get("comicInstructions","brief")==="custom"?"custom":"brief";
   instructions.onchange=()=>{store.set("comicInstructions",instructions.value); artistInfo();};
-  comicChat=mountAssistant({
+  F("cmApiSetup").onclick=()=>app.showPage("api");
+  comicChat=mountAssistant({preferences:store,
     models:()=>app.state?.pe?.general_models,layout,artistInfo,
     project:()=>P?payload():null,busy:()=>running,stop:stopCurrent,
     finish:async()=>{

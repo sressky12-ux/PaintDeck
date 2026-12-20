@@ -3,8 +3,10 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>繪匣 · 影音工作台</title>
   <link rel="stylesheet" href="css/film.css" />
+  <link rel="stylesheet" href="css/film-lab.css" />
   <link rel="stylesheet" href="css/track-view.css" />
   <link rel="stylesheet" href="css/workspace.css" />
+  <link rel="stylesheet" href="css/film-guide.css" />
   <body inert>
     <header>
       <div class="deskGroup">
@@ -100,6 +102,8 @@
           <small id="duration"></small>
         </div>
         <div id="director">
+          <button type="button" id="openLab">本機影片 · 選模與匯入</button>
+          <small id="labSummary"></small>
           <details id="recipe">
             <summary>拍攝設定 · <span id="recipeLabel"></span></summary>
             <select id="engine" aria-label="生成引擎"><option value="comfy">ComfyUI · H3</option><option value="tela">Tela · 本機 INT4</option></select>
@@ -123,6 +127,7 @@
             <label>取樣步數<input id="sampleSteps" type="number" min="4" max="16" /></label>
             <div id="loraBox">
               <div class="row"><label for="loraPick" style="margin:0">影片 LoRA</label><span class="space"></span><button id="loraRefresh" type="button">重新整理</button></div>
+              <input type="search" id="filmLoraSearch" placeholder="搜尋影片 LoRA · 顯示前 120 筆" aria-label="搜尋影片 LoRA" />
               <div class="row lora-add"><select id="loraPick" aria-label="選擇影片 LoRA"><option value="">選擇 H3 影片 LoRA…</option></select><button id="loraAdd" type="button">＋ 加入</button></div>
               <div id="loraList"></div>
               <small id="loraHint">放進 ComfyUI 的 models\loras 就會出現在這裡；同時支援 ComfyUI H3 與 Tela。</small>
@@ -135,6 +140,7 @@
               <div id="promptGrip" tabindex="0" role="separator" aria-orientation="horizontal" aria-label="提示詞高度" title="拖曳調整高度，雙擊恢復自動"></div>
               <div class="promptHead">
                 <label for="prompt">提示詞</label>
+                <button id="dockGuide" aria-haspopup="dialog">寫作指南</button>
                 <button id="dockCues">分時編排</button>
                 <button id="dockRefs" title="插入已啟用的素材引用">＠ 素材</button>
                 <span class="space"></span><span id="dockCount"></span>
@@ -244,6 +250,7 @@
         </div>
         <div id="inspectorVersions"></div>
         <div id="takes"><select id="versions" aria-label="拍攝版本"></select></div>
+        <div id="draftActions" hidden><button id="draftWatch" hidden>播放初稿</button><button id="resumeJob" hidden>繼續這一鏡</button></div>
         <div id="telaProgress" role="status" hidden></div>
         <div id="warn" role="status"></div>
       </aside>
@@ -333,10 +340,20 @@
     </dialog>
     <dialog id="writer">
       <div class="row"><h3>鏡頭提示詞</h3><span id="writerName"></span><div class="space"></div><output id="letterCount"></output></div>
-      <div id="mentionBar" class="row"></div>
+      <div class="row"><button id="writerGuide" aria-haspopup="dialog">寫作指南</button><div id="mentionBar" class="row"></div></div>
       <textarea id="longText" aria-label="完整提示詞" translate="no"></textarea>
       <p id="writerStatus"></p>
       <div class="row"><button id="cancelText">取消</button><div class="space"></div><button id="saveText" class="hot">套用提示詞</button></div>
+    </dialog>
+    <dialog id="filmGuide" aria-labelledby="guideTitle">
+      <div class="guideBar"><h3 id="guideTitle">H3 影片提示詞寫作指南</h3><span class="space"></span><button id="guideClose" aria-label="關閉寫作指南">×</button></div>
+      <div id="guideMenu" role="group" aria-label="章節與範例"></div>
+      <div id="guidePage" tabindex="0" role="region" aria-label="指南內文"></div>
+      <div class="guideBar" id="guideActions">
+        <span id="guideStatus" role="status"></span>
+        <button id="guideCopy">複製全文</button>
+        <button id="guideUse" class="hot"></button>
+      </div>
     </dialog>
     <dialog id="compareDialog">
       <div class="row"><h3>版本對照</h3><div class="space"></div><button id="closeCompare">關閉</button></div>
@@ -432,6 +449,41 @@
         ><button id="accept" class="hot">建立副本</button>
       </div>
     </dialog>
+    <dialog id="lab">
+      <div class="labBar"><strong>本機影片</strong><button id="closeLab" type="button">返回導演台</button></div>
+      <div id="labNav"><button data-page="plan">拍攝單</button><button data-page="flows">匯入與首選</button><button data-page="versus">比較試片</button></div>
+      <div id="labMsg" role="status"></div>
+      <div id="labContent">
+        <section id="plan">
+          <div class="labCard"><b id="boardTitle">讀取本機設定中…</b><p id="boardStats"></p><div class="labRow"><select id="boardGPU" aria-label="使用的顯卡"><option value="">系統預設</option></select><button id="probeAgain">重新偵測</button></div></div>
+          <label>拍攝模式<select id="boardMode"><option value="balanced">均衡 · 初稿＋RelayVSR 兩倍放大</option><option value="fast">極速 · 初稿直接交片</option><option value="refine">精修 · 原生 3D 二次取樣</option><option value="comfy">ComfyUI · H3</option><option value="classic">原版 Tela</option></select></label>
+          <label>底模<select id="boardModel"></select></label>
+          <small id="boardHelp"></small>
+          <div id="boardOptions">
+            <div class="labGrid"><label>片長<select id="boardTime"><option value="124">5 秒</option><option value="243">10 秒</option><option value="362">15 秒</option></select></label><label>起稿尺寸<select id="boardSize"></select></label></div>
+            <div class="labGrid"><label>顯存預算（MB）<input id="boardBudget" type="number" min="3000" max="24000" placeholder="自動" /></label><label>取樣步數<input id="boardSteps" type="number" min="4" max="16" /></label></div>
+            <label><input type="checkbox" id="boardSpectral" /> Spectral 漸進生成</label>
+            <label><input type="checkbox" id="boardWarm" /> 使用本機服務，極速連拍時保留 90 秒</label>
+            <label>下載與安裝<select id="boardInstall"><option value="ask">有缺件時確認一次</option><option value="auto">自動補齊已同意的套件</option><option value="offline">只用本機檔案</option></select></label>
+            <p id="boardMissing"></p><small>安裝包含所選 Tela、必要模型與放大器。<a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">H3 授權</a> · <a href="https://github.com/sfumato-ai/tela" target="_blank" rel="noopener">Tela 授權</a></small>
+          </div>
+          <div id="boardResult"></div>
+          <div class="labRow"><button id="boardOnly">只安裝</button><button id="boardUse">套用到這一鏡</button><button id="boardGo" class="labHot">套用並開拍</button></div>
+        </section>
+        <section id="flows" hidden>
+          <label class="labFile">選擇工作流 JSON，可一次選多份或拖放<input id="flowPick" type="file" multiple accept=".json,application/json" /></label>
+          <div id="poolTabs"><button data-list="best">首選</button><button data-list="new">候選</button><button data-list="archive">封存</button></div>
+          <div id="flowShelf"></div><div id="analysis"></div>
+        </section>
+        <section id="versus" hidden><p>先選兩套候選與對應試片，畫質優先。試片留在本機，決選只改首選和封存狀態。</p>
+          <div class="labGrid"><label>A<select id="choiceA"></select><input id="videoA" type="file" accept="video/*"></label><label>B<select id="choiceB"></select><input id="videoB" type="file" accept="video/*"></label></div>
+          <div class="labGrid"><video id="playA" muted playsinline controls></video><video id="playB" muted playsinline controls></video></div>
+          <div class="labRow"><button id="abPlay">匿名同步播放</button><button id="abPause">暫停</button><button id="abStep">下一格 · 24 fps</button></div>
+          <div class="labRow"><button id="keepA">左邊勝出</button><button id="keepB">右邊勝出</button><button id="neither">兩套都淘汰</button></div>
+        </section>
+      </div>
+    </dialog>
+    <dialog id="draftModal"><button id="draftClose">關閉</button><video id="draftPlayer" controls playsinline></video><a id="draftDownload" download="draft.mp4">下載初稿</a></dialog>
     <script type="module" src="js/film/main.js"></script>
   </body>
 </html>

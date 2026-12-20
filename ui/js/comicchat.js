@@ -164,12 +164,15 @@ export async function completePage({project,ask,paint,progress,check,rounds}) {
       throw Error("第 "+(i+1)+" 格未取得新圖，已保留完成的候選。");
   }
 }
-export function mountAssistant({project, busy, sync, models, layout, artistInfo, draw, stop, paint, finish}) {
+export function mountAssistant({preferences, project, busy, sync, models, layout, artistInfo, draw, stop, paint, finish}) {
   const sessions=new Map(), pane=F("cmAssistant"), input=F("cmAsk"), feed=F("cmFeed"), desk=F("cbDesk");
   let current=null,job=null,apiProfile;
-  function setApiProfile(profile){
+  const prefKey="comicAssistantChoice";
+  let choice=preferences?.get(prefKey,null), route;
+  function setApiProfile(profile,nextRoute="page"){
     // Keep the UI selection and its destination together. Require a fresh choice after an edit.
     const changed=brain.value==="api" && apiProfile?.target_id!==profile?.target_id;
+    route=nextRoute;
     apiProfile=profile && {name:profile.name,model:profile.model,target_id:profile.target_id};
     brains(changed);
     if(current)render(current);
@@ -191,14 +194,27 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     apiOption.title="使用 API 頁的漫畫台連線，跟隨頁面時使用預設 API";
     apiOption.apiTarget=apiProfile?.target_id;
     apiOption.disabled=!apiOption.apiTarget;
-    const stale=changed || old==="missing";
-    const missing=new Option("漫畫台 API 連線已變更，請重新選擇模型","missing");
+    const saved=route && choice?.route===route ? choice : null;
+    const stale=changed || old==="missing" ||
+      (saved?.value==="api" && saved.target!==apiOption.apiTarget) ||
+      (saved && saved.value!=="api" && !options.some(o=>o.value===saved.value));
+    const missing=new Option("原模型或連線已變更，請重新選擇","missing");
     missing.disabled=true;
     brain.replaceChildren(...options,apiOption,...(stale?[missing]:[]));
-    brain.value=stale?"missing":old==="api"?old:options.find(o=>o.value===old)?.value||options.find(o=>/^qwen4[-_]35b/i.test(o.value))?.value||options[0].value;
+    const useApi=!apiOption.disabled && (old==="api" || route?.startsWith("api:") || !files.length);
+    const local=options.find(o=>o.value===old)||options.find(o=>/^qwen4[-_]35b/i.test(o.value))||options[0];
+    brain.value=stale?"missing":saved?.value || (useApi?"api":local.value);
+    // A stored local model that disappeared must never silently switch to an external service.
+    F("cmBrainHelp").hidden=!!files.length && !stale || brain.value==="api";
+    F("cmBrainHelpReason").textContent=stale?"原模型或連線已變更，請重新選擇。":"尚無可用的助手模型。";
     brain.title=brain.selectedOptions[0]?.title||brain.value;
   }
   brain.onchange=()=>{
+    if(route && brain.value!=="missing" && brain.value!=="35b"){
+      choice={route,value:brain.value,target:brain.selectedOptions[0]?.apiTarget};
+      preferences?.set(prefKey,choice);
+    }
+    brains();
     brain.title=brain.selectedOptions[0]?.title||brain.value;
     if(current)render(current);else artistInfo?.();
   };
@@ -303,7 +319,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
     const page=pageText(p),anchor=fingerprint(p),beforeDraw=drawAnchor(p),scope=s.scope;
     const brain=F("cmChatBrain").value, instructions=F("cmInstructions").value;
     const selected=F("cmChatBrain").selectedOptions[0];
-    if(!selected || selected.disabled)return toast("漫畫台 API 連線已變更，請重新選擇模型","err");
+    if(!selected || selected.disabled)return toast("原模型或連線已變更，請重新選擇模型","err");
     // One snapshot for planning, every review and any subsequent quick draw.
     const destination=brain==="api"?{api_target:selected.apiTarget||""}:{};
     let target;
@@ -325,6 +341,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
       const vision=F("cmVision").value;
       const images=visualRefs(p,vision);
       if(produce){
+        if(brain==="35b")throw Error("請設定 API 或下載本機助手。");
         const check=()=>{
           if(req.stop||current!==s||project()?.id!==p.id)throw Error("作品已切換，已停止。");
         };
@@ -347,6 +364,7 @@ export function mountAssistant({project, busy, sync, models, layout, artistInfo,
         return;
       }
       const ready=!images.length&&target?.direct && (target.target==="panel" ? p.panels[target.index-1].what?.trim() : p.panels.some(c=>c.what?.trim()));
+      if(!ready && brain==="35b")throw Error("尚無助手模型，請設定 API 或下載本機助手。");
       const result=ready ? {draw:target} :
         await api("/api/comic/advice",{json:{rid,ask:text,history,page,brain,...destination,target,instructions,images},timeout:0});
       if(req.stop)return;

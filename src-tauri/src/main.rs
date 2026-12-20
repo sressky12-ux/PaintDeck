@@ -366,14 +366,24 @@ async fn start_main(
         let dir = cfg.comfy_dir.clone();
         let found = std::thread::spawn(move || {
             use anima_app::launcher::{find_running, other_install_on, port_open};
-            if !port_open(8188) {
-                find_running(&dir, &[8000, 8189, 8288])
-            } else if prefs.external || !other_install_on(&dir, 8188) {
-                None
-            } else {
-                eprintln!("8188 是另一份 ComfyUI，生圖站自己這份改開在別的連接埠");
-                find_running(&dir, &[8189, 8288, 8388]).or_else(|| [8189, 8288, 8388, 8488].into_iter().find(|p| !port_open(*p)))
+            let busy = port_open(8188);
+            if busy && (prefs.external || !other_install_on(&dir, 8188)) {
+                return None;
             }
+            let ports = [8189, 8288, 8388, 8488, 18188, 28188, 38188];
+            // 僅向無法綁定的埠確認服務身分，避免每個空埠都等待連線逾時。
+            let candidates: Vec<_> = std::iter::once(8000).filter(|_| !busy)
+                .chain(ports).filter(|&p| !can_bind(p)).collect();
+            find_running(&dir, &candidates).or_else(|| {
+                if prefs.external || (!busy && can_bind(8188)) {
+                    return None;
+                }
+                let spare = ports.into_iter().find(|&p| can_bind(p));
+                if spare.is_none() {
+                    eprintln!("ComfyUI 預設與備用連接埠皆無法綁定");
+                }
+                spare
+            })
         })
         .join()
         .ok()
@@ -647,10 +657,19 @@ fn bundled(app: &tauri::App, name: &str) -> Result<PathBuf, String> {
 }
 
 // ---------------------------------------------------------------- port
-/// 搶 port：搶不到時，是自己已經在跑就叫它出來後結束，不是（多半是舊版生圖站）就說明後結束。
-/// 「安裝與修復」換位置後重開的那一次（ANIMA_RESTART）要等舊的程式放掉 port
-/// 回傳 (listener, 實際用的 port)。port 被別的程式（不是生圖站）占走時，往後找一個空的（8191～8199，跳過 ComfyUI 常用的 8188、8189），
-/// 網頁的網址跟著換（網頁存在瀏覽器裡的小設定會是新的一份，不影響資料）
+// Windows 可能整段保留 8188～8199。沒有程序監聽也不表示能綁定。
+fn can_bind(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+// 維持原本的近鄰順序，再跨區段找固定備援位址，避免每次重啟都換瀏覽器儲存區。
+fn app_ports(port: u16) -> impl Iterator<Item = u16> {
+    let end = port.saturating_add(9);
+    (port..=end)
+        .filter(move |&p| p == port || ![8188, 8189].contains(&p))
+        .chain([18190, 28190, 38190].into_iter().filter(move |p| !(port..=end).contains(p)))
+}
+
 fn take_port(port: u16) -> (std::net::TcpListener, u16) {
     let restarting = std::env::var_os("ANIMA_RESTART").is_some();
     if restarting {
@@ -664,24 +683,25 @@ fn take_port(port: u16) -> (std::net::TcpListener, u16) {
             .unwrap_or_else(|e| fail(&format!("內建伺服器啟動失敗：{e}")));
         l
     };
-    match std::net::TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => (ready(l), port),
-        Err(_) => {
-            if wake_running(port) {
-                std::process::exit(0);
-            }
-            let spare = (port.saturating_add(1)..=port.saturating_add(9))
-                .filter(|p| ![8188, 8189].contains(p))
-                .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok().map(|l| (l, p)));
-            match spare {
-                Some((l, p)) => {
-                    eprintln!("127.0.0.1:{port} 被別的程式占用，改用 {p}");
-                    (ready(l), p)
+    let mut errors = Vec::new();
+    for p in app_ports(port) {
+        match std::net::TcpListener::bind(("127.0.0.1", p)) {
+            Ok(l) => {
+                let actual = l.local_addr().unwrap_or_else(|e| fail(&e.to_string())).port();
+                if actual != port {
+                    eprintln!("127.0.0.1:{port} 無法使用，改用 {actual}");
                 }
-                None => fail(&format!("127.0.0.1:{port} 和後面幾個連接埠都被別的程式占用。\n請關掉占用的程式，再開 {TITLE}。")),
+                return (ready(l), actual);
+            }
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::AddrInUse && wake_running(p) {
+                    std::process::exit(0);
+                }
+                errors.push(format!("{p} ({e})"));
             }
         }
     }
+    fail(&format!("無法啟動本機伺服器，請檢查連接埠占用或系統保留範圍。\n{}", errors.join("、")))
 }
 
 /// 同一個 port 再搶一次（最多等 15 秒）
@@ -766,4 +786,39 @@ fn show_error(msg: &str) {
     }
     #[cfg(not(windows))]
     anima_app::pe::win::show_error(TITLE, msg);
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn skips_excluded_range_and_keeps_explicit_port_first() {
+        assert_eq!(app_ports(8190).find(|p| !(8176..=8275).contains(p)), Some(18190));
+        assert_eq!(app_ports(8187).nth(1), Some(8190));
+        assert_eq!(app_ports(18190).filter(|&p| p == 18190).count(), 1);
+        assert_eq!(app_ports(u16::MAX).next(), Some(u16::MAX));
+    }
+
+    #[test]
+    fn listener_and_home_share_a_port() {
+        let (listener, port) = take_port(0);
+        assert_ne!(port, 0);
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+        assert!(!can_bind(port));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "需 Windows 實際排除 8190～8199，且 18190 可用"]
+    fn excluded_windows_block_falls_back() {
+        for p in 8190..=8199 {
+            let err = std::net::TcpListener::bind(("127.0.0.1", p)).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(10013));
+        }
+        assert!(can_bind(18190));
+        let (listener, port) = take_port(8190);
+        assert_eq!(port, 18190);
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
 }

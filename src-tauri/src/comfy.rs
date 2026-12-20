@@ -128,6 +128,8 @@ pub fn missing_in(nodes: &Value, info: &Value) -> Vec<String> {
 }
 
 pub struct Comfy {
+    // Keep queue inspection and Tela use exclusive with /prompt on this ComfyUI connection.
+    pub(crate) gpu_gate: Arc<tokio::sync::RwLock<()>>,
     url: String,
     ws_url: String,
     client_id: String,
@@ -178,6 +180,7 @@ impl Comfy {
             .build()
             .expect("建立 HTTP client");
         Arc::new(Comfy {
+            gpu_gate: Default::default(),
             url,
             ws_url,
             client_id,
@@ -369,6 +372,11 @@ impl Comfy {
 
     /// POST → (成功與否, 回應)。/prompt 驗證失敗時要看回應裡的 node_errors
     async fn post_raw(&self, path: &str, payload: &Value) -> Result<(bool, Value), ComfyError> {
+        let _permit = if path == "/prompt" && self.node.is_none() {
+            let permit = self.gpu_gate.read().await;
+            crate::server::cool_tela().await;
+            Some(permit)
+        } else { None };
         if path == "/prompt" { crate::diagnostics::snapshot("comfy_request", payload); }
         else if path == "/free" { crate::diagnostics::event("unload_requested", payload.clone()); }
         let r = self
@@ -1254,6 +1262,11 @@ mod tests {
         let db = Arc::new(Db::open(&d.join("t.db")).unwrap());
         let c = Comfy::new(&url, db, Hub::new());
         let g = |f: &str| json!({"1": {"class_type": "LoadImage", "inputs": {"image": f}}, "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "x"}}});
+
+        let filming = c.gpu_gate.write().await;
+        let blocked = tokio::time::timeout(std::time::Duration::from_millis(50),c.post_raw("/prompt", &json!({}))).await;
+        assert!(blocked.is_err());
+        drop(filming);
 
         // 沒設 local_input：照舊回錯誤，不亂傳
         let e = c.submit(&g("aw_a.png"), &json!({})).await.unwrap_err();

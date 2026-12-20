@@ -921,6 +921,7 @@ pub async fn submit_jobs(
     p: Map<String, Value>,
     count: i64,
 ) -> Result<Vec<Value>, super::ApiError> {
+    super::api_tela::jobs::cool().await;
     // 影片用內建的 H3（請求指定、或設定選的；舊的 ltx23 也算）：換成 H3 參數排進本機 ComfyUI。匯入的影片工作流照舊走 prepare
     if p.get("mode").and_then(Value::as_str) == Some("video") && video_engine(&app.paths, &p) == video_wf::BUILTIN {
         let mut jobs = super::api_h3::submit_from_gen(app, &p, count).await?;

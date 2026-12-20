@@ -242,6 +242,27 @@ export function workspace({ project, shot, current, stop, videos, change, flushP
     txt.focus();
   };
   $("cancelText").onclick = () => writer.close();
+  for (const id of ["dockGuide", "writerGuide"]) {
+    $(id).onclick = async () => {
+      stop();
+      const owner = shot(), editing = writer.open;
+      try {
+        const { openGuide } = await import("./guide.js");
+        if (owner !== shot() || editing !== writer.open || $("filmGuide").open) return;
+        openGuide(owner, editing ? txt.value : $("prompt").value, text => {
+          if (owner !== shot() || editing !== writer.open) return notify("鏡頭已變更，請重新開啟指南");
+          if (!editing) $("widePrompt").click();
+          txt.value = text;
+          txt.dispatchEvent(new Event("input"));
+          txt.focus();
+          txt.setSelectionRange(0, 0);
+          txt.scrollTop = 0;
+        });
+      } catch (error) {
+        notify("無法開啟寫作指南：" + error.message);
+      }
+    };
+  }
   const compare = $("compareDialog"),
     slider = $("pairSeek");
   const players = () => [...$("pair").querySelectorAll("video")];

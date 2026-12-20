@@ -153,7 +153,7 @@ fn untar(archive: &Path, dir: &Path, strip: u32) -> Result<(), String> {
 }
 
 /// 解開一串壓縮檔到同一個資料夾：.zip 用 zip 套件（Windows 的檔），.tar.* 用 untar（Linux 的檔，拿掉最上面一層）
-fn unpack_all(files: &[PathBuf], dir: &Path) -> Result<(), String> {
+pub(crate) fn unpack_all(files: &[PathBuf], dir: &Path) -> Result<(), String> {
     for f in files {
         let name = f.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         if name.ends_with(".zip") {
@@ -255,7 +255,7 @@ const NODEJS: (&str, u64) = if cfg!(windows) {
     // Linux：同一版，.tar.xz（解到 tools/node，拿掉最上面那層 → tools/node/bin/node）。大小 2026-11-07 用 HEAD 查的
     ("https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz", 31_890_184)
 };
-const FFMPEG: (&str, u64) = (
+pub(crate) const FFMPEG: (&str, u64) = (
     "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip",
     114_768_076,
 );
@@ -997,6 +997,20 @@ struct MemoryStatusEx {
 extern "system" {
     fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
     fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+pub(crate) fn ram_available() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let mut m: MemoryStatusEx = unsafe { std::mem::zeroed() };
+        m.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { return Some(m.avail_phys); }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(info)=std::fs::read_to_string("/proc/meminfo") {
+        return info.lines().find_map(|s|s.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024));
+    }
+    None
 }
 
 /// 這台電腦的記憶體（RAM）總量，位元組。問不到＝None。

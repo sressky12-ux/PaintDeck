@@ -509,13 +509,12 @@ impl<'a> Ui<'a> {
     fn node_inputs(&self, n: &Value, info: &Value, warnings: &mut Vec<String>) -> (Map<String, Value>, Vec<(String, String)>) {
         let specs = specs(info);
         let custom = info["python_module"].as_str().is_some_and(|m| m.starts_with("custom_nodes"));
-        let widgets = widget_values(&specs, &n["widgets_values"], &short(label(n)), custom, warnings);
-        let mut inputs = Map::new();
-        for s in specs.iter().filter(|s| s.is_widget()) {
-            if let Some(v) = widgets.get(s.name) {
-                inputs.insert(s.name.to_string(), v.clone());
-            }
-        }
+        let mut inputs = dynamic_video_widgets(n).unwrap_or_else(|| {
+            let widgets = widget_values(&specs, &n["widgets_values"], &short(label(n)), custom, warnings);
+            specs.iter().filter(|s|s.is_widget()).filter_map(|s| {
+                widgets.get(s.name).map(|v|(s.name.to_string(),v.clone()))
+            }).collect()
+        });
         let mut gone = vec![];
         for inp in n["inputs"].as_array().into_iter().flatten() {
             let (Some(name), Some(lid)) = (inp["name"].as_str(), link_id(&inp["link"])) else {
@@ -542,6 +541,22 @@ impl<'a> Ui<'a> {
         }
         (inputs, gone)
     }
+}
+
+// Dynamic combo children occupy real widget slots but are absent from the
+// server's flat schema. Use the saved, named widget sequence for these classes.
+fn dynamic_video_widgets(n: &Value) -> Option<Map<String, Value>> {
+    match node_type(n) {
+        "BlockSparseAttention" | "MinimaxH3LatentUpscalerNode2D" | "RTXVideoSuperResolution" | "SaveVideo" => (),
+        _ => return None,
+    }
+    let fields = n["inputs"].as_array()?.iter().filter(|p|p["widget"].is_object())
+        .map(|p|p["name"].as_str()).collect::<Option<Vec<_>>>()?;
+    let values = n["widgets_values"].as_array()?;
+    if values.len() != fields.len() || !fields.iter().any(|k| k.contains('.')) { return None; }
+    Some(fields.into_iter().zip(values).filter(|(k,v)| {
+        !v.is_array() && !v.is_object() && !(node_type(n)=="SaveVideo" && *k=="codec")
+    }).map(|(k,v)|(k.to_owned(),v.clone())).collect())
 }
 
 fn is_link(v: &Value) -> bool {
@@ -650,7 +665,15 @@ fn ui_to_api(wf: &Value, oi: &Value) -> R<(Value, Vec<String>)> {
         let Some(info) = ui.oi.get(ty) else {
             continue;
         };
-        let (inputs, gone) = ui.node_inputs(n, info, &mut warnings);
+        let (mut inputs, gone) = ui.node_inputs(n, info, &mut warnings);
+        // Power Stack stores dynamic rows outside object_info. Keep ordering and inactive rows intact.
+        if ty == "H3PowerLoraStack" {
+            let rows: Vec<_> = n["widgets_values"].as_array().into_iter().flatten().filter(|r| r["lora"].is_string()).collect();
+            let rows = if rows.is_empty() { n["properties"]["h3Rows"].as_array().into_iter().flatten().collect() } else { rows };
+            for (i, row) in rows.iter().enumerate() {
+                inputs.insert(format!("lora_{}", i + 1), (*row).clone());
+            }
+        }
         let title = Some(label_title(n)).filter(|t| !t.is_empty()).or_else(|| info["display_name"].as_str().filter(|d| !d.is_empty())).unwrap_or(ty);
         graph.insert(id.clone(), json!({"inputs": inputs, "class_type": ty, "_meta": {"title": title}}));
         if !gone.is_empty() {
@@ -1701,4 +1724,17 @@ mod tests {
             println!("{name}: {} 個節點，提醒 {:?}", r.graph.as_object().map_or(0, Map::len), r.warnings);
         }
     }
+    #[test]
+    fn h3_dynamic_fields_keep_offsets() {
+        for (name, keys, values) in [
+            ("RTXVideoSuperResolution", vec!["resize_type","resize_type.scale","quality"], json!(["scale by multiplier",1.3,"ULTRA"])),
+            ("BlockSparseAttention", vec!["selection","selection.keep_percent","start_percent"], json!(["vsa",10,0])),
+            ("MinimaxH3LatentUpscalerNode2D",vec!["mode","mode.width","sharpness"],json!(["target dimensions",1184,1])),
+        ] {
+            let fields=keys.iter().map(|k|json!({"name":k,"widget":{"name":k}})).collect::<Vec<_>>();
+            let got=dynamic_video_widgets(&json!({"type":name,"inputs":fields,"widgets_values":values})).unwrap();
+            for (i,k) in keys.iter().enumerate(){assert_eq!(got[*k],values[i]);}
+        }
+    }
+
 }

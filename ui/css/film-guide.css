@@ -1,0 +1,70 @@
+#promptDock #dockGuide, #writerGuide { color: var(--amber); border-color: #66503a; }
+#filmGuide {
+  width: min(1080px, 96vw);
+  height: min(850px, 92dvh);
+  max-height: 96dvh;
+  padding: 0;
+  overflow: hidden;
+  grid-template: auto minmax(0,1fr) auto / 224px minmax(0,1fr);
+}
+#filmGuide[open] { display: grid; }
+#filmGuide::backdrop { background: #080a0dc9; }
+.guideBar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+}
+#guideTitle { margin: 0; font-size: 16px; }
+#guideClose { margin-left: auto; font-size: 20px; line-height: 1; }
+#guideMenu, #guidePage { overflow: auto; overscroll-behavior: contain; scrollbar-color: #535962 transparent; }
+#guideMenu { background: var(--paper); padding: 4px 10px 16px; border-right: 1px solid var(--line); }
+.guideLabel { margin: 14px 10px 6px; font-size: 12px; color: var(--muted); letter-spacing: .12em; }
+#guideMenu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 8px 9px;
+  text-align: left;
+  font-size: 13px;
+}
+#guideMenu small { font-size: 11px; color: var(--muted); }
+#guideMenu button:hover { background: var(--raised); }
+#guideMenu button[aria-current=true] { color: var(--amber); background: var(--focus); border-color: #74502c; }
+#guidePage { padding: 26px clamp(16px, 4vw, 54px); font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
+#guidePage:focus-visible { outline: 2px solid var(--amber); outline-offset: -3px; }
+#guidePage h2 { font-size: 25px; margin: 5px 0 10px; line-height: 1.4; }
+#guidePage h4 { margin: 22px 0 5px; font-size: 16px; color: var(--amber); }
+#guidePage p { margin: 0 0 12px; color: #d5d7dc; }
+#guidePage .guideLead { padding-left: 14px; border-left: 3px solid var(--amber); color: var(--type); font-size: 16px; }
+.guideKicker { font-size: 12px; color: var(--amber); letter-spacing: .06em; }
+#guidePage pre {
+  white-space: pre-wrap;
+  font: 14px/1.75 Consolas, monospace;
+  color: #e7ebf4;
+  background: var(--well);
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  user-select: text;
+  margin: 8px 0;
+}
+.guideSources { display: flex; flex-wrap: wrap; gap: 6px 16px; border-top: 1px solid var(--line); padding: 16px 0; margin-top: 24px; font-size: 12px; color: var(--muted); }
+.guideSources a { color: #a7d6f9; }
+#guideActions { border-top: 1px solid var(--line); border-bottom: 0; }
+#guideStatus { flex: 1; color: var(--muted); font-size: 13px; }
+@media (max-width: 740px) {
+  #filmGuide { grid-template: auto auto minmax(0,1fr) auto / minmax(0,1fr); }
+  #guideMenu { display: flex; padding: 6px; border-bottom: 1px solid var(--line); }
+  #guideMenu button { flex: none; width: auto; white-space: nowrap; }
+  .guideLabel { display: none; }
+  .guideBar { flex-wrap: wrap; padding: 8px 12px; gap: 6px; }
+  #guideStatus { flex-basis: 100%; }
+  #guidePage { padding: 16px; }
+}
