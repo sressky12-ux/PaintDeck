@@ -189,7 +189,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|_| f.sync_all())
         .map_err(|_| DISK)?;
     drop(f);
-    fs::rename(tmp, path).map_err(|_| DISK.into())
+    crate::install_fs::rename(tmp, path).map_err(|_| DISK.into())
 }
 async fn fetch(s: &Service, version: &str, kind: &str, spec: &FileInfo) -> Result<Vec<u8>> {
     let err = "下載更新失敗，請稍後重試";
@@ -267,7 +267,7 @@ fn seed(r: &Path, base: &Path) -> Result<()> {
         }
     }
     drop(z.finish().map_err(|_| DISK)?);
-    fs::rename(tmp, base).map_err(|_| DISK.into())
+    crate::install_fs::rename(tmp, base).map_err(|_| DISK.into())
 }
 fn patch(r: &Path, from: &str, ix: &Index, delta: &[u8]) -> Result<()> {
     let dir = r.join(CACHE);
@@ -293,7 +293,7 @@ fn patch(r: &Path, from: &str, ix: &Index, delta: &[u8]) -> Result<()> {
         {
             return Err(BAD.into());
         }
-        fs::rename(&partial, &target).map_err(|_| DISK)?;
+        crate::install_fs::rename(&partial, &target).map_err(|_| DISK)?;
         Ok(())
     })();
     let _ = fs::remove_file(file);

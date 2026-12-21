@@ -1253,7 +1253,8 @@ fn system_vram(device: Option<&Value>, cards: &[crate::gpu::NvidiaVram]) -> Opti
         .split(" : ")
         .next()
         .unwrap_or("");
-    let (name, total, free, source) = match pick_nvidia_vram(cards, comfy_name) {
+    let matched = pick_nvidia_vram(cards, comfy_name);
+    let (name, total, free, source) = match matched {
         Some(card) => (
             card.name.as_str(),
             json!(card.total_bytes),
@@ -1265,10 +1266,14 @@ fn system_vram(device: Option<&Value>, cards: &[crate::gpu::NvidiaVram]) -> Opti
             (comfy_name, device["vram_total"].clone(), device["vram_free"].clone(), "comfyui")
         }
     };
-    Some(json!({
+    let mut result = json!({
         "name": name, "total": total, "free": free, "source": source,
         "torch_total": device_data["torch_vram_total"], "torch_free": device_data["torch_vram_free"],
-    }))
+    });
+    if let Some(load) = matched.and_then(|card| card.load) {
+        result["load"] = json!(load);
+    }
+    Some(result)
 }
 
 pub async fn system(State(app): State<Shared>) -> ApiResult {
@@ -1314,7 +1319,7 @@ mod system_tests {
     use crate::gpu::NvidiaVram;
 
     fn card(index: u32, name: &str, total_bytes: u64, used_bytes: u64) -> NvidiaVram {
-        NvidiaVram { index, name: name.into(), used_bytes, total_bytes }
+        NvidiaVram { index, name: name.into(), used_bytes, total_bytes, load: None }
     }
 
     #[test]

@@ -67,6 +67,7 @@ export const ICONS = {
   play: '<polygon class="f" points="6,3 21,12 6,21"/>',
   stop: '<rect class="f" x="5" y="5" width="14" height="14" rx="1"/>',
   bolt: '<path class="a" d="M14 2L4 14H11L10 22L21 9H14Z"/>',
+  unlock: '<path d="M7 10V8Q7 3 12 3Q17 3 17 7"/><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M12 14V17"/>',
   lock: '<path d="M7 10V8Q7 3 12 3Q17 3 17 8V10"/><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M12 14V17"/>',
   pencil: '<path d="M3 21L4 15L16 3L21 8L9 20Z"/><path d="M13 6L18 11M4 15L9 20"/>',
   list: '<path d="M8 6H21M8 12H21M8 18H21"/><path d="M3 6H5M3 12H5M3 18H5"/>',
@@ -482,7 +483,7 @@ export function init() {
   for (const el of [$(".readout"), $(".status")]) watchZh(el);
   windowControls();
   const volume = F("studioVolume");
-  volume.value = store.get("soundVolume", 100);
+  volume.value = store.get("soundVolume", 24);
   const showLevel = () => {
     soundLevel = Number(volume.value) / 100;
     F("studioVolumeText").textContent = volume.value + "%";
@@ -490,7 +491,7 @@ export function init() {
   showLevel();
   volume.oninput = showLevel;
   volume.onchange = () => { showLevel(); store.set("soundVolume", Number(volume.value)); click(); };
-  F("model").addEventListener("change", e => { if (e.isTrusted) click("slide"); });
+  F("model").addEventListener("change", e => { if (e.isTrusted || document.querySelector(".pick-dialog[open]")) click("cassette"); });
   F("setGummy").checked = gummyOn();
   F("setGummy").onchange = (e) => {
     store.set("gummy", e.target.checked);

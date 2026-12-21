@@ -1,0 +1,64 @@
+#awSource,#krLaunch[hidden]{display:none}
+#krLaunch{margin:6px 0;color:var(--ph-amber);width:100%}
+#page-gen.mx #refBox:not([hidden]){display:flex;flex-direction:column;gap:7px;min-width:0}
+#page-gen.mx #refBox>*{flex:none;min-width:0}
+#page-gen.mx #refBox .ref-title{order:-10;display:flex;align-items:center;justify-content:space-between;color:var(--ph-amber);letter-spacing:.6px}
+#page-gen.mx #refBox .ref-title strong{font-size:14px}
+#page-gen.mx #refBox #krefPanel:not([hidden]){display:contents}
+#refBox .kr-presets{display:flex;gap:3px;flex-wrap:wrap;order:-9}
+#refBox .kr-presets button{flex:auto;min-height:29px;padding:3px 5px;font-size:12px}
+#refBox .kr-presets button[aria-pressed=true]{color:#201609;background:linear-gradient(#ffad5e,#eb7f30);border-color:#e98439}
+#refBox .kr-use{order:-8;padding:0!important}
+#refBox .kr-use label{min-width:0;flex:1;margin:0!important}
+#refBox .kr-use select{min-width:0;flex:1}
+#page-gen.mx #refBox .ref-sources{order:-7}
+#page-gen.mx #refBox .ref-method{order:-6}
+#page-gen.mx.aw-krea #refBox .ref-method{display:none}
+#page-gen.mx #refBox #denoiseBox{order:-5;padding:3px 0;margin:0}
+#page-gen.mx #refBox #denoiseHint{font-size:12px;line-height:1.4}
+#page-gen.mx #refBox .stage-refs{order:-4;max-height:none;overflow:visible}
+#page-gen.mx #refBox #refModeHint{order:-3}
+#page-gen.mx #refBox .pic-row:only-child{display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center}
+#page-gen.mx #refBox .pic-row:only-child img{height:95px;object-fit:contain}
+#page-gen.mx #refBox .pic-row:only-child .pic-swap{grid-column:1/-1}
+#page-gen.mx #refBox .pic-row:only-child .pic-actions button{padding-inline:7px}
+#page-gen.mx #refBox .pic-row:only-child .pic-controls{min-width:0}
+#page-gen.mx #refBox .pic-row .mx-fader{display:flex;align-items:center}
+#page-gen.mx #refBox .mx-fader input{min-width:0;flex:1}
+#page-gen.mx #refBox:has(#refPick:disabled):has(.pic-row:not(.excess)) .ref-sources{display:none}
+@media(min-width:901px){
+ #page-gen.mx.stage-split{--aw-input:clamp(286px,26vw,412px)}
+ #page-gen.mx.stage-split:not(.studio-focus) #awSource:not([hidden]){display:block;grid-area:m;justify-self:start;width:var(--aw-input);margin-top:42px;background:var(--mx-plate);padding:10px;border:1px solid var(--mx-line);border-radius:7px;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ #page-gen.mx.stage-split:not(.studio-focus):has(#awSource:not([hidden])) .dock-main>.monitor{width:calc(100% - var(--aw-input) - 10px);max-width:calc(100% - var(--aw-input) - 10px);margin-left:calc(var(--aw-input) + 10px)}
+ #awSource #refBox{margin:0;padding:0;border:none}
+ #page-gen.mx #awSource #refTray .pic-row{flex:1 0 calc((100% - 16px)/3);min-width:0}
+ #page-gen.mx #awSource .pic-actions{flex-wrap:wrap}
+ #page-gen.mx #awSource .pic-row img{object-fit:contain}
+ #page-gen.mx #awSource #refTray .pic-row .pic-controls{min-width:0}
+ #page-gen.mx #awSource #refTray .pic-row .pic-actions button{min-width:21px}
+ #page-gen.mx #awSource .ref-sources button{min-width:0}
+}
+
+@media(min-width:901px) and (max-height:800px){
+ #page-gen.mx #awSource #refBox{gap:3px}
+ #page-gen.mx #awSource .kr-use{margin:0!important}
+ #page-gen.mx #awSource .ref-title{margin:0}
+ #page-gen.mx #awSource .pic-row .pic-head{order:-2}
+}
+#page-gen.mx #awSource #refTray .pic-row .pic-actions{order:5}
+#page-gen.mx #awSource #refTray .pic-row .mx-fader{order:3}
+#page-gen.mx #awSource #refTray .pic-row .pic-swap{order:6}
+
+#page-gen.mx #awSource #refTray .pic-row:not(:only-child) .pic-actions{display:grid;grid-template-columns:minmax(0,1fr) 18px 18px;gap:2px;width:100%}
+#page-gen.mx #awSource #refTray .pic-row:not(:only-child) .pic-actions button{min-width:0;padding:0;font-size:11px;min-height:24px}
+#page-gen.mx #awSource #refTray .pic-row .pic-swap:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);width:100%}
+#page-gen.mx #awSource #refTray .pic-row .pic-swap button{min-width:0}
+#page-gen.mx.aw-krea #mxRef{color:var(--ph-amber);border-color:#ba814f}
+@media(max-width:900px){
+ #page-gen.mx #refBox .pic-row:only-child{display:flex}
+ #page-gen.mx #refBox .pic-row .mx-fader{gap:5px}
+ #page-gen.mx #refBox .pic-row .mx-fader input{width:70px}
+ #page-gen.mx #refBox .ref-title{scroll-margin-top:62px}
+}
+
+#refTray .pic-row{cursor:default}#refTray .pic-row img[draggable=true]{cursor:grab;-webkit-user-drag:element}#refTray .pic-row input[type=range]{touch-action:pan-y;cursor:ew-resize}

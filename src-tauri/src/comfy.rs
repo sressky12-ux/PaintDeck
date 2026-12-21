@@ -425,6 +425,28 @@ impl Comfy {
         let payload = |n: &Value| json!({"prompt": n, "client_id": cid, "extra_data": {"extra_pnginfo": extra_pnginfo}});
         let (mut ok, mut r) = self.post_raw("/prompt", &payload(&nodes)).await?;
         // 模型檔名只差在斜線方向、子資料夾（別台電腦的工作流）：照 ComfyUI 附的清單換成同一個檔，再送一次
+        if !ok {
+            // Long dropdowns are omitted from validation errors. Ask the same server,
+            // once per loader type, and only after a rejected prompt.
+            for class in ["LoraLoaderModelOnly", "LoraLoader"] {
+                if let Some(errors) = r.get_mut("node_errors").and_then(Value::as_object_mut) {
+                    let mut list = None;
+                    for (id, info) in errors {
+                        if nodes[id]["class_type"] != class || !info["errors"].as_array().into_iter().flatten().any(|e|
+                            e["type"] == "value_not_in_list" && e["extra_info"]["input_name"] == "lora_name") {
+                            continue;
+                        }
+                        if list.is_none() {
+                            list = self.options(class, "lora_name").await.ok();
+                        }
+                        let Some(options) = &list else { break };
+                        if let Some(errors) = info["errors"].as_array_mut() {
+                            fill_lora_choices(errors, options);
+                        }
+                    }
+                }
+            }
+        }
         if !ok && fix_listed_names(&mut nodes, &r) {
             crate::diagnostics::snapshot("workflow_retry_resolved_names", &nodes);
             (ok, r) = self.post_raw("/prompt", &payload(&nodes)).await?;
@@ -896,6 +918,8 @@ const FRIENDLY: &[(&[&str], &str)] = &[
     // 要排在「value not in list」前面：CLIPLoader 的 type 選單沒有 moss_image＝ComfyUI 程式太舊，跟模型檔無關（2026-10-30 有人因此重下模型）
     (&["'moss_image' not in"],
      "這台 ComfyUI 的程式還沒有 MOSS-Image 支援（模型檔沒問題，不用重新下載；官方正式版到 0.40.0 都還沒有 MOSS）。解法：ComfyUI 是 0.38.0 的話，到「設定 → 安裝與修復」再按一次安裝，會自動補上；其他版本的免安裝版執行 ComfyUI 資料夾裡的 update\\update_comfyui.bat 更新到最新開發版（不要用 update_comfyui_stable.bat），或讓安裝精靈另外下載一份 ComfyUI。"),
+    (&["value not in list: lora_name"],
+     "ComfyUI 找不到指定的 LoRA。請重新整理影片 LoRA 清單，核對子資料夾與檔名後重新選取。"),
     // 要排在「value not in list」前面：H3 影片的模型檔沒裝（2026-10-30 回報：站叫人去 LoRA 分頁刷新，方向錯）
     (&["minimax_h3", "10eros_max_h3", "qwen3vl_32b_minimax"],
      "這台 ComfyUI 沒有 H3 影片的模型檔（主模型、文字編碼器或 VAE）。解法：到安裝精靈勾「H3 影片（本機，選配）」下載，或在 H3 影片台改用雲端。"),
@@ -973,6 +997,15 @@ pub fn match_listed(cur: &str, have: &[String]) -> Option<String> {
         Some(one.clone())
     } else {
         None
+    }
+}
+
+fn fill_lora_choices(errors: &mut [Value], options: &[Value]) {
+    for e in errors {
+        if e["type"] == "value_not_in_list" && e["extra_info"]["input_name"] == "lora_name"
+            && !options.is_empty() {
+            e["extra_info"]["input_config"] = json!([options]);
+        }
     }
 }
 
@@ -1212,6 +1245,36 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn rejected_lora_uses_target_server_catalog_once() {
+        use axum::{http::StatusCode, routing::{get, post}, Json, Router};
+        let app = Router::new()
+            .route("/object_info/LoraLoaderModelOnly", get(|| async {
+                let mut names: Vec<_> = (0..75).map(|i| format!("{i}.safetensors")).collect();
+                names.push(r"other\minimax_h3\style.safetensors".to_owned());
+                Json(json!({"LoraLoaderModelOnly":{"input":{"required":{"lora_name":["COMBO",{"options":names}]}}}}))
+            }))
+            .route("/prompt", post(|Json(v): Json<Value>| async move {
+                let name = &v["prompt"]["7"]["inputs"]["lora_name"];
+                if name == r"other\minimax_h3\style.safetensors" {
+                    (StatusCode::OK, Json(json!({"prompt_id":"accepted"})))
+                } else {
+                    (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":"Prompt outputs failed validation"},
+                        "node_errors":{"7":{"errors":[{"type":"value_not_in_list","extra_info":{
+                            "input_name":"lora_name","received_value":name,"input_config":null}}]}}})))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let d = tempfile::tempdir().unwrap();
+        let c = Comfy::new(&url, Arc::new(Db::open(&d.path().join("test.db")).unwrap()), Hub::new());
+        let graph = json!({"7":{"class_type":"LoraLoaderModelOnly","inputs":{
+            "lora_name":"other/minimax_h3/style.safetensors","strength_model":0.85}}});
+        assert_eq!(c.submit(&graph, &json!({})).await.unwrap(), "accepted");
+        server.abort();
+    }
+
     /// 2026-11-14 有人回報：主頁圖生圖一律「LoadImage：Invalid image file: aw_image_….png」，文生圖、反推（本機 ONNX 讀檔）正常。
     /// 繪匣把圖存進自己認定的 ComfyUI\input，連到的 ComfyUI 讀的是別的 input → 第一次被打回來就上傳再送，之後先上傳
     #[tokio::test]
@@ -1359,6 +1422,19 @@ mod tests {
     fn moss_type_missing_is_not_a_missing_file() {
         let m = friendly("Prompt outputs failed validation；CLIPLoader: Value not in list: type: 'moss_image' not in (list of length 29)");
         assert!(m.contains("MOSS-Image 支援") && m.contains("update_comfyui.bat") && !m.contains("找不到選的模型"), "{m}");
+    }
+
+    #[test]
+    fn long_lora_list_without_inline_config() {
+        let mut graph = json!({"7":{"class_type":"LoraLoaderModelOnly","inputs":{"lora_name":"other/minimax_h3/style.safetensors"}}});
+        let mut r = json!({"node_errors":{"7":{"errors":[{"type":"value_not_in_list","extra_info":{
+            "input_name":"lora_name","received_value":"other/minimax_h3/style.safetensors","input_config":null}}]}}});
+        assert!(!fix_listed_names(&mut graph, &r));
+        let mut choices: Vec<_> = (0..75).map(|i| json!(format!("{i}.safetensors"))).collect();
+        choices.push(json!(r"other\minimax_h3\style.safetensors"));
+        fill_lora_choices(r["node_errors"]["7"]["errors"].as_array_mut().unwrap(), &choices);
+        assert!(fix_listed_names(&mut graph, &r));
+        assert_eq!(graph["7"]["inputs"]["lora_name"], choices[75]);
     }
 
     #[test]

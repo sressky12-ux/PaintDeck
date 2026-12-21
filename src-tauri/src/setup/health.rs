@@ -27,6 +27,9 @@ fn digest(name: &str) -> Option<&'static str> {
 
 pub(super) fn check_binary(dir: &Path) -> Result<(), String> {
     let build = probe_llama(dir);
+    if build == 0 {
+        return Err("無法啟動 llama-server 或讀取版本，請檢查引擎執行檔與相依 DLL".into());
+    }
     if build < LLAMA_MIN_BUILD {
         return Err(format!(
             "引擎未通過啟動測試（b{build}，至少需要 b{LLAMA_MIN_BUILD}）"
@@ -44,19 +47,19 @@ fn exchange(
 ) -> Result<(), String> {
     let old = bin.try_exists().map_err(|e| e.to_string())?;
     if old {
-        fs::rename(bin, backup).map_err(|e| format!("請先停止使用本機 AI。舊引擎仍在原處：{e}"))?;
+        crate::install_fs::rename(bin, backup).map_err(|e| format!("請先停止使用本機 AI。舊引擎仍在原處：{e}"))?;
     }
     let rollback = |reason: String| {
         if old {
-            if let Err(e) = fs::rename(backup, bin) {
+            if let Err(e) = crate::install_fs::rename(backup, bin) {
                 return format!("{reason}。回復失敗：{e}，原檔保留在 {}", backup.display());
             }
         }
         reason
     };
-    fs::rename(stage, bin).map_err(|e| rollback(e.to_string()))?;
+    crate::install_fs::rename(stage, bin).map_err(|e| rollback(e.to_string()))?;
     if let Err(e) = verify(bin) {
-        fs::rename(bin, stage)
+        crate::install_fs::rename(bin, stage)
             .map_err(|err| format!("{e}。無法移開新版：{err}，備份位置 {}", backup.display()))?;
         return Err(rollback(e));
     }
@@ -68,7 +71,8 @@ pub(super) fn activate(files: &[PathBuf], bin: &Path, cancel: &AtomicBool) -> Re
         let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let expected = digest(name).ok_or_else(|| format!("引擎清單缺少 {name} 的 SHA-256"))?;
         if sha256_file(file).map_err(|e| e.to_string())? != expected {
-            return Err(format!("{name} 驗證失敗，未變更原引擎"));
+            fs::remove_file(file).map_err(|e| format!("{name} 驗證失敗，無法清除損壞的快取：{e}"))?;
+            return Err(format!("{name} 驗證失敗，下次只補下載損壞的檔案，未變更原引擎"));
         }
     }
     let id = rand::random::<u64>();
@@ -161,6 +165,18 @@ mod tests {
         assert_eq!(probe_llama(&bin), LLAMA_BUILD);
         fs::remove_dir_all(bin.parent().unwrap()).unwrap();
     }
+    #[test]
+    fn bad_hash_only_discards_the_bad_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let bad = root.path().join("llama-b13171-bin-win-cuda-12.4-x64.zip");
+        let other = root.path().join("cudart-llama-bin-win-cuda-12.4-x64.zip");
+        fs::write(&bad, b"broken").unwrap();
+        fs::write(&other, b"unrelated").unwrap();
+        assert!(activate(&[bad.clone(), other.clone()], &root.path().join("bin"), &AtomicBool::new(false)).is_err());
+        assert!(!bad.exists());
+        assert!(other.is_file());
+    }
+
     #[test]
     fn activation_restores_old_binary_on_failure() {
         let root = std::env::temp_dir().join(format!("paintdeck-swap-{}", rand::random::<u64>()));

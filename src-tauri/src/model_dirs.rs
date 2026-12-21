@@ -415,7 +415,7 @@ pub fn save_checked(data: &Path, comfyui: &Path, dirs: Vec<Dir>) -> Result<(Vec<
     let body = serde_json::to_vec_pretty(&json!({"dirs": out})).map_err(|e| e.to_string())?;
     let tmp = file(data).with_extension("json.tmp");
     std::fs::write(&tmp, body)
-        .and_then(|_| std::fs::rename(&tmp, file(data)))
+        .and_then(|_| crate::install_fs::rename(&tmp, file(data)))
         .map_err(|e| format!("存 {} 失敗：{e}", file(data).display()))?;
     write_yaml(comfyui, &out)?;
     *EXTRA.write().unwrap_or_else(|e| e.into_inner()) = out.clone();

@@ -21,6 +21,13 @@
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/addons/" } }
 </script>
+<link rel="stylesheet" href="/static/css/aw-studio.css?rev=2214">
+<link rel="stylesheet" href="/static/css/aw-pages.css?rev=2214">
+<link rel="stylesheet" href="/static/css/aw-polish.css?rev=2214">
+<script src="/static/js/aw-theme.js"></script>
+<link rel="stylesheet" href="/static/css/transport.css?v=1">
+<link rel="stylesheet" href="/static/css/source-deck.css?v=1">
+<link rel="stylesheet" href="/static/css/stations.css?v=1">
 </head>
 <body>
 <!-- 版面：一台 80 年代的「生圖工作站」（設計稿第 6 版，design\cassette.html）。
@@ -146,10 +153,9 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p><strong>本機影片</strong>：導演台可直接分析工作流、選底模、補件與開拍。均衡模式會先保留初稿，再進行兩倍放大。</p>
-        <p><strong>漫畫助手</strong>會優先使用 API 頁指定的漫畫台連線。送出前可查看模型，手動選擇會保留。</p>
-        <p><strong>導演台</strong>新增 H3 提示詞指南與八篇範例。拍攝前會確認生圖佇列，重開後可繼續放大初稿。</p>
-        <p>修復圖庫關閉鍵位置，Windows 啟動時會避開系統保留的連接埠。</p>
+        <p>工作台新增深淺雙主題、雙圖比較及創作分支，可切回分欄布局。</p>
+        <p>Krea 2 支援角色、場景和服裝參考。拖曳縮圖可排序，滑桿可分別調整強度。</p>
+        <p>修正 Windows 本機 H3 讀取 LoRA 路徑、Tela INT4 掛載 LoRA，以及安裝時的檔案占用問題。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -1615,19 +1621,29 @@
       <div id="nodesBox"></div>
     </section>
     <section class="box" id="setTavern" data-group="net">
-      <label>接 SillyTavern（酒館）生圖</label>
-      <div class="muted sm">繪匣可以假裝成 Stable Diffusion WebUI（A1111），在酒館聊天時叫繪匣畫插圖。酒館要跟繪匣裝在同一台電腦（別台電腦連不進來）。</div>
-      <ol class="st-steps sm">
-        <li>繪匣保持開著。</li>
-        <li>酒館上方點拼圖圖示（Extensions），打開「Image Generation」。</li>
-        <li>Source 選「Stable Diffusion WebUI (AUTOMATIC1111)」。</li>
-        <li>URL 填下面的網址，按 Connect。</li>
-        <li>Model 下拉選一顆模型。只會列出 Anima、Qwen 2.1、MOSS 這三家，一定要自己選一顆。</li>
-        <li>步數和 CFG 要照模型改：Anima Turbo 用 8 步、CFG 1。酒館預設會送 20 步、CFG 7，Turbo 模型會畫得又慢又糊。Sampler、Scheduler 選 Automatic 就是照模型預設。</li>
-        <li>出圖：聊天欄打 <code translate="no">/sd 1girl, smile</code>，或從魔杖選單按「Generate Image」。</li>
-      </ol>
-      <div class="row gap"><code id="tavernUrl" translate="no"></code><button class="akey" id="tavernCopy" type="button">複製網址</button><button class="akey" id="tavernTest" type="button">檢查接口</button></div>
-      <div class="muted sm">提示詞裡寫 <code translate="no">&lt;lora:名稱:強度&gt;</code> 會換成繪匣的 LoRA：名稱寫檔名（不用副檔名、大小寫和底線空白都不用管）或 LoRA 庫裡取的標題都行，最穩的是寫在酒館的 Common prompt prefix（LLM 寫的提示詞會被酒館拿掉中文和符號）。找不到、跟模型家族不合的 LoRA 會略過，繪匣這邊會跳提醒。畫好的圖也會存進繪匣的圖庫。目前只能文生圖，酒館的圖生圖、放大用不了。</div>
+      <label>接 SillyTavern（酒館）與智繪姬（st-chatu8）生圖</label>
+      <div class="muted sm">繪匣提供 Stable Diffusion WebUI（A1111）相容接口並支援本機跨埠瀏覽器直連，支援 Anima、Qwen 2.1、MOSS、Krea 2、H3 Image、SDXL 全部內建模型。酒館須與繪匣裝在同一台電腦（外網連不進來）。</div>
+      <div class="row gap"><code id="tavernUrl" translate="no"></code><button class="akey" id="tavernCopy" type="button">複製網址</button><button class="akey" id="tavernTest" type="button">檢查接口（模型＋LoRA）</button></div>
+      <details open style="margin-top:8px">
+        <summary class="sm"><b>接智繪姬（st-chatu8）</b>（推薦：瀏覽器直連可抓 LoRA 清單）</summary>
+        <ol class="st-steps sm">
+          <li>繪匣保持開著；智繪姬「主要設置」→ 模式選 <b>SD</b>、客戶端選 <b>瀏覽器</b>（直連才抓得到 LoRA）。</li>
+          <li>切到智繪姬「SD」頁 → API 地址貼上上面的網址、身份驗證留空，按 <b>「連接刷新數據」</b>。</li>
+          <li>在「模型」下拉選一顆模型；採樣方法、調度器選 <b>Automatic</b>（照繪匣預設）。</li>
+          <li>採樣步數與 CFG 縮放填 <b>0</b> 就會自動套用所選模型的最佳預設（例如 Anima Turbo 自動 8 步 CFG 1）；也可手動指定數值。</li>
+          <li>展開智繪姬「固定提示詞」即可從 <b>添加 LORA</b> 直接挑選繪匣裡的 LoRA。</li>
+        </ol>
+      </details>
+      <details style="margin-top:6px">
+        <summary class="sm">接酒館內建「Image Generation」</summary>
+        <ol class="st-steps sm">
+          <li>酒館上方點拼圖圖示（Extensions），打開「Image Generation」。</li>
+          <li>Source 選「Stable Diffusion WebUI (AUTOMATIC1111)」，URL 貼上面的網址並按 Connect。</li>
+          <li>Model 選一顆模型；Anima Turbo 步數改 8、CFG 改 1，Sampler／Scheduler 選 Automatic。</li>
+          <li>聊天欄打 <code translate="no">/sd 1girl, smile</code>，或從魔杖選單按「Generate Image」。</li>
+        </ol>
+      </details>
+      <div class="muted sm">提示詞裡寫 <code translate="no">&lt;lora:名稱:強度&gt;</code> 會自動換成繪匣的 LoRA（檔名不含副檔名、大小寫底線空白不拘，或寫 LoRA 庫標題都認）。找不到或跟模型家族不合的 LoRA 會略過，繪匣會跳提醒；畫好的圖會自動存進繪匣圖庫。</div>
     </section>
     <section class="box" data-group="model">
       <label class="check"><input type="checkbox" id="setBlur"> Civitai 預覽圖的成人內容先模糊（滑過才顯示）</label>
@@ -2682,7 +2698,7 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <input type="file" id="filePick" accept="image/*" hidden>
-<script type="module" src="/static/js/main.js"></script>
+<script type="module" src="/static/js/main.js?rev=2312"></script>
 <div class="modal" id="updateModal" hidden>
   <div class="dialog" style="width:min(680px,94vw)">
     <div class="row between"><b>更新程式</b><button type="button" class="akey" data-close>關閉</button></div>

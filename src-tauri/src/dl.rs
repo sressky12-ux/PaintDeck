@@ -144,7 +144,7 @@ pub(crate) async fn fetch_inner(job:&Job<'_>,dest:Dest<'_>,progress:&mut Progres
                 if d.is_file() {
                     let _ = tokio::fs::remove_file(&d).await;
                 }
-                tokio::fs::rename(&part, &d).await.map_err(|e| format!("改名失敗：{e}"))?;
+                crate::install_fs::publish(&part, &d).await.map_err(|e| format!("改名失敗：{e}"))?;
                 net::used(&urls[which]);
                 return Ok(d);
             }

@@ -69,6 +69,7 @@ function globalKeys(e) {
 async function poll() {
   try { sys = await api("/api/system"); } catch { sys = null; }
   paint();
+  document.dispatchEvent(new CustomEvent('aw:sensors',{detail:sys}));
   comfyNote();
   if (!F("sysPop").hidden) renderPop();
 }

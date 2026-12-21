@@ -33,8 +33,8 @@ def check_film_payload(payload):
     ui = payload / "ui"
     for old in ("director", "shotsheet", "h3", "h3chain", "videostage"):
         check(not (ui / "js" / (old + ".js")).exists(), "Obsolete film interface: " + old)
-    for name in ("film.html", "css/film.css", "js/film/main.js", "js/film/tracks.js", "js/film/finish.js", "js/film/directing.js", "js/film/retakes.js", "js/film/workspace.js", "css/workspace.css", "css/director.css", "js/film/multitrack.js",
-                 "js/film/track-view.js", "css/track-view.css", "js/film/recipe.js",
+    for name in ("film.html", "css/film.css", "js/film/main.js", "js/film/shoot.js", "js/film/tracks.js", "js/film/finish.js", "js/film/directing.js", "js/film/retakes.js", "js/film/workspace.js", "css/workspace.css", "css/director.css", "js/film/multitrack.js",
+                 "js/film/track-view.js", "js/film/track-math.js", "js/film/track-media.js", "css/track-view.css", "js/film/recipe.js",
                  "js/film/beats.js", "js/film/local.js", "js/film/project.js", "js/film/archive.js", "js/film/tela-setup.js",
                  "js/gallery/grid.js", "js/gallery/cull.js", "js/gallery/survey.js", "js/gallery/sidebar.js", "js/gallery/inspector.js",
                  "posewear/canvas.js", "posewear/compare.js", "posewear/board-export.js", "posewear/studio-styles.webp"):

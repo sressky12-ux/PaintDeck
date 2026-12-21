@@ -8,9 +8,9 @@ const caps = { installed:true, adapters:["v3"], modes:["cs"] };
 
 function panel(family = "anima", count = 1) {
   const fields = {}, requests = [], timers = [];
-  const F = id => fields[id] ??= { previousElementSibling:{}, replaceChildren(...items) { this.items = items; }, append() {} };
+  const F = id => fields[id] ??= { classList:{toggle(){}}, previousElementSibling:{}, replaceChildren(...items) { this.items = items; }, append() {} };
   const ctx = vm.createContext({
-    F, S:{ mode:"img2img", family }, fam:() => ctx.S.family, isTurboModel:() => false,
+    portrait:{defaults:{}}, F, S:{ mode:"img2img", family }, fam:() => ctx.S.family, isTurboModel:() => false,
     refs:{ get:() => Array(count), syncView(){} }, el:(_, o, label) => label, $$:() => [],
     api:url => new Promise((resolve, reject) => requests.push({ url, resolve, reject })),
     setTimeout:fn => timers.push(fn)

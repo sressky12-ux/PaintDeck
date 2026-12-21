@@ -1,6 +1,24 @@
 // 單鏡直接走影片台的 board 引擎，保留兩段式省記憶體；長片才需要 AV latent 交棒。
 import { settings } from "./recipe.js";
 import { checkRefs, referencePrompt, motionCount } from "./continuity.js";
+// Persisted shots may come from Tela or another OS. Keep the exact name
+// advertised by the target ComfyUI, including directory separators.
+function localLoras(loras, caps) {
+  const names = new Set([...(caps.loras || []), ...(caps.h3_loras || [])]);
+  const key = name => name.replace(/\\/g, "/");
+  const byPath = new Map();
+  for (const name of names) {
+    const k = key(name);
+    byPath.set(k, byPath.has(k) ? null : name);
+  }
+  const seen = new Set();
+  return loras.flatMap(({ name, strength }) => {
+    const actual = names.has(name) ? name : byPath.get(key(name)) || name;
+    if (seen.has(actual)) return [];
+    seen.add(actual);
+    return [{ name: actual, strength }];
+  });
+}
 export function localRequest(chain, capabilities, ticket, accelerate, shot = null, motion = []) {
   const s = chain.segments[0];
   const items = [];
@@ -39,7 +57,7 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
     if (!capabilities.motion_native) throw Error("目前後端未支援沿用原片尺寸");
     params.motion_native = true;
   }
-  if (cfg.loras.length) params.loras = cfg.loras.map(({ name, strength }) => ({ name, strength }));
+  if (cfg.loras.length) params.loras = localLoras(cfg.loras, capabilities);
   if (cfg.h3Model) params.model=cfg.h3Model;
   else if (capabilities.pick) params.model = capabilities.pick;
   if (capabilities.chunk) params.ff_chunks = 8;

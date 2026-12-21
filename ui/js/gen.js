@@ -10,6 +10,9 @@ import * as mask from "./mask.js";
 import * as loras from "./loras.js";
 import * as tagger from "./tagger.js";
 import * as refs from "./refs.js";
+import * as portrait from "./portrait.js";
+import * as kref from "./krea-reference.js";
+import {selectRegion} from "./krea-region.js";
 import * as pe from "./pe.js";
 import * as viewsrc from "./viewsrc.js";
 import * as prompttabs from "./prompttabs.js";
@@ -183,6 +186,138 @@ function selectSnapProfile(family) {
   snapOwner = family;
 }
 
+let portraitOpen=false,referenceOpen=false,portraitRun=null;
+const kDefault={...portrait.defaults,mode:"redraw",power:1,scene:1,clothes:1,px:512,blend:"auto"};
+let kSettings={...kDefault};
+function kRestore(x){
+  kSettings={...kDefault};
+  if(!x||!Object.hasOwn(kref.modes,x.mode))return;
+  Object.assign(kSettings,portrait.config(x));
+  kSettings.mode=x.mode;
+  if(x.region?.file)kSettings.region=x.region;
+  for(const k of ["power","scene","clothes"])if([0.5,0.6,1,1.5,2,2.5,3].includes(x[k]))kSettings[k]=x[k];
+  if([384,512,768,1024].includes(x.px))kSettings.px=x.px;
+  if(["auto","identity","general","mix"].includes(x.blend))kSettings.blend=x.blend;
+}
+const kActive=()=>fam()==="krea2"&&S.mode==="img2img"&&kSettings.mode!=="redraw";
+function kSlots(){
+ const {mode}=kSettings;
+ if(mode==="angles")return ["正面","側面","另一角度（選填）"];
+ return mode==="compose"?["人物","場景","服裝","物件 1","物件 2","物件 3"]:mode==="sheet"?["人物","服裝（選填）"]:kref.modes[mode][1];
+}
+function drawKref(){
+ let panel=F("krefPanel");
+ if(!panel){
+   panel=el("div",{id:"krefPanel"});
+   F("refModeHint").before(panel);
+ }
+ F("page-gen").classList.toggle("aw-krea",fam()==="krea2");
+ panel.hidden=fam()!=="krea2"||S.mode!=="img2img";
+ if(panel.hidden)return;
+ const {mode}=kSettings;
+ const select=(key,label,values)=>el("label",{style:"display:inline-flex;white-space:nowrap;align-items:center;gap:6px;margin:3px 10px 4px 0"},label,
+    el("select",{"data-krea-key":key,style:"width:auto;max-width:100%", "aria-label":label,onchange:e=>{
+      kSettings[key]=["power","scene","clothes","px"].includes(key)?Number(e.target.value):e.target.value;
+      refs.render();save();
+    }},...Object.entries(values).map(([v,t])=>el("option",{value:v,selected:String(kSettings[key])===v},t))));
+ const row=el("div",{style:"display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:6px 0"},select("mode","圖片用途",Object.fromEntries(Object.entries(kref.modes).map(([k,v])=>[k,v[0]]))));
+ const presets=el("div",{class:"kr-presets"});
+ for(const [v,label] of [["redraw","重繪"],["identity","角色"],["scene","場景"],["outfit","服裝"],["compose","三圖合成"]]){
+   presets.append(el("button",{type:"button",class:"mx-key","aria-pressed":String(mode===v),title:kref.modes[v][0],onclick:()=>{
+     const picker=row.querySelector("select");picker.value=v;picker.dispatchEvent(new Event("change",{bubbles:true}));
+   }},label));
+ }
+ row.className="kr-use";
+ panel.replaceChildren(presets,row);
+ const tools=portrait.controls({
+    model:F("model").value,settings:kSettings,refs:refs.get,open:portraitOpen,
+    setOpen:v=>portraitOpen=v,change:()=>{drawKref();save()},
+    restore:(images,prefs,id)=>{
+      images[0].portraitId=id;
+      if(fam()!=="krea2")return;
+      const others=["outfit","scene","compose","sheet"].includes(kSettings.mode)?refs.get().slice(1):[];
+      if(others.length){
+        kRestore({...kSettings,...prefs,region:null});
+        refs.set([images[0],...others]);
+      }else{
+        kRestore({...kSettings,...prefs,mode:images.length>1?"angles":"identity",region:null});
+        refs.set(images);
+      }
+      save();
+    },
+    arrange:pair=>{kSettings.mode=pair.mode;refs.set(pair.items);save()}
+ });
+ if(!kActive()){panel.append(tools);return}
+ const advanced=el("details",{open:referenceOpen},el("summary",{style:"cursor:pointer"},"參考強度與配方"));
+ advanced.ontoggle=()=>{if(advanced.isConnected)referenceOpen=advanced.open};
+ const knobs=el("div",{style:"display:flex;align-items:center;gap:5px;flex-wrap:wrap"});
+ advanced.append(knobs);
+ if(mode!=="sheet"){
+  if(mode!=="edit")knobs.append(select("power","人物強度",{"0.5":"0.5","0.6":"0.6","1":"1.0","1.5":"1.5","2":"2.0","2.5":"2.5","3":"3.0"}));
+  if(["scene","compose","edit"].includes(mode))knobs.append(select("scene","原圖強度",{"0.5":"0.5","1":"1.0","1.5":"1.5","2":"2.0"}));
+  if(["outfit","compose"].includes(mode))knobs.append(select("clothes","服裝強度",{"0.5":"0.5","1":"1.0","1.5":"1.5","2":"2.0"}));
+  knobs.append(select("px","讀圖解析度",{384:"384",512:"512",768:"768",1024:"1024"}));
+ }
+ knobs.append(select("blend","配方",{auto:"自動",identity:"人物優先",general:"改圖優先",mix:"各半"}));
+ const notes=el("details",{},el("summary",{style:"cursor:pointer"},"安裝說明與使用條件"),
+   el("p",{},"需本機 GG Krea2 與 Krea 2 Edit V2 R64 權重。首次使用會在繪匣建立對應工作流。作者限個人非商業用途，商業用途請另洽作者。"),
+   el("a",{href:"/static/krea-reference.html",target:"_blank",rel:"noopener"},"查看安裝、參考圖順序及疑難排解"));
+ const hints={
+  angles:"請放同一人的正面和側面，第三張選填。正面維持身分，其他角度作為視覺參考。",
+  identity:"建議正臉、自然表情。若領口或舊衣跟著出現，請框選頭臉並寫清新衣的領口。",
+  scene:"場景會跟著重畫，物件位置可能移動。請寫出人物在場景中的位置。",
+  outfit:"平鋪服裝照最容易辨認。提示詞請寫出衣物顏色、款式與希望露出的範圍。",
+  compose:"背景、衣服和物件都會重新繪製。請在提示詞描述它們與人物的關係。",
+  edit:"用簡短指令說明改動，例如換衣服、修改背景。想換構圖請選角色重構。",
+  sheet:"建議正臉、自然表情。可另加服裝圖；輸出由節點決定比例，請檢查背面和側面。"
+ };
+ if(mode!=="edit"){
+  const first=refs.get()[0],selected=first&&first.name===kSettings.region?.file;
+  const crop=el("button",{type:"button",class:"akey sm",disabled:!first,title:"先放入人物圖，再框住頭髮、臉和少量肩膀",onclick:()=>{
+    selectRegion(first,kSettings.region,rect=>{kSettings.region=rect;drawKref();save()});
+  }},selected?"已框選 · 調整":"框選人物");
+  row.append(crop);
+ }
+ const assist=el("details",{style:"margin:6px 0"},
+   el("summary",{style:"cursor:pointer;color:var(--a-warn)"},"提示詞補強 · 點選後加入正向提示詞"));
+ const chips=el("div",{style:"display:flex;gap:5px;flex-wrap:wrap;margin:8px 0"});
+ const undo=el("button",{type:"button",class:"akey sm",disabled:true},"撤回加入");
+ const stack=[];
+ function update(text){
+   const field=F("prompt");field.value=text;
+   field.dispatchEvent(new Event("input",{bubbles:true}));save();
+ }
+ for(const [label,fragment] of Object.entries(kref.cues)){
+   chips.append(el("button",{type:"button",class:"akey sm",title:fragment,onclick:()=>{
+     const before=F("prompt").value,after=kref.insertCue(before,label);
+     if(before===after)return toast("這句已在提示詞中");
+     stack.push({before,after});undo.disabled=false;update(after);
+   }},label));
+ }
+ undo.onclick=()=>{
+   const last=stack.at(-1);
+   if(!last||F("prompt").value!==last.after)return toast("提示詞已手動改過，保留目前內容");
+   stack.pop();undo.disabled=!stack.length;update(last.before);
+ };
+ chips.append(undo);assist.append(chips);
+ const status=el("span",{role:"status"});
+ const check=el("button",{type:"button",class:"akey sm",onclick:async()=>{
+   check.disabled=true;status.textContent="檢查中…";
+   try{
+     const opts={...kSettings,region:null},size=kref.modes[mode][1].length;
+     const sample=Array.from({length:size},()=>({name:"probe.png"}));
+     await kref.prepare(api,{model:F("model").value,width:640,height:640},opts,sample);
+     status.textContent="目前配方的節點與模型檔已就緒";
+   }catch(e){status.textContent=e.message}
+   finally{check.disabled=false}
+ }},"檢查配方");
+ panel.append(tools,advanced,el("div",{class:"muted sm",style:"line-height:1.6;margin:4px 0"},hints[mode]),assist,
+   el("div",{style:"display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0"},check,status,notes));
+ if(portraitRun)portrait.scores(panel,portraitRun,rec=>{portraitRun.manual=true;viewsrc.select(rec)});
+ F("refEngine").textContent="GG Krea2";
+ F("refModeHint").textContent="依序放入 "+kref.modes[mode][1].join(" → ")+(mode==="sheet"?"，可再加服裝圖。尺寸依總像素調整。":mode==="compose"?"，還可加 3 張物件圖。":mode==="angles"?"，第三張選填。":"。")+"拖曳可調順序。";
+ F("refAdvanced").hidden=true;
+}
 function syncSnapPanel() {
   selectSnapProfile(fam());
   const active = snapActive();
@@ -198,6 +333,7 @@ function syncSnapPanel() {
     : native ? "點圖片編號插入提示詞，拖曳可排序。" : "只使用第一張，其餘圖片保留。";
   F("refAdvanced").hidden = !active && !native;
   F("refQuickTools").hidden = !n;
+  drawKref();
   F("snapPanel").hidden = !active;
   if (!active) {
     F("snapStatus").hidden = true;
@@ -503,6 +639,7 @@ export function init() {
     snapSettings.fidelity = +e.target.value; F("snapFidelityOut").textContent = e.target.value; save();
   };
   refs.init({
+    kreaSlots:kSlots,
     snapMode: () => snapActive() && (fam() === "moss" ? "char" : snapSettings.mode || "cs"),
     active: () => S.mode === "img2img",
     onAdjust: () => { if (snapActive() && snapSettings.two_characters) drawSnapControls(); },
@@ -826,7 +963,7 @@ function fillModels(m) {
     for (const x of items) og.append(el("option", { value: x }, isGguf(x) ? "GGUF · " + x : x.replace(/\.safetensors$/, "")));
     sel.append(og);
   }
-  const flows = m.image_workflows || [];
+  const flows = (m.image_workflows || []).filter(w=>!/^PD-K2-v1-(identity|scene|outfit|compose|edit|sheet)-/.test(w.name));
   if (flows.length) sel.append(el("optgroup", { label: "⚙ 生圖工作流" }, ...flows.map((w) => el("option", { value: w.id, title: (w.modes || []).map((m) => modeName[m] || m).join("、") }, "⚙ " + w.name))));
   if ([...sel.options].some((o) => o.value === want)) sel.value = want;
   else if (had && sel.options.length) {
@@ -1410,10 +1547,10 @@ function syncWf() {
   }
   // 匯出成 ComfyUI 工作流：只有工作流組也有的那幾種模式匯得出來（匯回去才有地方放）
   const em = effectiveMode();
-  const eb = F("exportGraph"), canExp = ["txt2img", "img2img", "inpaint", "upscale", "multiref"].includes(em);
+  const eb = F("exportGraph"), canExp = !kActive() && ["txt2img", "img2img", "inpaint", "upscale", "multiref"].includes(em);
   if (eb.dataset.t0 === undefined) eb.dataset.t0 = eb.title;
   eb.disabled = !canExp;
-  eb.title = canExp ? eb.dataset.t0 : "這個功能沒辦法匯出成工作流（可以匯出的：文生圖、圖生圖／改圖、局部重繪、放大）";
+  eb.title = kActive()?"請到設定的生圖工作流匯出 Krea 2 參考配方":canExp ? eb.dataset.t0 : "這個功能沒辦法匯出成工作流（可以匯出的：文生圖、圖生圖／改圖、局部重繪、放大）";
   if (wf && w && w.modes.length && !wfHas(S.mode)) {
     const old = S.mode;
     const target = w.modes[0] === "multiref" ? "img2img" : w.modes[0];
@@ -1493,7 +1630,7 @@ function layCount() {
 // 畫布比例：圖生圖自動尺寸跟輸入圖，其他照寬高
 function layAspect() {
   if (!lay) return;
-  const auto = S.mode === "img2img" && F("autoSize").checked && S.init?.width;
+  const auto = S.mode === "img2img" && !kActive() && F("autoSize").checked && S.init?.width;
   lay.setAspect(auto ? S.init.width : +F("width").value, auto ? S.init.height : +F("height").value);
 }
 
@@ -1502,8 +1639,8 @@ function familyUI() {
   const mm = fam() === "mmimage", q = fam() === "qwen21", noLllite = fam() !== "anima";
   const multi = refs.isMultiFamily(fam());
   syncSnapPanel();
-  const multiActive = snapActive() || (S.mode === "img2img" && multi && refs.get().length >= 2);
-  F("autoSizeRow").hidden = S.mode !== "img2img" || snapActive();
+  const multiActive = kActive() || snapActive() || (S.mode === "img2img" && multi && refs.get().length >= 2);
+  F("autoSizeRow").hidden = S.mode !== "img2img" || snapActive() || kActive();
   F("negDetails").hidden = mm;
   prompttabs.refresh();
   F("mmOptions").hidden = !mm;
@@ -1514,7 +1651,7 @@ function familyUI() {
   F("refPixels").previousElementSibling.hidden = mm || !multi;
   const rme = F("refMultiExtra");
   if (rme) rme.hidden = !multi || SNAP_FAMS.includes(fam());
-  F("refFamilyWarn").hidden = multi || S.mode !== "img2img" || refs.get().length < 2;
+  F("refFamilyWarn").hidden = kActive() || multi || S.mode !== "img2img" || refs.get().length < 2;
   if (F("refSwitchModel")) {
     const missing = !familyModel("qwen21");
     F("refSwitchModel").hidden = missing && !!S.remoteModels;
@@ -1532,7 +1669,7 @@ function familyUI() {
   for (const id of ["ctrlTypeWrap", "ctrlPreWrap", "ctrlInvertRow"]) F(id).hidden = mossCtl;
   F("ctrlMossRow").hidden = !mossCtl;
   F("hiresBox").hidden = mm || fam() === "custom" || !(S.mode === "txt2img" || (S.mode === "img2img" && !multiActive));
-  if (F("steppeBox")) F("steppeBox").hidden = !["anima", "qwen21", "krea2", "moss"].includes(fam()) || !["txt2img", "img2img", "multiref"].includes(S.mode);
+  if (F("steppeBox")) F("steppeBox").hidden = kActive() || !["anima", "qwen21", "krea2", "moss"].includes(fam()) || !["txt2img", "img2img", "multiref"].includes(S.mode);
   if (F("artistMixerBox")) F("artistMixerBox").hidden = fam() !== "anima" || !["txt2img", "img2img", "inpaint", "outpaint"].includes(S.mode);
   F("ipMethodRow").hidden = noLllite;
   // 工作流組：寬高只有文生圖照生成頁；遮罩擴張／柔化、放大模型這些都在工作流裡（「工作流參數」改），生成頁這幾塊沒作用就藏起來
@@ -1656,7 +1793,7 @@ function opPreview() {
 }
 
 function syncSize() {
-  const auto = S.mode === "img2img" && !snapActive() && F("autoSize").checked;
+  const auto = S.mode === "img2img" && !snapActive() && !kActive() && F("autoSize").checked;
   const mm = fam() === "mmimage";
   F("mmCanvas").hidden = !mm || auto;
   F("sizeInputs").hidden = mm || auto;
@@ -1808,6 +1945,9 @@ function renderLoras() {
           loraGroups?.update();
           save();
         }})));
+    const cover=document.createElement("span");
+    cover.className="aw-cover";cover.dataset.channel=String(i+1).padStart(2,"0");
+    cover.append(loras.miniPreview(meta[l.name]||l));row.append(cover);
     loras.hoverPreview(row.querySelector(".nmw"), meta[l.name]);
     box.append(row);
   });
@@ -2086,12 +2226,13 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
 const pendingSel = {};
 
 function collectForm() {
-  const f = { stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, snapOwner, snapProfiles: { ...snapProfiles }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
+  const f = { kreaReference:{...kSettings}, stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, snapOwner, snapProfiles: { ...snapProfiles }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
   for (const id of FORM_IDS) { const e = F(id); f[id] = e.type === "checkbox" ? e.checked : (id in pendingSel ? pendingSel[id] : e.value); }
   return f;
 }
 
 function applyForm(f) {
+  kRestore(f.kreaReference);
   stages = stageFields(f.stages || f.recipe?.params?.strip);
   samplerSpecified = f.samplerSpecified || { steps: f.steps != null, cfg: f.cfg != null };
   for (const id of FORM_IDS) {
@@ -2156,6 +2297,10 @@ function defTurbo() {
 }
 
 export function applyParams(p, withMode = true) {
+  if(p&&withMode){
+    kRestore(p.krea_reference);
+    if(p.krea_reference?.model)p={...p,model:p.krea_reference.model,mode:"multiref"};
+  }
   if (!p) return toast("這張圖沒有可用的生成參數", "err");
   // 選單沒有這個值（別台電腦、別的軟體的取樣器）就維持目前的，不要變成空白
   const set = (id, v) => {
@@ -2257,6 +2402,10 @@ export function applyParams(p, withMode = true) {
 
 // ---------------------------------------------------------------- 提示詞庫的整套設定
 // 表單用來還原編輯狀態，params 是 AI 可直接解讀的有效工作流參數。
+// Snapshot with the same validation and rollback path used by the existing recipe editor.
+export const captureDeckBranch = () => recipeForm();
+export function restoreDeckBranch(form) { applyLibSet(structuredClone(form),true); }
+
 function recipeForm() {
   return structuredClone({...collectForm(), mask:S.mask, sheetRef:S.sheetRef||null});
 }
@@ -2436,6 +2585,10 @@ async function generate() {
   if (warning && !confirm(warning)) return;
   refreshGenNode();  // 排隊數隨時在變：按生成前先更新一次（不用等）
   if (F("genBtn").disabled) return;  // 連按兩下：第一下還在等狀態、等 AI 改寫
+  if(kActive()){
+    try{kref.plan(kSettings.mode,kSettings.blend,refs.get().length)}
+    catch(e){return toast(e.message,"err")}
+  }
   if (!app.state) {  // 剛打開網頁、狀態還沒讀到
     F("genBtn").disabled = true;
     try { await app.refreshState(); } finally { F("genBtn").disabled = false; }
@@ -2512,12 +2665,37 @@ async function generate() {
   const btn = F("genBtn");
   btn.disabled = true;
   try {
-    const q = { ...p, prompt: full(p.prompt) };
+    let q = { ...p, prompt: full(p.prompt) };
+    if(kActive()){
+      if(S.remoteModels)throw Error("Krea 2 參考工作流目前僅支援本機 ComfyUI");
+      if(q.loras?.some(l=>Object.values(kref.weights).includes(l.name)))throw Error("編輯權重會自動載入，請從一般 LoRA 列移除重複項目");
+      q=await kref.prepare(api,q,{...kSettings},refs.get().slice());
+    }
     // 「送到」下拉在看的節點（顯示中才有值）：沒給＝後端自動分配
     const nodeWrap = F("genNodeWrap");
     if (nodeWrap && !nodeWrap.hidden && F("genNode").value) q.node = F("genNode").value;
-    const r = await api("/api/generate", { json: { params: q, count } });
-    for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
+    if(q.krea_reference){
+      if(q.node&&q.node!=="main")throw Error("請將「送到」設為主機");
+      q.node="main";
+    }
+    const ticket=q.krea_reference&&q.wf_overrides?.["44.ticket"];
+    const requests=portrait.variations(q,count);
+    const r={jobs:[]};
+    if(requests){
+      try{
+        for(const params of requests){
+          const response=await api("/api/generate",{json:{params,count:1}});
+          r.jobs.push(...response.jobs);
+        }
+      }catch(e){
+        if(!r.jobs.length)throw e;
+        toast("已送出 "+r.jobs.length+" 張，其餘未送出："+e.message,"err");
+      }
+    }else Object.assign(r,await api("/api/generate",{json:{params:q,count}}));
+    const run=(ticket||requests)?{ticket,rows:[],total:r.jobs.length,sourceRevision,manual:false,
+      asset:refs.get()[0]?.portraitId,model:p.model,prefs:portrait.profile(q.krea_reference),retry:!requests&&q.krea_reference.retry,threshold:q.krea_reference.threshold,request:q}:null;
+    if(q.krea_reference){portraitRun=run;drawKref()}else portraitRun=null;
+    for(const [i,j] of r.jobs.entries())S.pending.set(j.job,{seed:j.seed,sourceRevision,run,ticket:requests?.[i]?.wf_overrides?.["44.ticket"]||ticket,index:i+1});
     S.lastSeed = r.jobs[0]?.seed;
     if (r.jobs[0]?.job) globalThis.document?.dispatchEvent(new CustomEvent("paintdeck:submitted", { detail: r.jobs[0].job }));
     renderStrip();
@@ -2563,11 +2741,47 @@ export function onPreview(blob) {
   F("viewEmpty").hidden = true;
 }
 
+async function experienceResult(meta,rec){
+  const run=meta.run;
+  if(!run||run!==portraitRun)return;
+  let report=null;
+  try{
+    if(meta.ticket){
+      const url="/input/pd-result-"+meta.ticket+"-"+meta.seed+".json";
+      const resp=await fetch(url,{cache:"no-store",signal:AbortSignal.timeout(8000)});
+      if(resp.ok)report=await resp.json();
+    }
+  }catch(e){console.warn("無法取得成品評分",e.message)}
+  if(run!==portraitRun||run.rows.some(r=>r.index===meta.index))return;
+  run.rows.push({index:meta.index,report,rec});
+  const retry=portrait.recovery(run);
+  if(retry&&kActive()&&run.sourceRevision===viewsrc.inputRevision()){
+    run.tried=true;
+    try{
+      await new Promise(resolve=>setTimeout(resolve,650));
+      const status=await api("/api/jobs");
+      if(!status.running&&!status.jobs.some(x=>["queued","running"].includes(x.status))&&portraitRun===run&&kActive()&&!run.manual&&run.sourceRevision===viewsrc.inputRevision()){
+        const res=await api("/api/generate",{json:{params:retry,count:1}});
+        const j=res.jobs[0];
+        run.total++;run.extra=true;
+        S.pending.set(j.job,{seed:j.seed,sourceRevision:run.sourceRevision,run,index:run.total,ticket:retry.wf_overrides["44.ticket"]});
+        toast("臉部相似度低於門檻，補抽一張");
+      }
+    }catch(e){toast("未能補抽："+e.message,"err")}
+  }
+  if(run.rows.length===run.total)portrait.rememberTop(run);
+  if(kActive())drawKref();
+  if(run.rows.length===run.total&&!run.manual&&kActive()&&followStrip()&&run.sourceRevision===viewsrc.inputRevision()){
+    const winner=portrait.best(run.rows);
+    if(winner)viewsrc.select(winner.rec);
+  }
+}
 export function onImage(job, rec) {
   if (!S.pending.has(job)) return;  // 只收從生成頁送出的圖；助手、導演台、漫畫台的圖不要混進幻燈片
+  void experienceResult(S.pending.get(job),rec);
   S.results.unshift(rec);
   if (S.results.length > 200) S.results.pop();
-  if (followStrip()) viewsrc.onResult(rec, S.pending.get(job).sourceRevision);
+  if (followStrip()&&!S.pending.get(job).run?.manual) viewsrc.onResult(rec, S.pending.get(job).sourceRevision);
   renderStrip();
 }
 
@@ -2583,6 +2797,7 @@ export async function reconcile() {
   for (const id of [...S.pending.keys()]) {
     const j = by.get(id);
     if (j && (j.status === "queued" || j.status === "running")) continue;
+    if(j?.status==="done"&&j.images?.[0]?.id&&S.pending.get(id)?.run)void experienceResult(S.pending.get(id),j.images[0]);
     S.pending.delete(id);
     gone++;
     if (id === S.running) S.running = null;
@@ -2595,6 +2810,11 @@ export async function reconcile() {
 
 export function onFinish(m) {
   if (!S.pending.has(m.job)) return;
+  const meta=S.pending.get(m.job);
+  if(meta?.run&&m.status!=="done"&&m.status!=="success"&&meta.run===portraitRun&&["error","cancelled","canceled"].includes(m.status)){
+    meta.run.total=Math.max(0,meta.run.total-1);meta.run.retry=false;
+    if(kActive())drawKref();
+  }
   S.pending.delete(m.job);
   if (m.job === S.running) { S.running = null; F("liveBadge").hidden = true; }
   if (m.status === "error") toast("生成失敗：" + (m.error || "沒有收到原因：點狀態列的系統狀態看看，或看資料夾裡的 data\\logs\\comfyui.log 最後幾行"), "err");

@@ -69,6 +69,9 @@ pub fn friendly_error(e: &str) -> String {
     if l.contains("out of memory") || l.contains("outofmemory") || l.contains("allocation on device") {
         return format!("顯存不夠：改成「標準」或「快速」畫質、縮短秒數，或換 RTX PRO 6000 96GB 的卡（原始訊息：{}）", short(e));
     }
+    if l.contains("value not in list") && l.contains("lora_name") {
+        return format!("目前的 ComfyUI 找不到影片 LoRA，請重新整理並核對子資料夾與檔名（{}）", short(e));
+    }
     if l.contains("value not in list") && (l.contains("h3") || l.contains("10eros") || l.contains("minimax")) {
         return format!("雲端或本機沒有這個 H3 模型或 LoRA：雲端的話到「雲端設定」勾 H3 影片包（進階玩法要勾 H3 進階包）再開機（原始訊息：{}）", short(e));
     }

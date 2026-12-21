@@ -22,18 +22,28 @@ const DEFAULT_PARTS = ["gallery", "uploads", "presets"];
 // 這個瀏覽器記住的東西（localStorage 前綴 aw_）
 const BROWSER_KEYS = ["form", "pe", "recent", "snippets", "snippetsMoved", "libView", "theme", "galFilters", "notify", "fontScale"];  // 介面語言（lang）恢復原廠也保留
 
-// 設定頁「接 SillyTavern」：酒館要填的網址（就是繪匣自己的網址）、複製、檢查 A1111 相容接口（api_sdapi.rs）
+// 設定頁「接 SillyTavern／智繪姬 st-chatu8」：酒館要填的網址（就是繪匣自己的網址）、複製、檢查 A1111 相容接口（api_sdapi.rs）
 function mountTavern() {
   const url = location.protocol === "http:" ? location.origin : "http://127.0.0.1:8190";
   $("#tavernUrl").textContent = url;
-  $("#tavernCopy").onclick = async () => { await copyText(url); toast("網址複製好了，貼到酒館的 URL 欄", "ok"); };
+  $("#tavernCopy").onclick = async () => { await copyText(url); toast("網址複製好了，貼到酒館或智繪姬的 SD API 地址", "ok"); };
   $("#tavernTest").onclick = async () => {
     const b = $("#tavernTest");
     b.disabled = true;
     try {
-      const list = await api("/sdapi/v1/sd-models", { timeout: 30000 });
-      if (!list?.length) toast("接口正常，但沒有能用的模型：酒館只會列 Anima、Qwen 2.1、MOSS 的模型", "err");
-      else toast(`接口正常，酒館看得到 ${list.length} 顆模型`, "ok");
+      const [models, loras, samplers, schedulers, opts] = await Promise.all([
+        api("/sdapi/v1/sd-models", { timeout: 30000 }),
+        api("/sdapi/v1/loras", { timeout: 30000 }).catch(() => []),
+        api("/sdapi/v1/samplers", { timeout: 30000 }),
+        api("/sdapi/v1/schedulers", { timeout: 30000 }),
+        api("/sdapi/v1/options", { timeout: 30000 }),
+      ]);
+      if (!models?.length) {
+        toast("接口正常，但沒有可用的內建生圖模型（Anima、Qwen 2.1、MOSS、Krea 2、H3 Image、SDXL）", "err");
+      } else {
+        const cur = opts?.sd_model_checkpoint ? `，預設模型 ${opts.sd_model_checkpoint}` : "";
+        toast(`接口正常（支援智繪姬直連）：${models.length} 顆模型、${loras?.length || 0} 顆 LoRA、${samplers?.length || 0} 種取樣器、${schedulers?.length || 0} 種調度器${cur}`, "ok");
+      }
     } catch (e) { toast("接口沒有回應：" + e.message, "err"); }
     finally { b.disabled = false; }
   };

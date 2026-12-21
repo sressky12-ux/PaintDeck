@@ -19,7 +19,6 @@ use super::api_agent_tools::{family_defaults, match_family, match_model};
 use super::{api_gallery, api_gen, bad, internal, ok, ApiError, ApiResult, Body, Shared};
 use crate::director::tx;
 use crate::families;
-use crate::py::truthy;
 use crate::settings;
 use axum::extract::State;
 use base64::engine::general_purpose::STANDARD;
@@ -103,10 +102,10 @@ fn model_entry(name: &str, fam: &str) -> Value {
     json!({"title": name, "model_name": stem, "hash": null, "sha256": null, "filename": name, "config": null, "family": fam})
 }
 
-/// 取樣器名稱 → ComfyUI 的；Automatic、空白、認不得都回 None（用模型預設）
+/// 取樣器名稱 → ComfyUI 的；Automatic、None、空白、認不得都回 None（用模型預設）
 fn sampler_of(want: &str, list: &[String]) -> Option<String> {
     let mut w = want.trim().to_lowercase();
-    if w.is_empty() || w == AUTO.to_lowercase() {
+    if w.is_empty() || w == AUTO.to_lowercase() || w == "none" {
         return None;
     }
     if let Some(hit) = list.iter().find(|n| n.to_lowercase() == w) {
@@ -129,10 +128,10 @@ fn embedded_scheduler(sampler: &str) -> Option<&'static str> {
     SCHEDULER_SUFFIXES.iter().find(|s| w.ends_with(**s)).map(|s| s.trim())
 }
 
-/// 排程名稱 → ComfyUI 的；Automatic、空白、認不得都回 None。A1111 的 Uniform＝ComfyUI 的 normal
+/// 排程名稱 → ComfyUI 的；Automatic、None、空白、認不得都回 None。A1111 的 Uniform＝ComfyUI 的 normal
 fn scheduler_of(want: &str, list: &[String]) -> Option<String> {
     let w = want.trim().to_lowercase().replace([' ', '-'], "_");
-    if w.is_empty() || w == AUTO.to_lowercase() {
+    if w.is_empty() || w == AUTO.to_lowercase() || w == "none" {
         return None;
     }
     let w = if w == "uniform" { "normal".to_string() } else { w };
@@ -235,11 +234,39 @@ struct Lists {
     upscalers: Vec<String>,
 }
 
+/// 解析數字欄位：同時收 JSON 數字與數字字串（智繪姬 st-chatu8 的 width／steps／cfg_scale 等預設以字串送出）
+fn parse_f64(v: Option<&Value>) -> Option<f64> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|x| x.is_finite())
+}
+
+fn parse_i64(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().filter(|x| x.is_finite()).map(|x| x.round() as i64)),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// 解析布林開關：`"false"`／`"0"`／`"no"`／`""` 皆視為關，避免非空字串誤開高解析修復
+fn parse_bool(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|x| x != 0.0),
+        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"),
+        _ => false,
+    }
+}
+
 /// A1111 的 txt2img 請求 → 繪匣 /api/generate 的 params、張數、要附在 info 的提醒。
 /// 沒給或給 0 的參數用模型預設；種子 -1／沒給留給 api_gen::resolve_seed 抽
 fn to_params(req: &Value, model: &str, fam: &str, anima_neg: &str, lists: &Lists) -> (Map<String, Value>, i64, Vec<String>) {
     let d = family_defaults(fam, model, anima_neg);
-    let num = |k: &str| req.get(k).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0);
+    let num = |k: &str| parse_f64(req.get(k)).filter(|x| *x > 0.0);
     let int = |k: &str, lo: i64, hi: i64, def: i64| num(k).map_or(def, |x| (x.round() as i64).clamp(lo, hi));
     let mut notes = vec![];
     let (prompt, loras, unknown, lora_notes) = extract_loras(&tx(&req["prompt"]), &lists.loras, &lists.lora_titles);
@@ -251,13 +278,17 @@ fn to_params(req: &Value, model: &str, fam: &str, anima_neg: &str, lists: &Lists
     let negative = if neg.trim().is_empty() { d["negative"].clone() } else { json!(neg) };
     let sampler_want = tx(&req["sampler_name"]);
     let sampler = sampler_of(&sampler_want, &lists.samplers);
-    if sampler.is_none() && !sampler_want.trim().is_empty() && !sampler_want.eq_ignore_ascii_case(AUTO) {
+    if sampler.is_none()
+        && !sampler_want.trim().is_empty()
+        && !sampler_want.eq_ignore_ascii_case(AUTO)
+        && !sampler_want.eq_ignore_ascii_case("none")
+    {
         notes.push(format!("ComfyUI 沒有取樣器「{sampler_want}」，改用模型預設"));
     }
     // 請求自己送了 scheduler 就照它；沒送才看取樣器名稱尾巴帶的
     let scheduler = scheduler_of(&tx(&req["scheduler"]), &lists.schedulers)
         .or_else(|| embedded_scheduler(&sampler_want).and_then(|s| scheduler_of(s, &lists.schedulers)));
-    let seed = req.get("seed").and_then(Value::as_i64).filter(|s| *s >= 0).map_or(json!(-1), |s| json!(s));
+    let seed = parse_i64(req.get("seed")).filter(|s| *s >= 0).map_or(json!(-1), |s| json!(s));
     let mut p = Map::new();
     p.insert("mode".into(), json!("txt2img"));
     p.insert("model".into(), json!(model));
@@ -271,7 +302,7 @@ fn to_params(req: &Value, model: &str, fam: &str, anima_neg: &str, lists: &Lists
     p.insert("scheduler".into(), scheduler.map_or(d["scheduler"].clone(), |s| json!(s)));
     p.insert("seed".into(), seed);
     p.insert("loras".into(), json!(loras));
-    if truthy(req.get("enable_hr")) {
+    if parse_bool(req.get("enable_hr")) {
         // 高解析修復要一顆放大模型：指定的有就用，沒有就挑第一顆；一顆都沒有就不做
         let want = tx(&req["hr_upscaler"]);
         match lists.upscalers.iter().find(|u| **u == want).or(lists.upscalers.first()) {
@@ -337,7 +368,7 @@ pub async fn options_set(State(app): State<Shared>, Body(body): Body) -> ApiResu
     if let Some(want) = body.get("sd_model_checkpoint").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         let list = image_models(&app).await?;
         let (name, _) = lookup(&list, want)
-            .ok_or_else(|| bad(format!("找不到模型「{want}」（只有 Anima、Qwen 2.1、MOSS 的模型能用，清單在 /sdapi/v1/sd-models）")))?;
+            .ok_or_else(|| bad(format!("找不到模型「{want}」（只支援內建生圖家族，清單在 /sdapi/v1/sd-models）")))?;
         *lock(&CURRENT) = name.clone();
     }
     ok(Value::Null)
@@ -441,7 +472,7 @@ pub async fn txt2img(State(app): State<Shared>, Body(req): Body) -> ApiResult {
         Some(w) => lookup(&list, w).cloned().ok_or_else(|| bad(format!("找不到模型「{w}」（清單在 /sdapi/v1/sd-models）")))?,
         None => pick_current(&list, &lock(&CURRENT).clone())
             .cloned()
-            .ok_or_else(|| bad("ComfyUI 裡沒有 Anima、Qwen 2.1、MOSS 的模型：先到繪匣的「安裝與修復」或模型頁下載"))?,
+            .ok_or_else(|| bad("ComfyUI 裡沒有可用的內建生圖模型（Anima、Qwen 2.1、MOSS、Krea 2、H3 Image、SDXL）：先到繪匣的「安裝與修復」或模型頁下載"))?,
     };
     let c = &app.comfy;
     let lists = Lists {
@@ -694,5 +725,52 @@ mod tests {
         assert_eq!(pick_current(&[], ""), None);
         let e = model_entry("qwen\\qwen-image-2.1.safetensors", "qwen21");
         assert_eq!((e["title"].clone(), e["model_name"].clone()), (json!("qwen\\qwen-image-2.1.safetensors"), json!("qwen-image-2.1")));
+    }
+
+    #[test]
+    fn chatu8_string_params_and_false_hires_are_parsed_correctly() {
+        // 智繪姬 st-chatu8 會把寬高、步數、CFG、放大倍率、重繪幅度與種子當字串送出，enable_hr 也可能為 "false"
+        let req = json!({
+            "prompt": "1girl, <lora:JGDXstyle_v2:0.75>",
+            "negative_prompt": "",
+            "width": "832",
+            "height": "1216",
+            "steps": "12",
+            "cfg_scale": "3.5",
+            "seed": "12345",
+            "sampler_name": "Automatic",
+            "scheduler": "Automatic",
+            "enable_hr": "false",
+            "hr_scale": "1.5",
+            "denoising_strength": "0.4",
+            "hr_upscaler": "None",
+        });
+        let (p, count, notes) = to_params(&req, "anima-turbo-v1.1.safetensors", "anima", "bad hands", &comfy_lists());
+        assert_eq!((p["width"].clone(), p["height"].clone()), (json!(832), json!(1216)));
+        assert_eq!((p["steps"].clone(), p["cfg"].clone()), (json!(12), json!(3.5)));
+        assert_eq!(p["seed"], json!(12345));
+        assert!(p.get("hires").is_none(), "字串 \"false\" 不能誤開高解析修復");
+        assert_eq!(p["loras"], json!([{"name": "anima\\jgdxstyle_v2.safetensors", "strength": 0.75, "enabled": true}]));
+        assert_eq!(count, 1);
+        assert!(notes.is_empty());
+
+        // 字串 "true" ＋ 字串倍率與重繪幅度正確套用；steps="0"／cfg_scale="0" 退回模型預設
+        let req2 = json!({
+            "prompt": "1girl",
+            "width": "1024",
+            "height": "1024",
+            "steps": "0",
+            "cfg_scale": "0",
+            "enable_hr": "true",
+            "hr_scale": "1.8",
+            "denoising_strength": "0.35",
+            "hr_upscaler": "4x-AnimeSharp.safetensors",
+            "sampler_name": "None",
+            "scheduler": "None",
+        });
+        let (p2, _, notes2) = to_params(&req2, "anima-turbo-v1.1.safetensors", "anima", "bad hands", &comfy_lists());
+        assert_eq!((p2["steps"].clone(), p2["cfg"].clone()), (json!(8), json!(1.0)));
+        assert_eq!(p2["hires"], json!({"enabled": true, "scale": 1.8, "denoise": 0.35, "upscaler": "4x-AnimeSharp.safetensors"}));
+        assert!(notes2.is_empty());
     }
 }

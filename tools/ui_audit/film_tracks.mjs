@@ -287,7 +287,7 @@ try {
   const fresh=await ev("document.querySelector('#filmWorkspace').src");
   if(fresh===embedded||fresh!==await ev("document.querySelector('#filmWindow').href"))throw Error("重啟後工作台路徑沒有更新");
   const modules=await ev("performance.getEntriesByType('resource').length && document.querySelector('#filmWorkspace').contentWindow.performance.getEntriesByType('resource').map(x=>x.name)");
-  for(const mod of ["main","track-view","multitrack","directing","retakes","offline"])
+  for(const mod of ["main","shoot","track-view","track-math","track-media","multitrack","directing","retakes","offline"])
     if(!modules.includes(new URL("js/film/"+mod+".js",fresh).href))throw Error("模組網址未更新 "+mod);
   console.log("RESTART PASS",embedded,fresh);
   await e.screenshot(base+"/restart.png");

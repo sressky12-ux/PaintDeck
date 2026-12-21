@@ -74,7 +74,7 @@ fn finish_staged(models: &Path, incoming: &Path, id: &str, stage: &Path, name: &
     } else if v["need_kind"] == true {
         let _g = placing();
         let flat = incoming.join(name);
-        if flat.exists() || std::fs::rename(stage.join(name), &flat).is_err() {
+        if flat.exists() || crate::install_fs::rename(stage.join(name), &flat).is_err() {
             v["id"] = json!(id);
         }
     }
@@ -405,7 +405,7 @@ fn place_file(models: &Path, src: &Path, kind: Option<&str>, sub: Option<&str>, 
         }
     }
     let dst = dir.join(&file);
-    let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::rename(src, &dst));
+    let r = std::fs::create_dir_all(&dir).and_then(|_| crate::install_fs::rename(src, &dst));
     match r {
         Ok(()) => json!({"name": file, "placed": true, "kind": k, "label": model_dirs::kind_label(k), "path": dst.to_string_lossy(),
                          "rel": rel_name(&sub, &file), "family": fam, "why": why}),
@@ -465,7 +465,7 @@ pub async fn upload(State(app): State<Shared>, Query(q): Query<HashMap<String, S
         let _ = tokio::fs::remove_dir_all(&stage).await;
         return Err(bad("收到的檔案是空的"));
     }
-    if let Err(e) = tokio::fs::rename(&part, stage.join(&name)).await {
+    if let Err(e) = crate::install_fs::publish(&part, stage.join(&name)).await {
         let _ = tokio::fs::remove_dir_all(&stage).await;
         return Err(internal(e));
     }
@@ -961,7 +961,7 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
             return Err("下載完了，但內容跟來源公布的檔案核對不上（SHA256 不同），可能是下載途中壞掉：已經丟掉，再按一次會重新下載".into());
         }
     }
-    tokio::fs::rename(&tmp, dest).await.map_err(|e| format!("改名成 {} 失敗：{e}", dest.display()))
+    crate::install_fs::publish(&tmp, dest).await.map_err(|e| format!("改名成 {} 失敗：{e}", dest.display()))
 }
 
 pub async fn download(State(app): State<Shared>, Body(body): Body) -> ApiResult {

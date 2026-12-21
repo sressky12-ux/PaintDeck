@@ -168,7 +168,7 @@ pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
     if let Some(d) = dst.parent() {
         std::fs::create_dir_all(d)?;
     }
-    if std::fs::rename(src, dst).is_ok() {
+    if crate::install_fs::rename(src, dst).is_ok() {
         return Ok(());
     }
     copy_tree(src, dst)?;
@@ -233,7 +233,7 @@ fn write_json(path: &Path, v: &Value) -> io::Result<()> {
 fn write_json_atomic(path: &Path, v: &Value) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     write_json(&tmp, v)?;
-    std::fs::rename(&tmp, path)
+    crate::install_fs::rename(&tmp, path)
 }
 
 // ---------------------------------------------------------------- 恢復原廠

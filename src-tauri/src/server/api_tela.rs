@@ -58,6 +58,7 @@ async fn status(app: &Shared) -> serde_json::Value {
     }
     let newer = st.latest.as_ref().filter(|l| installed && st.version.as_deref().is_some_and(|v| crate::tela::newer(&l.tag, v)));
     json!({"available":needs.is_empty(),"missing":needs,"model":CHECKPOINT,"busy":ACTIVE.lock().unwrap().is_some(),"pack":"tela",
+        "managed_int4":models.join("tela/diffusion_models").join(CHECKPOINT).is_file(),
         "engine":{"installed":installed,"version":st.version,"previous":st.previous,"verified":st.verified,"auto":st.auto,
             "latest":st.latest.as_ref().map(|l| &l.tag),"update":newer.map(|l| &l.tag),"skip":st.skip,"pin":crate::tela::PIN_TAG,
             "task":ENGINE.lock().unwrap().clone(),"note":NOTE.lock().unwrap().clone()}})
@@ -110,6 +111,15 @@ fn check_later(root: PathBuf, auto: bool) {
     });
 }
 /// 背景下載官方發行檔（進下載清單，可續傳、核對 SHA256），等沒在拍攝時換上；已經在換就拒絕
+/// 不管怎麼結束（含 panic），都把「進行中」和換版鎖清掉，不然導演台會一直卡在下載中
+struct Reset;
+impl Drop for Reset {
+    fn drop(&mut self) {
+        SWAP.store(false, Ordering::SeqCst);
+        *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 fn start(root: PathBuf, rel: Release, why: &str) -> Result<(), String> {
     {
         let mut e = ENGINE.lock().unwrap();
@@ -119,14 +129,6 @@ fn start(root: PathBuf, rel: Release, why: &str) -> Result<(), String> {
         *e = Some(format!("{why}：下載 Tela {}（約 {:.1} GB）", rel.tag, rel.size as f64 / 1e9));
     }
     *NOTE.lock().unwrap() = None;
-    /// 不管怎麼結束（含 panic），都把「進行中」和換版鎖清掉，不然導演台會一直卡在下載中
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            SWAP.store(false, Ordering::SeqCst);
-            *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
-    }
     tokio::spawn(async move {
         let _reset = Reset;
         let dl = root.join("_dl");
@@ -176,9 +178,46 @@ fn start(root: PathBuf, rel: Release, why: &str) -> Result<(), String> {
     Ok(())
 }
 /// 導演台的引擎按鈕：install（裝精靈同一版）、update（換官方最新版）、rollback（退回上一版）、check（現在問官方）、auto（開關自動更新）
+fn remove_int4(models: &Path) -> Result<PathBuf, String> {
+    let src = models.join("tela/diffusion_models").join(CHECKPOINT);
+    if !crate::cache::safe_path(models, &src) || !src.is_file() {
+        return Err("找不到安裝清單內的 INT4，或路徑經過連結".into());
+    }
+    let bin = models.join("待刪除");
+    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    if !crate::cache::safe_path(models, &bin) {
+        return Err("待刪除路徑經過連結".into());
+    }
+    let dst = bin.join(format!("{CHECKPOINT}.{:016x}.bak", rand::random::<u64>()));
+    crate::install_fs::rename(src, &dst).map_err(|e| format!("移除 INT4 失敗：{e}"))?;
+    Ok(dst)
+}
+
 pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>) -> ApiResult {
     let root = root(&app);
     match b["action"].as_str().unwrap_or("") {
+        "remove_int4" => {
+            if b["confirm"] != CHECKPOINT {
+                return Err(bad("請確認要移除的 INT4 檔名"));
+            }
+            let m = models(&app);
+            {
+                let mut engine = ENGINE.lock().unwrap();
+                let active = ACTIVE.lock().unwrap();
+                if engine.is_some() || active.is_some() || jobs::has_jobs() || SWAP.load(Ordering::SeqCst) {
+                    return Err(bad("請等拍攝、排隊或換版結束後再移除 INT4"));
+                }
+                *engine = Some("正在移除 INT4".into());
+                SWAP.store(true, Ordering::SeqCst);
+            }
+            let task = tokio::spawn(async move {
+                let _reset = Reset;
+                jobs::cool().await;
+                blocking(move || remove_int4(&m)).await
+            });
+            let dst = task.await.map_err(|e| internal(e.to_string()))?.map_err(bad)?;
+            note(format!("INT4 已移到 {}，可按一鍵安裝重新下載", dst.display()));
+        }
         "install" => {
             if crate::tela::exe(&root).is_file() {
                 return Err(bad("Tela 已經裝好了"));
@@ -213,7 +252,7 @@ pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>)
             .await
             .map_err(internal)?;
         }
-        _ => return Err(bad("action 要是 install、update、rollback、check 或 auto")),
+        _ => return Err(bad("action 要是 remove_int4、install、update、rollback、check 或 auto")),
     }
     Ok(Json(status(&app).await).into_response())
 }
@@ -299,7 +338,9 @@ fn lora_arg(path: &Path, strength: f64) -> String {
     let s = format!("{strength:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     let s = if s == "-0" || s.is_empty() { "0" } else { s };
-    format!("{}:{s}", path.display())
+    // Both render and serve use pre-quantized H3 W4A8. Tela defaults to
+    // :fold, which its self-contained 4-bit loader rejects.
+    format!("{}:{s}:branch", path.display())
 }
 fn ticket_ok(s: &str) -> bool {
     s.len() == 36
@@ -393,6 +434,32 @@ struct RenderJob<'a> {
     shot: &'a Shot,
     loras: &'a [(PathBuf, f64)],
 }
+fn render_error(dir: &Path, log: &str, fallback: String, loras: &[LoraSpec]) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut buf = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(dir.join(log)) {
+        let offset = f.metadata().map_or(0, |m| m.len().saturating_sub(16384));
+        if f.seek(SeekFrom::Start(offset)).is_ok() {
+            let _ = f.take(16384).read_to_end(&mut buf);
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let detail = text.lines().rev().find(|line| {
+        let l = line.to_ascii_lowercase();
+        !["token", "api_key", "authorization", "prompt", "http://", "https://", "bearer", "password"].iter().any(|s| l.contains(s))
+            && ["error", "failed", "invalid", "unsupported", "not supported", "not found", "cannot", "mismatch", "out of memory", "exception"].iter().any(|s| l.contains(s))
+    });
+    let selected = loras.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join("、");
+    let mut msg = match detail {
+        Some(line) => format!("Tela 拍攝失敗（{log}）：{}", line.trim().chars().filter(|c| !c.is_control()).take(400).collect::<String>()),
+        None => fallback,
+    };
+    if !selected.is_empty() {
+        msg.push_str(&format!("。本次 LoRA：{selected}"));
+    }
+    msg
+}
+
 async fn render(job: &RenderJob<'_>) -> Result<(), String> {
     let (root, models, dir, input, ff, s, resolved_loras) = (
         job.root, job.models, job.dir, job.input, job.ff, job.shot, job.loras,
@@ -500,7 +567,8 @@ async fn render(job: &RenderJob<'_>) -> Result<(), String> {
     for f in &s.refs {
         c.arg("--ref").arg(file(f));
     }
-    run(c.args(["-o", "raw.mp4"]), "Tela 拍攝").await?;
+    run(c.args(["-o", "raw.mp4"]), "Tela 拍攝").await
+        .map_err(|e| render_error(dir, "render.log", e, &s.loras))?;
     let mut output = wd.join("raw.mp4");
     if !s.motion.is_empty() {
         let filter=format!("[0:v]trim=start_frame=22:end_frame={},setpts=PTS-STARTPTS[v];[0:a]aresample=48000,atrim=start_sample=44000:end_sample={},asetpts=PTS-STARTPTS[a]",s.frames,s.frames*2000);
@@ -631,7 +699,7 @@ pub async fn shoot(State(app): State<Shared>, Json(s): Json<Shot>) -> ApiResult 
         let mut result = take(&job, &cancel).await;
         // 自動換上的新版還沒拍成功過就失敗：退回上一版重拍一次。舊版成功＝新版跟模型不相容（留在 skip），舊版也失敗＝不是版本的問題
         let mut fell = None;
-        if result.is_err() && !cancel.is_cancelled() {
+        if result.is_err() && resolved_loras.is_empty() && !cancel.is_cancelled() {
             if let Some((bad_tag, back)) = fall_back(&root).await {
                 note(format!("Tela {bad_tag} 拍攝失敗，已退回 {back} 重拍"));
                 result = take(&job, &cancel).await;
@@ -728,12 +796,35 @@ mod tests {
         assert!(s.validate().is_err());
     }
     #[test]
+    fn int4_removal_is_scoped_and_reversible() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path();
+        let d = models.join("tela/diffusion_models");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(CHECKPOINT), b"int4").unwrap();
+        std::fs::write(d.join("other.safetensors"), b"other").unwrap();
+        let backup = remove_int4(models).unwrap();
+        assert_eq!(std::fs::read(backup).unwrap(), b"int4");
+        assert!(remove_int4(models).is_err());
+        assert!(d.join("other.safetensors").exists());
+    }
+
+    #[test]
+    fn reports_lora_failure_without_prompt_or_key() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("render.log"), "error: unsupported LoRA rank\nerror: prompt hidden\nerror: api_key hidden").unwrap();
+        let msg = render_error(d.path(), "render.log", "exit 1".into(), &[LoraSpec { name: "style.safetensors".into(), strength: 1.0 }]);
+        assert!(msg.contains("unsupported LoRA rank") && msg.contains("style.safetensors") && !msg.contains("hidden"));
+    }
+
+    #[test]
     fn validates_and_formats_loras() {
         let mut s = sample();
         s.loras = vec![LoraSpec { name: "h3/style_a.safetensors".into(), strength: 0.75 }];
         assert!(s.validate().is_ok());
-        assert_eq!(lora_arg(Path::new("F:\\loras\\style_a.safetensors"), 0.75), "F:\\loras\\style_a.safetensors:0.75");
-        assert_eq!(lora_arg(Path::new("a.safetensors"), 1.0), "a.safetensors:1");
+        assert_eq!(lora_arg(Path::new("F:\\loras\\style_a.safetensors"), 0.75), "F:\\loras\\style_a.safetensors:0.75:branch");
+        assert_eq!(lora_arg(Path::new("a.safetensors"), 1.0), "a.safetensors:1:branch");
+        assert_eq!(lora_arg(Path::new("中文 路徑/sub/a.safetensors"), -0.625), "中文 路徑/sub/a.safetensors:-0.625:branch");
         for bad_name in ["", "../a.safetensors", "/abs.safetensors", "a.safetensors:1:ref", "not_a_lora.txt"] {
             s.loras = vec![LoraSpec { name: bad_name.into(), strength: 1.0 }];
             assert!(s.validate().is_err(), "{bad_name}");

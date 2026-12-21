@@ -117,7 +117,7 @@ pub fn save(root: &Path, s: &State) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let tmp = root.join("state.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, root.join("state.json")).map_err(|e| e.to_string())
+    crate::install_fs::rename(&tmp, root.join("state.json")).map_err(|e| e.to_string())
 }
 
 /// 「sfumato tela 0.5.21 (abi v5)」→ v0.5.21；跑不起來或 10 秒沒回應＝None
@@ -180,18 +180,6 @@ pub fn should_update(s: &State, installed: bool) -> Option<Release> {
     (installed && s.auto && newer(&l.tag, cur) && !s.skip.contains(&l.tag)).then_some(l)
 }
 
-// Windows may briefly retain the just-probed executable. Retry only transient sharing violations.
-fn swap_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    for delay in [80, 150, 300, 600, 1200, 1800] {
-        match std::fs::rename(src, dst) {
-            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) =>
-                std::thread::sleep(std::time::Duration::from_millis(delay)),
-            other => return other,
-        }
-    }
-    std::fs::rename(src, dst)
-}
-
 /// 解開下載好的官方壓縮檔換上：先解到 bin.new、確認跑得起來，目前的 bin 搬去 bin.prev（舊的 bin.prev 刪掉）
 pub fn install(root: &Path, archive: &Path, tag: &str) -> Result<State, String> {
     let (bin, new, prev) = (root.join("bin"), root.join("bin.new"), root.join("bin.prev"));
@@ -205,16 +193,18 @@ pub fn install(root: &Path, archive: &Path, tag: &str) -> Result<State, String> 
         return Err(format!("解開的 Tela 執行不起來或版本不對（要 {tag}，拿到 {}）", got.as_deref().unwrap_or("沒有回應")));
     }
     let mut s = load(root);
-    let old = if bin.exists() { s.version.clone() } else { None };
+    let had_bin = bin.exists();
+    let old = if had_bin { s.version.clone() } else { None };
     if bin.exists() {
         if prev.exists() {
             std::fs::remove_dir_all(&prev).map_err(|e| format!("刪掉舊的 bin.prev 失敗：{e}"))?;
         }
-        swap_dir(&bin, &prev).map_err(|e| format!("Tela 可能正在使用中，換版失敗：{e}"))?;
+        crate::install_fs::rename(&bin, &prev).map_err(|e| format!("Tela 可能正在使用中，換版失敗：{e}"))?;
     }
-    if let Err(e) = swap_dir(&new, &bin) {
-        if old.is_some() {
-            let _ = swap_dir(&prev, &bin);
+    if let Err(e) = crate::install_fs::rename(&new, &bin) {
+        if had_bin {
+            crate::install_fs::rename(&prev, &bin)
+                .map_err(|restore| format!("換版失敗：{e}，還原失敗：{restore}，備份在 {}", prev.display()))?;
         }
         return Err(format!("換上新版失敗：{e}"));
     }
@@ -237,9 +227,15 @@ pub fn rollback(root: &Path, bad: bool) -> Result<State, String> {
         std::fs::remove_dir_all(&gone).map_err(|e| e.to_string())?;
     }
     if bin.exists() {
-        std::fs::rename(&bin, &gone).map_err(|e| format!("Tela 可能正在使用中，退回失敗：{e}"))?;
+        crate::install_fs::rename(&bin, &gone).map_err(|e| format!("Tela 可能正在使用中，退回失敗：{e}"))?;
     }
-    swap_dir(&prev, &bin).map_err(|e| format!("退回失敗：{e}"))?;
+    if let Err(e) = crate::install_fs::rename(&prev, &bin) {
+        if gone.exists() {
+            crate::install_fs::rename(&gone, &bin)
+                .map_err(|restore| format!("退回失敗：{e}，還原失敗：{restore}，備份在 {}", gone.display()))?;
+        }
+        return Err(format!("退回失敗：{e}"));
+    }
     let _ = std::fs::remove_dir_all(&gone);
     if let Some(v) = s.version.take().filter(|_| bad) {
         if !s.skip.contains(&v) {

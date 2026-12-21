@@ -63,6 +63,16 @@ function tone(ctx, out, t, { f0, f1 = f0, gain, dur, attack = 0.001, type = "sin
 }
 
 export const SFX = {
+  cassette(ctx,out,t){
+    burst(ctx,out,t,{type:"bandpass",freq:1060,q:0.8,gain:.14,dur:.085});
+    tone(ctx,out,t+.055,{f0:310,f1:110,gain:.06,dur:.065,type:"triangle"});
+    for(const offset of [.12,.145]) burst(ctx,out,t+offset,{type:"lowpass",freq:2500,gain:.24,dur:.026});
+  },
+  shutter(ctx,out,t){
+    burst(ctx,out,t,{type:"highpass",freq:3100,gain:.035,dur:.04});
+    burst(ctx,out,t+.032,{type:"bandpass",freq:1320,q:1.6,gain:.19,dur:.042});
+    tone(ctx,out,t+.042,{f0:230,f1:155,gain:.07,dur:.037,type:"triangle"});
+  },
   key(ctx, out, t) {
     const v = jit(1, 0.06), a = jit(1, 0.15);
     burst(ctx, out, t, { freq: 3400 * v, q: 1.4, gain: 0.5 * a, dur: 0.012 });               // 軸體喀

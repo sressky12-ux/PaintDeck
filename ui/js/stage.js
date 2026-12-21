@@ -85,7 +85,7 @@ function initLayout(page, tasksBtn, api) {
       const selected = id === name;
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
-      panes[id].hidden = split && !selected;
+      panes[id].hidden = split && !selected && !(id === "prompt" && page.classList.contains("mx"));
     }
     paintTasksBtn();
   }

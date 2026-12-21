@@ -112,7 +112,7 @@ impl Service {
         if let Some(p) = self.file.parent() { std::fs::create_dir_all(p).map_err(|_| "無法儲存更新設定")?; }
         let tmp = self.file.with_extension("tmp");
         std::fs::write(&tmp, json!({"auto_check": on}).to_string()).map_err(|_| "無法儲存更新設定")?;
-        std::fs::rename(tmp, &self.file).map_err(|_| "無法儲存更新設定")?;
+        crate::install_fs::rename(tmp, &self.file).map_err(|_| "無法儲存更新設定")?;
         s.auto = on;
         Ok(())
     }

@@ -57,6 +57,7 @@ pub mod studio;
 pub mod tagclean;
 pub mod train;
 pub mod tagger;
+mod install_fs;
 pub mod tela;
 pub mod tags;
 pub mod video_wf;

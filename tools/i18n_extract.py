@@ -309,10 +309,15 @@ def extract_all():
         JS(f.read_text("utf-8"), f"js/film/{f.name}").code(0)
     for f in sorted((ROOT / "src-tauri" / "src").rglob("*.rs")):
         rust(f.read_text("utf-8"), str(f.relative_to(ROOT / "src-tauri" / "src")).replace("\\", "/"))
-    # SSH 開機腳本用 echo 把進度傳回訓練台。
-    for script in ("resources/train/ssh_install.sh", "src-tauri/src/train.rs"):
-        for message in re.findall(r"\becho '([^'\n]+)'", (ROOT / script).read_text("utf-8")):
-            add(message, script)
+    # SSH 開機腳本用 echo 把進度傳回訓練台（涵蓋所有 train 子模組，避免後續拆分漏掃）。
+    echo_files = [ROOT / "resources/train/ssh_install.sh", ROOT / "src-tauri/src/train.rs"]
+    echo_files.extend(sorted((ROOT / "src-tauri/src/train").glob("*.rs")))
+    for path in echo_files:
+        if not path.is_file():
+            continue
+        rel = str(path.relative_to(ROOT)).replace("\\", "/")
+        for message in re.findall(r"\becho '([^'\n]+)'", path.read_text("utf-8")):
+            add(message, rel)
     # 姿勢大彙整：選單上的名稱、分類、滑過去的說明（/api/poses）
     poses = json.loads((ROOT / "resources" / "poses" / "poses.json").read_text("utf-8"))
     for p in poses.get("poses", []):

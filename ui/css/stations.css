@@ -1,0 +1,58 @@
+/* Surface families. Preserve the same neutral image wells and application focus states. */
+html[data-station=taglib]{--aw-accent:#d49440}
+html:is([data-station=agent],[data-station=api]){--aw-accent:#4cb59b}
+html:is([data-station=director],[data-station=comic]){--aw-accent:#e6683e}
+html:is([data-station=gallery],[data-station=assets],[data-station=booru],[data-station=posewear]){--aw-accent:#ddab49}
+html:is([data-station=train],[data-station=modelcenter],[data-station=settings]){--aw-accent:#559bb0}
+html[data-aw] .unit-head{border-bottom:2px solid color-mix(in srgb,var(--aw-accent) 60%,var(--case-lo))}
+html[data-aw] #tabs .pkey.on{box-shadow:inset 3px 0 var(--aw-accent),inset 0 1px var(--mx-rim)}
+html[data-station] #tabs .pkey.on:after{background:var(--aw-lamp)}
+html[data-aw] .unit-head #topPage{color:var(--label);font-weight:700}
+#page-gallery .gal-main{background:color-mix(in srgb,var(--case-2) 86%,var(--a-hi));border-radius:6px;box-shadow:inset 0 1px 4px #0003}
+#page-gallery .gal-side,#page-gallery .gal-ins{background:var(--mx-plate);border:1px solid var(--mx-line);box-shadow:inset 0 1px var(--mx-rim)}
+#galGrid .g:not(.selected,.active,.rejected){border-radius:4px;box-shadow:inset 0 0 0 1px var(--mx-line),0 2px 3px #0003;background:var(--case-hi)}
+#galGrid .g.active{outline:2px solid var(--acc);outline-offset:-2px}
+#page-gallery .ins-badge{font-size:12px}
+#page-gallery .ins-preview{box-shadow:inset 0 3px 5px #0006,0 1px var(--mx-rim)}
+#page-gallery .ins-group-title{display:flex;align-items:center;gap:6px}
+.ins-group-title:before{content:"";width:9px;height:4px;background:var(--aw-accent)}
+#page-gallery .ins-group-row{padding-bottom:2px}
+#page-assets .as-wrap{background:var(--mx-plate)}
+#asGrid .as-card{border-radius:5px;border:1px solid var(--mx-line);box-shadow:inset 0 1px var(--mx-rim),0 3px var(--key-side),0 5px 6px #0002}
+#asGrid .as-card .bd{background:var(--case-2);border-top:3px solid var(--aw-accent)}
+#asEdit .as-edit-bar{border-bottom:1px solid var(--mx-line);padding-bottom:7px}
+#page-assets .as-filters button{border-radius:4px}
+#page-agent .ag-bezel{background:var(--mx-plate);box-shadow:inset 0 1px var(--mx-rim),0 3px 5px #0003}
+#agScreen{background:linear-gradient(125deg,#101b18,#0c1513);border-block:1px solid #101413;box-shadow:inset 0 2px 5px #0005;color:#c3efd5}
+#agForm{border-top:2px solid #3b8776}
+#agForm textarea{border-radius:5px;box-shadow:inset 0 2px 4px #0003}
+#page-agent .ag-msg{border-radius:4px}
+#page-comic .dir-tabs,#page-director .dir-tabs{background:var(--mx-plate);border-block:1px solid var(--mx-line);border-radius:5px}
+#page-comic #cbMain{background:linear-gradient(90deg,transparent 24px,var(--groove) 25px,transparent 26px),repeating-linear-gradient(0deg,transparent 0 24px,color-mix(in srgb,var(--label) 5%,transparent) 25px)}
+#page-comic #cmScript{background:var(--field);color:var(--label);line-height:1.75;box-shadow:inset 0 1px 4px #0002;border-inline-start:3px solid var(--aw-accent)}
+#page-comic #cmSteps .on{box-shadow:inset 0 -2px var(--acc)}
+#page-director .st-body,#page-posewear .st-body{box-shadow:inset 0 0 0 1px var(--mx-line);border-radius:6px}
+#page-loras .lib>.toolbar,#page-booru .bq-bar,#page-civitai .hub-bar,#page-train .lib>.toolbar{background:var(--mx-plate);border-radius:5px;box-shadow:0 2px 2px #0002}
+#loraGrid .card{background:var(--mx-plate);border-radius:6px;box-shadow:inset 0 1px var(--mx-rim),0 2px 4px #0003;border:1px solid var(--mx-line)}
+#loraGrid .card .bd{border-top:3px solid var(--case-lo)}
+#loraGrid .card .ft{border-top:1px solid var(--mx-line);padding-top:7px}
+#loraGrid .card:focus-within,#loraGrid .card:hover{border-color:var(--mx-fg)}
+#modelCenter .mc-stats{background:#131d1c;box-shadow:inset 0 2px 6px #0009,0 1px var(--mx-rim);border-radius:6px;border:3px solid #343633}
+#modelCenter .mc-stats strong{color:#a3ebcb;font-variant-numeric:tabular-nums}
+#modelCenter .mc-row{box-shadow:inset 0 1px var(--mx-rim),0 2px 2px #0002}
+#modelCenter .mc-row:focus-within{border-color:var(--mx-fg)}
+#modelCenter .mc-pic{border-radius:4px;box-shadow:inset 0 2px 5px #0006}
+#page-train .tr-steps{background:#1d2120;border-radius:6px;padding:4px;box-shadow:inset 0 2px 4px #0004}
+#trSteps button.on{background:#293731;color:#a7ebcf;box-shadow:inset 0 -3px #79d7a0}
+#trSteps button:disabled{background:#353936;color:#d1d3c8}
+#trStatus{font-family:var(--f-data);font-variant-numeric:tabular-nums}
+#page-api .llm-card,#page-settings .settings .box{border:1px solid var(--mx-line);box-shadow:inset 0 1px var(--mx-rim),0 2px 3px #0002}
+:is(#page-api,#page-settings) .settings section.box > label:first-child{border-inline-start:3px solid var(--aw-accent);padding-left:8px;font-weight:700}
+:is(#page-api,#page-settings) .form-toc{background:var(--mx-plate);border-radius:5px}
+#page-booru .bq-card,#page-civitai .card{border-radius:5px;box-shadow:0 2px 4px #0003}
+@media(min-width:1200px){
+#page-train .tr-steps button{padding:8px 12px}
+}
+@media(prefers-reduced-motion:no-preference){
+#page-gallery .g:not(.selected,.active):hover{box-shadow:inset 0 0 0 2px var(--acc),0 3px 4px #0002}
+}

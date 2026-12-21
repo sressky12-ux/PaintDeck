@@ -43,7 +43,7 @@ test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求",
   const ctx = {
     F: id => controls[id] ||= { value: "", hidden: false }, S: { mode: "img2img", loras: [], pending: new Map() },
     app: { state: { online: true } }, initialTraining: null, localTraining: null, confirmGenWhileTraining: () => false,
-    refreshGenNode() {}, snapActive: () => true, snapEnabled: true, snapSettings: { mode: "char", fidelity: 0 },
+    portrait:{variations:()=>null}, kActive:()=>false, refreshGenNode() {}, snapActive: () => true, snapEnabled: true, snapSettings: { mode: "char", fidelity: 0 },
     fam: () => "anima", isTurboModel: () => true, pe: { beforeGenerate: () => true, paramsFor: () => ({}) },
     promptsec: { forModel: t => t }, refs: { get: () => [{ name: "character.png", strength: 0 }], check: () => null },
     viewsrc: { inputRevision: () => 0 }, layOn: () => false, editOn: () => false, lk: { withLocked: t => t },
@@ -109,7 +109,7 @@ test("MOSS 的角色參考不套用原生多圖提示詞檢查", () => {
 });
 
 test("同一份草稿切換 Anima 與 MOSS，各自保留單張用途及權重", () => {
-  const ctx = vm.createContext({snapEnabled:true,snapSettings:{mode:"style",adapter:"v3",fidelity:0}});
+  const ctx = vm.createContext({portrait:{defaults:{}},snapEnabled:true,snapSettings:{mode:"style",adapter:"v3",fidelity:0}});
   vm.runInContext(snapFamilies + gen.slice(gen.indexOf("let snapOwner"),gen.indexOf("function syncSnapPanel")),ctx);
   ctx.selectSnapProfile("anima");
   ctx.selectSnapProfile("moss");

@@ -20,8 +20,11 @@ function button(label, onclick) {
 
 async function run(b, fn) {
   b.disabled = true;
-  try { await fn(); } catch (e) { setStatus("Tela：" + e.message); }
-  await refresh();
+  let error;
+  try { await fn(); } catch (e) { error = e; }
+  try { await refresh(); } catch (e) { error ||= e; }
+  if (error) setStatus("Tela：" + error.message);
+  b.disabled = false;
 }
 
 let statusEl, boxEl;
@@ -43,6 +46,12 @@ function draw(r) {
   const models = r.missing.filter(m => m !== "FFmpeg");
   if (r.missing.includes("FFmpeg"))
     add(Object.assign(document.createElement("small"), { textContent: "還缺 FFmpeg：到設定 → 安裝與修復，補裝「影音工作台、剪輯台工具」" }));
+  if (r.managed_int4 && !installing && !e.task && !r.busy) {
+    add(button("移除 INT4 主模型", async () => {
+      if (!confirm('移除 ' + r.model + '？\n只會移到 models/待刪除，仍占用磁碟空間。保留文字編碼器、VAE 和 LoRA。移除後可按「一鍵安裝 Tela」重新下載。')) return;
+      await api(endpoint + "/engine", { json: { action: "remove_int4", confirm: r.model } });
+    }));
+  }
   if (models.length && !installing && !e.task) add(button("一鍵安裝 Tela", () => install(r)));
   if (e.installed && e.update && !e.task) add(button("更新到 " + e.update, () => api(endpoint + "/engine", { json: { action: "update" } })));
   if (e.previous && !e.task && !r.busy) add(button("退回 " + e.previous, () => {

@@ -111,6 +111,7 @@ pub struct NvidiaVram {
     pub index: u32,
     pub name: String,
     pub used_bytes: u64,
+    pub load: Option<u8>,
     pub total_bytes: u64,
 }
 
@@ -125,10 +126,14 @@ fn parse_nvidia_vram(stdout: &str) -> Vec<NvidiaVram> {
             let name = fields.next()?;
             let used_bytes = fields.next()?.parse::<u64>().ok()?.checked_mul(MIB)?;
             let total_bytes = fields.next()?.parse::<u64>().ok()?.checked_mul(MIB)?;
+            let load = match fields.next() {
+                None | Some("[N/A]" | "N/A" | "[Not Supported]") => None,
+                Some(raw) => Some(raw.parse::<u8>().ok().filter(|n| *n <= 100)?),
+            };
             if name.is_empty() || total_bytes == 0 || fields.next().is_some() {
                 return None;
             }
-            Some(NvidiaVram { index, name: name.into(), used_bytes, total_bytes })
+            Some(NvidiaVram { index, name: name.into(), used_bytes, total_bytes, load })
         })
         .collect()
 }
@@ -153,7 +158,7 @@ pub async fn nvidia_vram() -> Vec<NvidiaVram> {
 async fn query_nvidia_vram() -> Option<Vec<NvidiaVram>> {
     let mut cmd = std::process::Command::new("nvidia-smi");
     cmd.args([
-        "--query-gpu=index,name,memory.used,memory.total",
+        "--query-gpu=index,name,memory.used,memory.total,utilization.gpu",
         "--format=csv,noheader,nounits",
     ])
     .stdin(std::process::Stdio::null())
@@ -1228,16 +1233,18 @@ mod tests {
     #[test]
     fn parses_nvidia_vram_in_bytes_in_output_order() {
         assert_eq!(
-            parse_nvidia_vram("2, NVIDIA GeForce RTX 3070, 1536, 8192\r\n0, NVIDIA RTX A4000, 0, 16384\r\n"),
+            parse_nvidia_vram("2, NVIDIA GeForce RTX 3070, 1536, 8192, 46\r\n0, NVIDIA RTX A4000, 0, 16384\r\n"),
             [
                 NvidiaVram {
                     index: 2,
+                    load: Some(46),
                     name: "NVIDIA GeForce RTX 3070".into(),
                     used_bytes: 1536 * 1024 * 1024,
                     total_bytes: 8192 * 1024 * 1024,
                 },
                 NvidiaVram {
                     index: 0,
+                    load: None,
                     name: "NVIDIA RTX A4000".into(),
                     used_bytes: 0,
                     total_bytes: 16384 * 1024 * 1024,

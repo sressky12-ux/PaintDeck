@@ -417,9 +417,35 @@ fn allowed_host(host: &str) -> bool {
     ALLOW_HOSTS.get().is_some_and(|v| v.contains(&h))
 }
 
+/// 供 `/sdapi/v1/*` 跨埠本機連線（例如 SillyTavern／智繪姬 st-chatu8 在 8000 埠以瀏覽器直連 8190）驗證來源。
+/// 只放行本機回環位址、Tauri 本機來源與 `--allow-host` 明確列出的主機；外網來源一律拒絕。
+fn sdapi_cors_origin(req: &Request) -> Option<String> {
+    if !req.uri().path().starts_with("/sdapi/") {
+        return None;
+    }
+    let origin = req.headers().get(header::ORIGIN)?.to_str().ok()?;
+    let uri = origin.parse::<axum::http::Uri>().ok()?;
+    if !matches!(uri.scheme_str(), Some("http" | "https" | "tauri")) {
+        return None;
+    }
+    if uri.path() != "" && uri.path() != "/" {
+        return None;
+    }
+    let auth = uri.authority()?;
+    let host = auth.host();
+    if matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1" | "tauri.localhost")
+        || allowed_host(host)
+    {
+        Some(origin.to_string())
+    } else {
+        None
+    }
+}
+
 /// 限制本機服務只接受以本機名稱開啟的頁面及同源瀏覽器請求。
 /// 否則其他網站可以透過 DNS rebinding 或表單向本機 API 送出指令。
-/// 無頭版明確用 --allow-host 列出來的名稱也算（同樣要同源）
+/// 無頭版明確用 --allow-host 列出來的名稱也算（同樣要同源）；
+/// 唯獨 `/sdapi/v1/*` 允許本機不同埠的頁面直連（供酒館／智繪姬 st-chatu8 拉模型、LoRA 與出圖）。
 pub(crate) fn local_request(req: &Request) -> bool {
     let Some(host) = req
         .headers()
@@ -442,6 +468,9 @@ pub(crate) fn local_request(req: &Request) -> bool {
         return false;
     }
     if let Some(origin) = req.headers().get(header::ORIGIN) {
+        if sdapi_cors_origin(req).is_some() {
+            return true;
+        }
         let Ok(origin) = origin.to_str() else {
             return false;
         };
@@ -458,6 +487,31 @@ pub(crate) fn local_request(req: &Request) -> bool {
     true
 }
 
+fn attach_sdapi_cors(headers: &mut HeaderMap, origin: &str, req_headers: Option<&str>) {
+    if let Ok(val) = HeaderValue::from_str(origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    let allow_headers = req_headers
+        .filter(|s| !s.trim().is_empty() && s.bytes().all(|b| b.is_ascii() && b >= 0x20))
+        .and_then(|s| HeaderValue::from_str(s).ok())
+        .unwrap_or_else(|| {
+            HeaderValue::from_static(
+                "Authorization, Content-Type, Accept, Accept-Language, Cache-Control, Pragma",
+            )
+        });
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, allow_headers);
+    headers.insert(
+        header::HeaderName::from_static("access-control-allow-private-network"),
+        HeaderValue::from_static("true"),
+    );
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+}
+
 async fn only_local(req: Request, next: Next) -> Response {
     if !local_request(&req) {
         return (
@@ -466,7 +520,24 @@ async fn only_local(req: Request, next: Next) -> Response {
         )
             .into_response();
     }
-    next.run(req).await
+    let cors_origin = sdapi_cors_origin(&req);
+    if req.uri().path().starts_with("/sdapi/") && *req.method() == axum::http::Method::OPTIONS {
+        let req_headers = req
+            .headers()
+            .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        if let Some(origin) = cors_origin {
+            attach_sdapi_cors(resp.headers_mut(), &origin, req_headers.as_deref());
+        }
+        return resp;
+    }
+    let mut resp = next.run(req).await;
+    if let Some(origin) = cors_origin {
+        attach_sdapi_cors(resp.headers_mut(), &origin, None);
+    }
+    resp
 }
 
 pub fn attach_setup(app: &Shared, setup: Arc<crate::setup::Setup>) {
@@ -1147,15 +1218,21 @@ pub async fn serve_on(router: Router, listener: tokio::net::TcpListener) -> std:
 mod security_tests {
     use super::*;
 
-    fn request(host: &str, origin: Option<&str>) -> Request {
-        let mut req = Request::new(axum::body::Body::empty());
-        req.headers_mut()
-            .insert(header::HOST, host.parse().unwrap());
+    fn request_path(path: &str, host: &str, origin: Option<&str>) -> Request {
+        let mut req = Request::builder()
+            .uri(path)
+            .header(header::HOST, host)
+            .body(axum::body::Body::empty())
+            .unwrap();
         if let Some(origin) = origin {
             req.headers_mut()
                 .insert(header::ORIGIN, origin.parse().unwrap());
         }
         req
+    }
+
+    fn request(host: &str, origin: Option<&str>) -> Request {
+        request_path("/api/state", host, origin)
     }
 
     #[test]
@@ -1172,5 +1249,36 @@ mod security_tests {
             Some("https://evil.invalid")
         )));
         assert!(!local_request(&request("127.0.0.1:8190", Some("null"))));
+        // 跨埠本機來源只對 /sdapi/v1/* 放行（供 SillyTavern／智繪姬 st-chatu8 瀏覽器直連）
+        assert!(!local_request(&request_path(
+            "/api/settings",
+            "127.0.0.1:8190",
+            Some("http://127.0.0.1:8000")
+        )));
+        assert!(local_request(&request_path(
+            "/sdapi/v1/txt2img",
+            "127.0.0.1:8190",
+            Some("http://127.0.0.1:8000")
+        )));
+        assert!(local_request(&request_path(
+            "/sdapi/v1/loras",
+            "127.0.0.1:8190",
+            Some("http://localhost:8000")
+        )));
+        assert!(local_request(&request_path(
+            "/sdapi/v1/sd-models",
+            "127.0.0.1:8190",
+            Some("http://tauri.localhost")
+        )));
+        assert!(!local_request(&request_path(
+            "/sdapi/v1/txt2img",
+            "127.0.0.1:8190",
+            Some("https://evil.invalid")
+        )));
+        assert!(!local_request(&request_path(
+            "/sdapi/v1/txt2img",
+            "127.0.0.1:8190",
+            Some("http://127.0.0.1.evil:8000")
+        )));
     }
 }

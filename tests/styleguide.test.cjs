@@ -11,7 +11,7 @@ test('樣張固定開 A，樣式順序與正式頁相同', () => {
   assert.match(sheet(), /<html lang="zh-Hant-TW" class="style-a">/);
   const links = html => [...html.matchAll(/<link\b[^>]+href="([^"]+)"[^>]*>/g)].map(m => m[1]);
   const expected = ['fonts', 'app', 'play', 'motion', 'style-a'].map(n => '/static/css/' + n + '.css');
-  assert.deepEqual(links(sheet()), expected);
+  assert.deepEqual(links(sheet()), [...expected, '/static/css/aw-aux.css']);
   assert.deepEqual(links(read('index.html')).filter(link => expected.includes(link)), expected);
 });
 test('樣張內的樣式限用 .sg- 選擇器，紙面用 A 的變數', () => {

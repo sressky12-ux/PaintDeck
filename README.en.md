@@ -33,6 +33,10 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1222.1
+
+New light and dark studio layouts, image comparison and local drafts. Krea 2 supports identity, scene, outfit and multi-view references. This release fixes Windows H3 LoRA paths, Tela INT4 adapters and installer retries.
+
 ## What’s in 26.1221.1
 
 - The comic assistant and quick sketch can use an external API. Select a Comics connection on the API page. If the route follows the page and no local assistant is installed, the default API is selected. Check the destination and attachments before sending. Storyboarding has its own model picker.

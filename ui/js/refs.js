@@ -26,6 +26,7 @@ export function isMultiFamily(family = ctx?.family?.()) {
   return family === "anima" || family === "moss" || family === "qwen21" || family === "mmimage" || family === "custom" || !family;
 }
 export function maxRefs(family = ctx?.family?.()) {
+  if (family === "krea2") return ctx?.kreaSlots?.()?.length||1;
   if (family === "anima") return 8;
   if (family === "moss") return 4; // SnapRef-Moss：同一個角色 1～4 張
   if (family === "mmimage") return 16;
@@ -225,7 +226,7 @@ export function render(notify = true) {
     el("button", { type:"button", title, "aria-label":title, onclick, disabled }, label);
   refs.forEach((r, i) => {
     const slot = "第 " + (i + 1) + " 張", over = i >= cap;
-    const purpose = renderedSnap === "style" ? "畫風" : renderedSnap === "cs" ? "角色＋畫風" : renderedSnap ? "角色" : "原圖";
+    const purpose = renderedFamily==="krea2" ? (ctx.kreaSlots?.()?.[i]||"主圖") : renderedSnap === "style" ? "畫風" : renderedSnap === "cs" ? "角色＋畫風" : renderedSnap ? "角色" : "原圖";
     if (renderedSnap === "mix" && !r.snap_role) r.snap_role = i ? "style" : "char";
     const role = roles && !over ? el("select", { "aria-label":slot+"用途", onchange:e=>{
       if (native) setRole(i, e.target.value);
@@ -246,13 +247,13 @@ export function render(notify = true) {
     const slider = !over && (renderedSnap || renderedFamily === "custom" && refs.length > 1)
       ? el("label",{class:"pic-strength"},"強度",el("input",{ type:"range", min:0, max:2, step:0.05, value:r.strength ?? 1,
           "aria-label":slot+"強度", oninput:e=>{r.strength = +e.target.value; out.textContent = e.target.value; ctx.onAdjust?.(); ctx.save();} }),out) : null;
-    const card = el("div",{class:"pic-row"+(over?" excess":""),draggable:"true",
-      ondragstart:e=>{dragFrom=i;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",slot);},
-      ondragend:()=>{dragFrom=-1;},
+    const card = el("div",{class:"pic-row"+(over?" excess":""),
       ondragover:e=>{if(dragFrom>=0){e.preventDefault();card.classList.add("over");}},
       ondragleave:()=>card.classList.remove("over"),
       ondrop:e=>{if(dragFrom>=0){e.preventDefault();e.stopPropagation();const from=dragFrom;dragFrom=-1;card.classList.remove("over");move(from,i);}}},
-      el("img",{src:"/input/"+encodeURIComponent(r.name),alt:slot,title:r.name,draggable:"false"}),
+      el("img",{src:"/input/"+encodeURIComponent(r.name),alt:slot,title:r.name+" · 拖曳縮圖排序",draggable:"true",
+        ondragstart:e=>{dragFrom=i;e.dataTransfer.effectAllowed="move";e.dataTransfer.clearData();e.dataTransfer.setData("text/plain",slot);},
+        ondragend:()=>{dragFrom=-1;tray.querySelectorAll(".pic-row.over").forEach(c=>c.classList.remove("over"));}}),
       el("div",{class:"pic-controls"},
         el("div",{class:"pic-head"},native ? button(tag(i), "插入 "+tag(i),()=>insertTag(i)) : el("span",{},String(i+1).padStart(2,"0")),
           button("×","移除"+slot,()=>remove(i))),

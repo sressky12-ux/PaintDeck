@@ -1,0 +1,34 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>繪匣 · Krea 2 圖片參考</title>
+<link rel="stylesheet" href="/static/css/aw-aux.css"><script src="/static/js/aw-theme.js"></script>
+<style>body{margin:auto;max-width:760px;background:#23201e;color:#f4eee4;font:16px/1.7 system-ui;padding:32px 18px}h1,h2,a{color:#ffab54}h1{font-size:28px}h2{font-size:20px;margin-top:28px}td,th{padding:8px;border-bottom:1px solid #544c42;text-align:left}table{border-collapse:collapse;width:100%}td:first-child{width:32%}code{color:#93eeb1;overflow-wrap:anywhere}.dl{background:#ff983c;color:#18130e;padding:10px 16px;text-decoration:none;border-radius:6px;font-weight:bold}small{color:#d1c3ad}</style>
+<main><small>PAINTDECK　/　KREA 2</small>
+<h1>用一張照片換場景，或組合多張參考圖</h1>
+<p>在「生成」選 Krea 2 Turbo，切到「圖生圖／改圖」，從「圖片用途」選擇模式。只想重畫原圖可直接選「重繪原圖」，不需要裝擴充。</p>
+<table><tr><th>用途</th><th>依序放入</th></tr>
+<tr><td>多角度同一人</td><td>同一角色的正面 → 側面 → 選填另一角度。正面是主要人物圖，另兩張提供視覺參考。不同角色請勿放在這個模式。若其他角度的背景或衣領跟進成品，開啟自動框臉與去背，或將輔助角度調低。</td></tr>
+<tr><td>角色重構</td><td>一張清楚的臉。用文字描述新姿勢、環境和衣著。</td></tr>
+<tr><td>指定場景</td><td>人物 → 背景。描述人物在畫面的位置。背景可能跟著重畫。</td></tr>
+<tr><td>指定服裝</td><td>人物 → 服裝。建議使用單純背景的衣物平鋪照。</td></tr>
+<tr><td>人物＋場景＋服裝</td><td>人物 → 背景 → 服裝，再選填最多三張物件圖。圖越多越耗記憶體。</td></tr>
+<tr><td>保留構圖改圖</td><td>一張原圖。清楚寫出要改動的部分，例如更換外套。</td></tr>
+<tr><td>角色設定圖</td><td>人物，可再選一張服裝。節點依總像素決定比例，請核對不同角度的五官。</td></tr></table>
+<h2>想換動作、表情或衣服</h2>
+<p>點「框選人物」，從頭髮上方拖到下巴下方，盡量讓服裝與背景留在框外。這個框只影響參考圖，不會裁掉輸出。換掉第一張圖後不會把舊範圍套到新圖。</p>
+<p>展開「提示詞補強」，點選需要的片段就能把英文句子加入正向提示詞。想閉嘴微笑時，移除原本張嘴或大笑的文字。想讓鞋子入鏡，請移除半身、特寫等相反要求。衣領若露出舊領帶，可描述拉鍊的位置與胸前材質。連帽外套遮住頭髮時，可一起加入「露出髮型」與「帽子放下」。也能按「撤回加入」逐句撤回。</p>
+<p>全身構圖實測有效的寫法是讓鞋子與地面產生互動，例如在雨天月台描述靴子、水窪和倒影。人物強度 1 是這輪最穩定的起點。0.6 可減少原圖影響，臉部也比較容易改變。設定圖的側面可能少一件外套，建議明確寫出每個角度可見的袖子顏色與層次。</p>
+<h2>人物工具</h2>
+<p>「角色記憶」可把目前人物圖存成繪匣角色資產。載入時會使用前三張角色圖，在指定服裝或場景時只替換第一張。設定依角色與底模存在此瀏覽器，換電腦、清除網站資料後不會自動同步。支援記住設定與沿用最高分的配方。自動排列依現有圖片用途排序，普通上傳的多張圖片預設為同一人，請確認順序。</p>
+<p>「自動框臉」由 CPU 偵測單一臉孔，找不到或多人時保留原範圍。手動畫框優先。去背會用灰底取代背景。分段強度的「平衡」在前、中、後期分別使用人物強度的 0.8、1、1.25 倍，「構圖自由」為 0.5、1、1.55 倍，最高 3。關閉進階選項仍可使用原本的 GG Krea2 工作流。</p>
+<p>勾選成品評分後，同批產出的圖片會按照臉部相似度、清晰度和可用的服裝及場景配色排序。這是相對比較，並不判斷服裝剪裁、肢體正確性、姿勢或文字是否符合。側臉和動漫有時無法辨識。未能比對單一臉孔時不參與推薦。分數 JSON 存在 ComfyUI 的 input 目錄，檔名為 pd-result 開頭，沒有保存臉部特徵向量。成品比較顯示本次工作階段的最近一批。</p>
+<p>低分修臉為選填。它沿用同一個 Krea 2 模型和參考條件，在臉部遮罩內重算 5 步，只有臉部分數和總分都提高才採用。選擇「多抽一張」後，整批臉部分數都低於門檻且佇列空閒才會再試一次，會增加運算時間。系列模式不自動補抽。完成後可在比較區下載本批 ZIP，從角色記憶載入的人物還可將成品加入角色資產。表情、服裝、視角和畫風系列使用原本的生成張數，請先移除衝突描述。</p>
+<h2>第一次安裝</h2>
+<p>請在運行 ComfyUI 的主機操作。需能正常使用 Krea 2 Turbo、含視覺層的 Qwen3-VL 4B 編碼器及 Qwen Image VAE。安裝包只取得參考功能的額外檔案。請先閱讀 <a href="https://huggingface.co/conradlocke/krea2-identity-edit/blob/main/LICENSE_V2.md">V2 使用條件</a>及 <a href="https://krea.ai/krea-2-licensing">Krea 2 授權</a>。V2 作者僅開放個人非商業用途免費使用，商業使用需另取得書面授權。</p>
+<p><a class="dl" download href="/static/paintdeck-krea-reference.zip">下載安裝工具</a></p>
+<ol><li>解壓縮到一般資料夾，Windows 開啟 <code>Install.cmd</code>，把內含 <code>main.py</code> 的 ComfyUI 資料夾拖進視窗再按 Enter。使用可攜版內附 Python 或已安裝的 Python 3.9 以上。</li>
+<li>其他系統或指令列可用 <code>python install_krea_ref.py "/path/to/ComfyUI"</code>。加上 <code>--check</code> 只檢查現有檔案。</li>
+<li>工具從原作者下載約 930 MB 並檢查 SHA-256。若同名檔案內容不同會停止。等佇列閒置，重啟 ComfyUI，再按繪匣的「檢查配方」。</li></ol>
+<h2>手動安裝與排錯</h2>
+<p>人物節點需 ComfyUI 的 Python 包含 NumPy、PyTorch 和含 DNN 的 OpenCV 4.8 以上。工具會下載 <a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet">YuNet</a>、<a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface">SFace</a> 與 <a href="https://github.com/danielgatis/rembg">U²-Net 小型權重</a>。不會把你的照片傳到外部服務。<br>將 <a href="https://github.com/xducer/comfyui-gg-krea2/tree/e6457864efe6a5f225093fedc48dac2c010a682d">GG Krea2 0.6.1</a> 放入 <code>custom_nodes/comfyui-gg-krea2</code>。從 <a href="https://huggingface.co/conradlocke/krea2-identity-edit/tree/main">模型頁</a> 取得 <code>krea2_identity_edit_v2_r64.safetensors</code>、<code>krea2_general_edit_v2_r64.safetensors</code>，放在 <code>models/loras</code> 根目錄，保留隨附授權與 NOTICE。請勿在 LoRA 列重複掛載。</p>
+<p>先試 640 × 640、8 步、CFG 1、Euler、simple、讀圖 512、人物強度 1。臉部偏差可試 1.5 或 2；構圖過度跟隨來源則降低強度。只有一張顯卡時避免同時載入多份模型。記憶體不足時先減少參考圖，讀圖降至 384。角色設定圖不使用讀圖選單。</p>
+<p>首次檢查或使用會在本機註冊 PD-K2 工作流。參考模式使用主機、固定的參考節點和整張重算，普通圖生圖的重繪幅度與二次放大不會套用。要回到舊流程，請選「重繪原圖」。</p></main></html>

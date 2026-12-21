@@ -237,6 +237,13 @@ function noteProgress(job, value, max) {
   prog.set(job, p);
 }
 
+export function readTransport() {
+  const active = jobs.find(x=>x.id===running && x.status==="running") || jobs.find(x=>x.status==="running");
+  if(!active)return null;
+  const p=prog.get(active.id);
+  return {id:active.id,value:p?.value,max:p?.max,remaining:etaOf(active)?.left,started:active.started,model:active.params?.model};
+}
+
 function etaOf(j) {
   const p = prog.get(j.id);
   if (p && p.value > p.v0) {

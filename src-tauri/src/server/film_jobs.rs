@@ -52,6 +52,9 @@ pub(super) fn valid_size(s: &str) -> bool {
 fn path(app: &Shared, ticket: &str) -> PathBuf {
     app.paths.data.join("film-tela").join(ticket)
 }
+pub(super) fn has_jobs() -> bool {
+    !QUEUE.lock().unwrap().is_empty()
+}
 pub(super) fn is_pending(id: &str) -> bool {
     QUEUE.lock().unwrap().contains_key(id)
 }
@@ -319,6 +322,7 @@ struct Server {
     client: reqwest::Client,
     base: String,
     token: String,
+    log_dir: PathBuf,
     key: (Vec<String>, Option<u16>, PathBuf),
 }
 static WARM: tokio::sync::Mutex<Option<Server>> = tokio::sync::Mutex::const_new(None);
@@ -352,12 +356,13 @@ impl Server {
                 .map_err(err)?,
             base: format!("http://{address}"),
             token,
+            log_dir: d.to_owned(),
             key: (args, o.device, root(app)),
         };
         let since = Instant::now();
         while since.elapsed() < Duration::from_secs(300) {
             if s.process.try_wait().map_err(err)?.is_some() {
-                return Err("Tela 服務未啟動，請檢查 serve.log".into());
+                return Err(render_error(d, "serve.log", "Tela 服務未啟動，請檢查 serve.log".into(), &o.shot.loras));
             }
             if let Ok(r) = s.get("/health").send().await {
                 if let Ok(v) = r.json::<Value>().await {
@@ -440,7 +445,8 @@ async fn generate(app: &Shared, o: &Order, d: &Path) -> R<()> {
                 Server::serve(app, o, d, args).await?
             }
         };
-        server.generate(s, d).await?;
+        server.generate(s, d).await
+            .map_err(|e| render_error(&server.log_dir, "serve.log", e, &s.loras))?;
         if o.mode == Mode::Fast {
             let token = server.token.clone();
             *WARM.lock().await = Some(server);
@@ -480,7 +486,7 @@ async fn generate(app: &Shared, o: &Order, d: &Path) -> R<()> {
             ]),
             "Tela 拍攝",
         )
-        .await?;
+        .await.map_err(|e| render_error(d, "render.log", e, &s.loras))?;
     }
     Ok(())
 }

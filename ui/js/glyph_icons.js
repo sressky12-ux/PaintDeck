@@ -6,7 +6,7 @@ export const GLYPH_ICON = {
   '↻': 'redo', '↷': 'redo', '↺': 'undo', '↶': 'undo',
   '◆': 'diamond', '✦': 'sparkle', '⚠': 'warn',
   '▾': 'caretD', '▴': 'caretU', '▸': 'caretR', '◀': 'caretL',
-  '▶': 'play', '■': 'stop', '⚡': 'bolt', '🔒': 'lock', '✎': 'pencil',
+  '▶': 'play', '■': 'stop', '⚡': 'bolt', '🔒': 'lock', '🔓': 'unlock', '✎': 'pencil',
   '☰': 'list', '▦': 'grid', '⇄': 'swap', '⇆': 'swap', '↔': 'swap',
   '💡': 'tip', '🎲': 'die', '♡': 'heart', '♪': 'note', '👍': 'thumb', '🎬': 'clap', '📁': 'folder',
 };

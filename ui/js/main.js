@@ -110,6 +110,7 @@ function connect() {
     if (typeof ev.data !== "string") return gen.onPreview(ev.data);
     const m = JSON.parse(ev.data);
     diagnostics.onEvent(m);
+    if (["hello","start","progress","finish","queue","comfy","image"].includes(m.type)) document.dispatchEvent(new CustomEvent("aw:transport",{detail:m}));
     switch (m.type) {
       case "hello": {
         setOnline(m.online, m.remaining);
@@ -148,7 +149,7 @@ function connect() {
       case "pe": if (app.state) app.state.pe = m; pe.onStatus(m); settings.onPe?.(m); deck.onPe(m); break;
     }
   };
-  ws.onclose = () => { setOnline(false); setTimeout(connect, 2000); };
+  ws.onclose = () => { document.dispatchEvent(new CustomEvent("aw:transport",{detail:{type:"disconnect"}})); setOnline(false); setTimeout(connect, 2000); };
 }
 
 $("#peChip").onclick = async () => {
@@ -237,6 +238,7 @@ system.init();
 topbar.init();
 gen.init();
 stage.init(stageDock);
+import("./aw-console.js?rev=2214").then(()=>import("./transport.js")).catch(e=>console.error("AW-2000",e));
 finder.init(stageDock);
 taglibPage.init();   // 要在 gen.init 之後：隨機頁接的是生成頁的提示詞框
 modeldrop.init();   // 全域拖放加裝模型（視窗任何地方）
@@ -286,7 +288,7 @@ connect();
 // 網址的 #gallery、#loras、#civitai、#settings、#director、#comic、#agent 直接打開那一頁；#jobs 打開任務面板、#help 打開說明（系統列選單也用這個）
 function fromHash() {
   const h = location.hash.slice(1);
-  if (["gen", "taglib", "gallery", "assets", "loras", "modelcenter", "civitai", "settings", "director", "comic", "agent", "train", "api"].includes(h)) showPage(h);
+  if (["gen", "taglib", "gallery", "assets", "loras", "modelcenter", "civitai", "settings", "director", "comic", "agent", "train", "api", "booru", "posewear"].includes(h)) showPage(h);
   else if (h === "jobs") queue.toggle();
   else if (h === "help") system.openHelp();
 }
