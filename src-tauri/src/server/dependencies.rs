@@ -271,13 +271,12 @@ pub async fn check(State(app): State<Shared>, Body(q): Body) -> ApiResult {
     req.dedup();
     let mut cache = std::collections::HashMap::new();
     for (node, key, folder, name) in req {
-        if !cache.contains_key(&(node, key)) {
-            cache.insert(
-                (node, key),
-                app.comfy.options(node, key).await.map_err(|e| e.0),
-            );
-        }
-        rows.push((node, folder, name, cache[&(node, key)].clone()));
+        use std::collections::hash_map::Entry;
+        let options = match cache.entry((node, key)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(app.comfy.options(node, key).await.map_err(|e| e.0)),
+        };
+        rows.push((node, folder, name, options.clone()));
     }
     let issues = blocking(move || {
         let mut problems = node_issues;
