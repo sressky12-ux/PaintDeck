@@ -62,3 +62,32 @@ test("允許自動更新時仍只補裝過舊的共用引擎",async()=>{
   assert.equal(await external.c.ensureEngine(true),false);
   assert.equal(external.starts(),0);
 });
+test("安裝檢查分開列出繪圖、輔助及影片缺件，離線不誤報",()=>{
+ const {c}=fixture();
+ const state={online:true,audit:{qwen:false,depth:false,h3hq:false,refmod:false,selflift:true}};
+ const msg=c.checkupText({},null,state);
+ assert.match(msg,/繪圖核心節點　未備齊：千問/);
+ assert.match(msg,/輔助功能節點　未備齊：深度辨識/);
+ assert.match(msg,/影片選配節點　未備齊：二次取樣、RefMod/);
+ assert.doesNotMatch(msg,/SelfLift/);
+ assert.doesNotMatch(c.checkupText({},null,{...state,online:false}),/影片選配節點/);
+});
+test("選配補裝：只在本機、有可靠診斷才列出，共用權重遺失時也能修復",async()=>{
+ const {c}=fixture();
+ const p={online:true,audit:{gguf:false,h3weight:false,selflift:true,h3hq:false,refmod:false}};
+ const kinds=c.repairOptions(p);
+ assert.equal(kinds.map(x=>x[0]).join(","),"gguf,selflift,h3hq,refmod");
+ for(const q of [{...p,remote:true},{...p,online:false},{online:true},null])assert.equal(c.repairOptions(q).length,0);
+ const calls=[];
+ c.api=async url=>{calls.push(url);if(url.includes("selflift"))throw Error("中斷")};
+ const text=await c.installOptions(kinds,()=>{});
+ assert.deepEqual(calls,["/api/plugins/gguf/install","/api/plugins/selflift/install","/api/plugins/h3hq/install","/api/refmod/install"]);
+ assert.match(text,/SelfLift.*中斷/);assert.match(text,/重開 ComfyUI/);
+ p.audit.h3weight=true;
+ assert.equal(c.repairOptions(p).length,3);
+ const chunk=c.repairOptions({online:true,audit:{h3chunk:false}});
+ c.api=async (url,{json})=>{assert.equal(url,"/api/film/dependencies");assert.equal(json.nodes[0],"ComfyUI-KJNodes");assert.equal(json.install,true);return {installed:json.nodes}};
+ assert.match(await c.installOptions(chunk,()=>{}),/重開 ComfyUI/);
+ c.api=async()=>({installed:[],unknown:["ComfyUI-KJNodes"]});
+ assert.match(await c.installOptions(chunk,()=>{}),/無法安裝/);
+});

@@ -286,21 +286,28 @@ pub fn needs_advanced(p: &Value) -> bool {
 
 // ---------------------------------------------------------------- 資訊
 fn h3ish(n: &str) -> bool {
-    let l = n.to_lowercase();
+    let l = n.rsplit(['/', '\\']).next().unwrap_or(n).to_lowercase();
+    if crate::families::family_from_name(&l)==crate::families::MMIMG || l.contains("h3_image") || l.contains("h3-image"){return false}
     l.contains("h3") || l.contains("10eros") || l.contains("minimax")
 }
 
-/// 本機沒指定模型時挑哪顆：10Eros w4a8（8GB 卡實測最快）→ GGUF；都沒有＝None（用預設 int8）。
+/// 本機沒指定模型時挑哪顆：10Eros w4a8（8GB 卡實測最快）→ GGUF → 其他 10Eros；都沒有＝None（用預設 int8）。
 /// 只挑 10Eros：官方 fl2va 那類 w4a8 不一定每種玩法都能用（2026-10-30）
 pub(super) fn pick_local_model(models: &[String]) -> Option<String> {
     let l = |m: &&String| m.to_lowercase();
     models
         .iter()
-        .find(|m| l(m).contains("10eros") && l(m).contains("w4a8"))
-        .or_else(|| models.iter().find(|m| l(m).ends_with(".gguf")))
+        .find(|m| h3ish(m) && l(m).contains("10eros") && l(m).contains("w4a8"))
+        .or_else(|| models.iter().find(|m| h3ish(m) && l(m).ends_with(".gguf")))
+        .or_else(|| models.iter().find(|m| h3ish(m) && l(m).contains("10eros") && l(m).ends_with(".safetensors")))
         .cloned()
 }
 
+// SelfLift 即使沒有 H3 放大權重也會列出 none 及其他家族的模型。
+fn has_h3_upscaler(values:&[Value])->bool{
+    let files:Vec<_>=values.iter().filter_map(Value::as_str).map(String::from).collect();
+    files.iter().any(|v|v==h3::UPSCALER)||crate::comfy::match_listed(h3::UPSCALER,&files).is_some()
+}
 /// 低顯存切塊的節點（ComfyUI-KJNodes 的 MiniMaxChunkFeedForward）在不在
 pub(super) async fn local_chunk_node(app: &Shared) -> bool {
     // chunks 是 INT 欄位、沒有選項清單：看節點在不在就好
@@ -389,7 +396,10 @@ pub(super) struct LocalFiles {
 /// H3 本機要的檔缺哪些（主模型、文字編碼器、影像 VAE、聲音 VAE）：空的＝都有
 pub(super) fn local_missing(have: &LocalFiles, model: &str, te: &str) -> Vec<String> {
     let need = [(&have.unets, model), (&have.clips, te), (&have.vaes, h3::VAE), (&have.vaes, h3::AVAE)];
-    need.into_iter().filter(|(v, n)| !v.iter().any(|x| x == n)).map(|(_, n)| n.to_string()).collect()
+    need.into_iter().filter(|(v,n)| {
+        !v.iter().any(|x|x==n) && crate::comfy::match_listed(n,v).is_none()
+            && !matches!(crate::comfy::pick_alternative(n,v),Ok(Some(_)))
+    }).map(|(_,n)|n.to_string()).collect()
 }
 
 pub(super) async fn local_files(app: &Shared) -> LocalFiles {
@@ -560,7 +570,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
             .filter(|n| h3ish(n))
             .collect::<Vec<_>>(),
             super::api_cloud::remote_options(&app, "LoraLoaderModelOnly", "lora_name").await,
-            !super::api_cloud::remote_options(&app, "SelfLiftH3Sampler", "upscaler_model").await.is_empty(),
+            super::api_cloud::remote_options(&app, "SelfLiftH3Sampler", "upscaler_model").await.iter().any(|s|s==h3::UPSCALER),
         )
     } else {
         (vec![], vec![], false)
@@ -573,7 +583,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         let loras = names(app.comfy.options("LoraLoaderModelOnly", "lora_name").await.unwrap_or_default());
         let h3_loras = local_h3_loras(&app, &loras).await;
         // 「SelfLift 兩段取樣」要裝 SelfLiftH3Sampler 自訂節點
-        let selflift = app.comfy.options("SelfLiftH3Sampler", "upscaler_model").await.map(|v| !v.is_empty()).unwrap_or(false);
+        let selflift = app.comfy.options("SelfLiftH3Sampler", "upscaler_model").await.is_ok_and(|v|has_h3_upscaler(&v));
         (nodes, models, loras, h3_loras, selflift)
     } else {
         (false, vec![], vec![], vec![], false)
@@ -701,6 +711,13 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         }
         local_chunk_node(&app).await
     };
+    if !cloud&&!rhub {
+        for (key,node,field) in [("selflift","SelfLiftH3Sampler","upscaler_model"),("two_pass","MinimaxH3LatentUpscaler3D","model_name")] {
+            if !crate::py::truthy(p.get(key)){continue}
+            let choices=app.comfy.options(node,field).await.map_err(|_|bad(format!("本機未載入 {node}，請先關閉這項加速或高畫質二采；不需重裝 H3 主模型")))?;
+            if !has_h3_upscaler(&choices){return Err(bad(format!("本機 {node} 缺少放大權重 models/latent_upscale_models/{}，可先關閉這個選項",h3::UPSCALER)))}
+        }
+    }
     fit_chunks(&mut p, has_chunk_node).map_err(bad)?;
     let p = Value::Object(p);
     let mode = mode_of(&p);
@@ -1130,12 +1147,25 @@ mod tests {
 
     /// 2026-10-30 使用者轉來的回報：影片模型沒裝也照送 ComfyUI，失敗後叫人去刷新 LoRA。送出前就講清楚缺哪個檔
     #[test]
+    fn image_weights_never_count_as_video(){
+        let names=vec!["h3/minimax_h3_image_pruned_w4a8.safetensors".to_string(),"MiniMax-H3-Image.gguf".into(),"H3/qwen.safetensors".into()];
+        assert!(keep_h3(names,&[]).is_empty());
+        assert!(h3ish("models/10Eros_Max_h3_TURBO-hybrid_beta5_w4a8_14gb_optimized.safetensors"));
+    }
+    #[test]
+    fn real_upscaler_only(){
+        assert!(!has_h3_upscaler(&[json!("none"),json!("steppe_wan_2_1_200M_1step.safetensors")]));
+        assert!(has_h3_upscaler(&[json!(format!("h3/{}",h3::UPSCALER))]));
+    }
+    #[test]
     fn missing_files_listed() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let only_unet = LocalFiles { unets: s(&[h3::MODEL_W4A8]), clips: vec![], vaes: vec![] };
         assert_eq!(local_missing(&only_unet, h3::MODEL_W4A8, h3::TE), vec![h3::TE, h3::VAE, h3::AVAE]);
         let all = LocalFiles { unets: s(&[h3::MODEL_W4A8]), clips: s(&[h3::TE]), vaes: s(&[h3::VAE, h3::AVAE]) };
         assert!(local_missing(&all, h3::MODEL_W4A8, h3::TE).is_empty());
+        let nested=LocalFiles{unets:all.unets.clone(),clips:vec!["H3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors".into()],vaes:all.vaes.iter().map(|f|format!("H3/{f}")).collect()};
+        assert!(local_missing(&nested,h3::MODEL_W4A8,h3::TE).is_empty());
         assert_eq!(local_missing(&all, "my-own-h3.safetensors", h3::TE), vec!["my-own-h3.safetensors"]);
     }
 

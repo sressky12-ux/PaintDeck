@@ -41,7 +41,7 @@ function load(initial = {}) {
   const mkSel = (opts, value) => ({ options: opts.map((v) => ({ value: v })), value });
   const fields = {
     model: mkSel(['anima-turbo.safetensors', 'anima-base.safetensors', 'moss-sft.safetensors', 'qwen-anime.safetensors', 'qwen_image_2.1_turbo.safetensors', 'krea2-turbo.safetensors', 'sdxl-noob.safetensors', 'sdxl-lightning.safetensors', 'wf:custom1'], initial.model || 'anima-turbo.safetensors'),
-    steps: { value: initial.steps ?? 8 },
+    steps: Object.assign(new EventTarget(), { value: initial.steps ?? 8 }),
     cfg: { value: initial.cfg ?? 1 },
     sampler: mkSel(['euler', 'euler_ancestral', 'er_sde', 'dpmpp_2m'], initial.sampler || 'euler'),
     scheduler: mkSel(['simple', 'normal', 'karras', 'sgm_uniform', 'beta'], initial.scheduler || 'simple'),
@@ -80,6 +80,7 @@ function load(initial = {}) {
     grab('function modelDefaults('),
   ].join('\n');
   const context = vm.createContext({
+    Event,
     F: (id) => fields[id],
     S,
     app,

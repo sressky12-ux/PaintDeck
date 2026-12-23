@@ -1,5 +1,19 @@
 [
   {
+    "path": "model_patches/anima-lllite-pose-1.safetensors",
+    "size": 23310040,
+    "sha256": "ddb543be5e74ce8ca79ae45807aa0c1328a4888e00706727c6fd7100dde7c864",
+    "url": "https://huggingface.co/Comfy-Org/Anima-LLLite/resolve/5b79999eead3359a3b888af05ae868d5abed34a2/model_patches/anima-lllite-pose-1.safetensors",
+    "note": null
+  },
+  {
+    "path": "checkpoints/sdpose_wholebody_fp16.safetensors",
+    "size": 1916645792,
+    "sha256": "63d01f9a7494560693b24767f4469d59c9d3266b31ff0a253e74d1e611442721",
+    "url": "https://huggingface.co/Comfy-Org/SDPose/resolve/acb43fbe8142b54d9ebd52b720b81dd4e14c8d81/checkpoints/sdpose_wholebody_fp16.safetensors",
+    "note": null
+  },
+  {
     "path": "diffusion_models/anima-aesthetic-v1.1.safetensors",
     "size": 4182230656,
     "sha256": "3c1868387a3a1ff504bbb87c33678321965ead381fcf87afbd0264daa600c082",

@@ -121,6 +121,7 @@
         <summary id="ggufSummary">找不到 GGUF？</summary>
         <div class="muted sm" id="ggufStatus" role="status"></div>
         <ul id="ggufSkipped" class="muted sm" style="padding-left:1.2em;overflow-wrap:anywhere;max-height:10em;overflow-y:auto" hidden></ul>
+        <button type="button" class="akey sm go" id="ggufInstall" hidden>安裝 GGUF 讀取工具</button>
         <button type="button" class="akey sm" id="ggufRefresh">重新整理模型清單</button>
       </details>
       <div id="turboRow"><span class="sub">加速 LoRA（只有非 turbo 模型需要）</span><select id="turboLora"><option value="">不使用（30 步、品質優先）</option></select></div>
@@ -153,16 +154,17 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p>工作台新增深淺雙主題、雙圖比較及創作分支，可切回分欄布局。</p>
-        <p>Krea 2 支援角色、場景和服裝參考。拖曳縮圖可排序，滑桿可分別調整強度。</p>
-        <p>修正 Windows 本機 H3 讀取 LoRA 路徑、Tela INT4 掛載 LoRA，以及安裝時的檔案占用問題。</p>
+        <p><strong>安裝與補件</strong>：看作品挑模型，生圖前檢查缺少的元件，再按需補裝。</p>
+        <p><strong>ComfyUI 版本管理</strong>：可下載官方新版試用、切回舊版，並檢查選用的加速工具。</p>
+        <p><strong>顯存管理</strong>：可在系統面板釋放未使用的顯示記憶體。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
         <button type="button" class="akey sm" id="releaseDismiss">知道了</button></details>
       </aside>
       <!-- 基本版的檔只裝了一半（安裝中途關掉）：提醒去補（gen.js checkBasic） -->
-      <div class="warnbox sm" id="basicMissing" hidden><span id="basicMissingText"></span> <a class="akey sm go" href="/setup#models">去補下載</a> <button class="akey sm" id="basicMissingHide" type="button">不要再提醒</button></div>
+      <div class="warnbox sm" id="pendingSetup" hidden>上一次安裝尚未完成。 <a class="akey sm go" href="/setup#resume">接續安裝</a> <button type="button" class="akey sm" id="hidePending">收起</button></div>
+      <div class="warnbox sm" id="basicMissing" hidden><span id="basicMissingText"></span> <button type="button" id="basicRepair" class="akey sm" hidden>一鍵補齊缺件</button> <button type="button" id="basicRecheck" class="akey sm">重新檢查</button> <a class="akey sm go" href="/setup#models">安裝與修復</a> <button class="akey sm" id="basicMissingHide" type="button">收起</button></div>
     </section>
 
     <!-- 選了「⚙ 生圖工作流」才出現：照工作流每個節點的欄位長出來的參數面板（wfpanel.js） -->
@@ -1773,6 +1775,13 @@
     </section>
     <section class="box" id="setUpdates" data-group="system">
       <h3>環境健檢</h3>
+      <details id="comfyVersions" class="fold" style="margin:10px 0 16px">
+        <summary>ComfyUI 版本管理　·　推薦版、試用新版與回滾</summary>
+        <p class="muted sm">下載到獨立資料夾，不會換掉原版。模型、作品、設定和外掛共用；Python 套件分開，第三方外掛可能需另裝套件。回滾只切換引擎，不復原共用資料。</p>
+        <div id="comfyVersionInfo" style="margin:10px 0;padding:12px 14px;white-space:pre-line;background:var(--screen);color:var(--ph-green);font:600 14px/1.75 var(--f-data);border-radius:6px;box-shadow:inset 0 2px 5px #0009,0 1px var(--case-hi)"></div>
+        <div id="comfyVersionActions" class="row gap wrap" style="margin:10px 0"></div>
+        <div id="comfyVersionNote" class="sm" role="status" aria-live="polite"></div>
+      </details>
       <div class="row gap wrap">
         <label for="memoryPolicy">本機助手記憶體</label>
         <select id="memoryPolicy"><option value="balanced">平衡（預設）</option><option value="fast">極速</option><option value="low">低記憶體</option></select>
@@ -1785,6 +1794,7 @@
         <button type="button" class="akey sm" data-page-target="modelcenter">比對重複模型</button>
       </div>
       <p class="muted sm">檢查本機服務，不會啟動模型。摘要只含版本、容量、狀態和錯誤分類，不含帳號、路徑、圖片或提示詞。</p>
+      <div id="optionalRepairs" hidden></div>
       <pre id="checkupText" hidden class="sm" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
       <p id="healthState" class="sm" role="status">正在核對本機環境…</p>
       <p id="healthAdvice" class="muted sm"></p>

@@ -10,7 +10,7 @@ function panel(family = "anima", count = 1) {
   const fields = {}, requests = [], timers = [];
   const F = id => fields[id] ??= { classList:{toggle(){}}, previousElementSibling:{}, replaceChildren(...items) { this.items = items; }, append() {} };
   const ctx = vm.createContext({
-    portrait:{defaults:{}}, F, S:{ mode:"img2img", family }, fam:() => ctx.S.family, isTurboModel:() => false,
+    localTarget:()=>true, portrait:{defaults:{}}, F, S:{ mode:"img2img", family }, fam:() => ctx.S.family, isTurboModel:() => false,
     refs:{ get:() => Array(count), syncView(){} }, el:(_, o, label) => label, $$:() => [],
     api:url => new Promise((resolve, reject) => requests.push({ url, resolve, reject })),
     setTimeout:fn => timers.push(fn)
@@ -18,7 +18,7 @@ function panel(family = "anima", count = 1) {
   const panelCode = source.slice(source.indexOf("let snapEnabled"), source.indexOf("const F = (id)"));
   vm.runInContext(panelCode.replace("export function", "function") +
     source.match(/function effectiveMode\([\s\S]*?\n\}/)[0] + "\nsnapEnabled = true;\n" +
-    source.match(/F\("snapRetry"\).onclick = .*;/)[0], ctx);
+    source.match(/F\("snapRetry"\).onclick = async \(\) => \{[\s\S]*?\n  \};/)[0], ctx);
   F("steps").value = "31";
   ctx.syncSnapPanel();
   return { ctx, F, requests, timers };

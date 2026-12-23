@@ -96,7 +96,8 @@ pub(super) fn git(args: &[&str], dir: Option<&Path>) -> Result<String, String> {
 
 /// 已經裝的那份是不是釘的 commit（不是 git 資料夾、讀不到都算不是）
 pub(super) fn installed_commit(dir: &Path) -> Option<String> {
-    dir.join(".git").exists().then(|| git(&["rev-parse", "HEAD"], Some(dir)).ok()).flatten()
+    if dir.join(".git").exists() {git(&["rev-parse", "HEAD"], Some(dir)).ok()}
+    else {super::plugin_archive::version(dir)}
 }
 
 /// 把外掛 git clone 到 dest（ComfyUI 的 custom_nodes\<名字>），釘在 commit。回「這次真的裝了」（已經是這版＝false）。
@@ -111,6 +112,9 @@ pub(super) fn clone_pinned(dest: &Path, repo: &str, commit: &str, dir: &str) -> 
     }
     let parent = dest.parent().ok_or("ComfyUI 資料夾不對")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if git(&["--version"],None).is_err(){
+        return super::plugin_archive::install(dest,repo,commit);
+    }
     let tmp = parent.join(format!("{dir}-installing.disabled"));
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp).map_err(|e| format!("上次沒裝完的暫存資料夾刪不掉：{e}"))?;

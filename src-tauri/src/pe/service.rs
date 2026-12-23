@@ -464,6 +464,13 @@ impl Service {
         Ok(())
     }
 
+    pub fn cancel_all(&self) {
+        let map = self.cancels.lock().unwrap_or_else(|e| e.into_inner());
+        for t in map.values() {
+            t.cancel();
+        }
+    }
+
     pub fn cancel(&self, rid: &str) -> bool {
         match self
             .cancels

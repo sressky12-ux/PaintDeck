@@ -516,7 +516,7 @@ impl Comfy {
         if let Some(list) = spec[0].as_array() {
             return Ok(list.clone());
         }
-        Ok(spec[1]["options"].as_array().cloned().unwrap_or_default())
+        spec[1]["options"].as_array().cloned().ok_or_else(|| ComfyGetError::Response(ComfyError(format!("無法辨識 {node}.{field} 的清單格式"))))
     }
 
     /// ComfyUI 全部節點的資訊（GET /object_info，整份可能好幾 MB）。快取 60 秒；
@@ -918,11 +918,11 @@ const FRIENDLY: &[(&[&str], &str)] = &[
     // 要排在「value not in list」前面：CLIPLoader 的 type 選單沒有 moss_image＝ComfyUI 程式太舊，跟模型檔無關（2026-10-30 有人因此重下模型）
     (&["'moss_image' not in"],
      "這台 ComfyUI 的程式還沒有 MOSS-Image 支援（模型檔沒問題，不用重新下載；官方正式版到 0.40.0 都還沒有 MOSS）。解法：ComfyUI 是 0.38.0 的話，到「設定 → 安裝與修復」再按一次安裝，會自動補上；其他版本的免安裝版執行 ComfyUI 資料夾裡的 update\\update_comfyui.bat 更新到最新開發版（不要用 update_comfyui_stable.bat），或讓安裝精靈另外下載一份 ComfyUI。"),
-    (&["value not in list: lora_name"],
-     "ComfyUI 找不到指定的 LoRA。請重新整理影片 LoRA 清單，核對子資料夾與檔名後重新選取。"),
+    (&["value not in list lora_name"],
+     "ComfyUI 找不到指定的 LoRA。解法：到 LoRA 分頁按「重新整理清單」（影片的在影片台重新整理），核對子資料夾與檔名後重新選取。"),
     // 要排在「value not in list」前面：H3 影片的模型檔沒裝（2026-10-30 回報：站叫人去 LoRA 分頁刷新，方向錯）
     (&["minimax_h3", "10eros_max_h3", "qwen3vl_32b_minimax"],
-     "這台 ComfyUI 沒有 H3 影片的模型檔（主模型、文字編碼器或 VAE）。解法：到安裝精靈勾「H3 影片（本機，選配）」下載，或在 H3 影片台改用雲端。"),
+     "這台 ComfyUI 缺 MiniMax H3 的模型檔（檔名在下面的原始訊息裡；文字編碼器是圖片和影片共用的）。解法：到安裝精靈，畫圖、改圖勾「MiniMax H3 Image 圖片（選配）」，做影片勾「H3 影片（本機，選配）」或在 H3 影片台改用雲端。"),
     (&["value not in list"],
      "找不到選的模型或 LoRA 檔（可能被移走或改名；匯入的工作流也可能寫著你沒有的檔）。解法：LoRA 分頁按「重新整理清單」，重新選一次模型／LoRA；用「⚙ 生圖工作流」時，到左欄「工作流參數」把標紅的欄位換成你有的檔（檔名在下面的原始訊息裡）。"),
     (&["mat1 and mat2", "size mismatch", "shapes cannot be multiplied", "lora key not loaded"],
@@ -952,21 +952,57 @@ fn merge_image_unets(regular: &mut Vec<Value>, gguf: &[Value]) {
     regular.extend(gguf.iter().filter(|item| take(item, true)).cloned());
 }
 
+/// 拿掉「not in ['a', 'b', …]」裡的可選檔清單，留下「not in []」
+fn without_choices(low: &str) -> String {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"not in \[(?:'[^']*'|[^\]'])*\]").expect("regex")).replace_all(low, "not in []").into_owned()
+}
+
+/// 缺的檔裡有 MiniMax H3 Image（圖片）專用的主模型或 VAE → 說明缺哪幾個、去哪補。
+/// 文字編碼器跟 H3 影片共用，只缺它看不出是圖片還是影片，留給 FRIENDLY 講
+fn mmimage_missing(low: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"value not in list (unet_name|vae_name|clip_name): '([^']+)'").expect("regex"));
+    let miss: Vec<(String, String)> = re.captures_iter(low).map(|c| (c[1].to_string(), c[2].to_string())).collect();
+    if !miss.iter().any(|(_, n)| n.contains("minimax_h3_image")) {
+        return None;
+    }
+    let mut names: Vec<&str> = vec![];
+    for (field, n) in &miss {
+        let label = match field.as_str() {
+            "unet_name" if n.contains("minimax_h3_image") => "主模型",
+            "vae_name" if n.contains("minimax_h3_image") => "VAE",
+            "clip_name" if n.contains("minimax_h3") => "文字編碼器（跟 H3 影片共用）",
+            _ => continue,
+        };
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    }
+    Some(format!(
+        "MiniMax H3 Image（改圖、畫圖用，不是影片）還缺：{}。解法：到「設定 → 安裝與修復」的安裝精靈勾「MiniMax H3 Image 圖片（選配）」補下載；不想下載的話，把改圖引擎或模型改選 Qwen 2.1。",
+        names.join("、")
+    ))
+}
+
 pub fn friendly(msg: &str) -> String {
     if msg.is_empty() {
         return String::new();
     }
-    let low = msg.to_lowercase();
-    // 只看缺少的選項，後面的可選檔清單也可能含有 MiniMax，不可誤報。
-    let failed = low.split(" not in [").next().unwrap_or(&low);
+    // ComfyUI 的訊息是「Value not in list」＋details「vae_name: '…' not in […]」，explain 用空白接起來，中間沒有冒號
+    // （2026-12-22 回報：以前比對的是有冒號的寫法，H3 Image 缺檔的說明從來沒出現過，全被講成缺 H3 影片）。
+    // 可選檔清單也可能含有 MiniMax，先拿掉，只看缺少的檔。
+    let low = without_choices(&msg.to_lowercase().replace("value not in list: ", "value not in list "));
+    let failed = low.as_str();
+    if let Some(text) = mmimage_missing(&low) {
+        return format!("{text}\n（原始訊息：{}）", head(msg, 300));
+    }
     let hint = if failed.contains("unexpected architecture type in gguf") {
         Some("目前的 ComfyUI-GGUF 不支援這個模型架構。請查看模型作者指定的節點與版本")
-    } else if failed.contains("value not in list: unet_name:") && failed.contains(".gguf") {
+    } else if failed.contains("value not in list unet_name:") && failed.contains(".gguf") {
         Some("這台 ComfyUI 的 GGUF 清單找不到該檔，請確認模型資料夾與檔名並重新整理清單")
-    } else if failed.contains("value not in list: unet_name:") && failed.contains("minimax_h3_image_pruned_") {
-        Some("MiniMax H3 Image 的主模型還沒下載，到下載中心找『MiniMax H3 Image』")
-    } else if failed.contains("value not in list: vae_name:") && failed.contains("minimax_h3_image_vae_") {
-        Some("MiniMax H3 Image 的 VAE 還沒下載，到下載中心找『MiniMax H3 Image』")
     } else if low.contains("minimaxh3imageconditioning") && ["not found", "does not exist", "missing_node_type", "not installed"].iter().any(|s| low.contains(s)) {
         Some("ComfyUI 版本太舊，要 0.45 以上才有 MiniMax H3 Image")
     } else { None };
@@ -1061,6 +1097,11 @@ const fn alt(class: &'static str, field: &'static str, name: &'static str, label
 }
 
 const LOADER_ALTS: &[Alt] = &[
+    alt("CLIPLoader","clip_name",crate::h3::TE,"MiniMax H3 的文字編碼器",&["qwen3vl_32b_minimax_h3"],"text_encoders","繪匣安裝清單",false),
+    alt("CLIPLoader","clip_name",crate::graphs::KREA2_TE,"Krea 2 文字編碼器",&["qwen3vl_4b"],"text_encoders","Comfy-Org/Krea-2",false),
+    alt("VAELoader","vae_name",crate::graphs::MMIMG_VAE,"H3 Image 圖片 VAE",&["minimax_h3_image_vae"],"vae","MiniMax H3 Image",false),
+    alt("AnimaMOSS4BCLIPLoader","clip_name",crate::graphs::MOSS_TE_4B,"MOSS 4B 文字編碼器",&["qwen3.5_4b"],"text_encoders","繪匣安裝清單",false),
+    alt("AnimaMOSS4BCLIPLoader","adapter_name",crate::graphs::MOSS_4B_ADAPTER,"MOSS 4B 轉接器",&["moss_qwen35_4b_to_9b_1600_train"],"moss_encoder_adapters","繪匣安裝清單",false),
     alt("CLIPLoader", "clip_name", crate::graphs::MOSS_TE, "MOSS-Image 的文字編碼器（Qwen3.5 9B）", &["qwen3.5_9b_w4a8", "qwen3.5_9b_int8", "qwen3.5_9b_fp8", "qwen3.5_9b"], "text_encoders", "Hugging Face 的 Comfy-Org/MOSS-Image", false),
     alt("VAELoader", "vae_name", crate::graphs::MOSS_VAE, "MOSS-Image 的 VAE（flux2-vae）", &["flux2_vae.", "moss_image_vae", "flux2_vae"], "vae", "Hugging Face 的 Comfy-Org/MOSS-Image", false),
     alt("CLIPLoader", "clip_name", crate::graphs::QWEN21_TE, "Qwen 2.1 的文字編碼器（Qwen3-VL 8B）", &["qwen3vl_8b_w4a8", "qwen3vl_8b", "qwen3_vl_8b"], "text_encoders", "Hugging Face 的 Comfy-Org/Qwen-Image-2.1", false),
@@ -1094,11 +1135,19 @@ pub fn pick_alternative(name: &str, have: &[String]) -> Result<Option<String>, S
     let Some(a) = LOADER_ALTS.iter().find(|a| a.name == name) else {
         return Ok(None);
     };
+    if let Some(path) = match_listed(name, have) { return Ok(Some(path)); }
     for k in a.keys {
         let k = norm(k);
         // Anima 的 qwen_image_vae 不能拿 Qwen 2.1 的 VAE（qwen_image_2.1_vae）來頂
         if let Some(h) = have.iter().find(|h| {
-            let h = norm(h);
+            let h = norm(h.rsplit(['/', '\\']).next().unwrap_or(h));
+            if matches!(a.folder, "text_encoders" | "vae" | "moss_encoder_adapters") {
+                if h.ends_with(".gguf") || h.contains("adapter") || h.contains("lora") || h.contains("instruct") {return false;}
+                if k.ends_with('.') { return h.contains(&k); }
+                let compact = |v: &str| v.replace(['_', '.'], "");
+                let base = compact(&h);
+                return base.contains(&compact(&k)) && !(name==crate::graphs::VAE && base.contains("qwenimage21"));
+            }
             h.contains(&k) && !(name == crate::graphs::VAE && h.contains("2.1"))
         }) {
             return Ok(Some(h.clone()));
@@ -1230,10 +1279,29 @@ mod tests {
     #[test]
     fn mmimage_friendly_errors() {
         for (msg, want) in [
-            ("Value not in list: unet_name: 'minimax_h3_image_pruned_w4a8.safetensors'", "MiniMax H3 Image 的主模型還沒下載"),
-            ("Value not in list: vae_name: 'minimax_h3_image_vae_fp16.safetensors'", "MiniMax H3 Image 的 VAE 還沒下載"),
+            ("Value not in list: unet_name: 'minimax_h3_image_pruned_w4a8.safetensors'", "還缺：主模型。"),
+            ("Value not in list vae_name: 'minimax_h3_image_vae_fp16.safetensors'", "還缺：VAE。"),
             ("Cannot execute because node MiniMaxH3ImageConditioning does not exist", "ComfyUI 版本太舊，要 0.45 以上才有 MiniMax H3 Image"),
         ] { assert!(super::friendly(msg).contains(want), "{msg}"); }
+    }
+
+    /// 2026-12-22 回報：一鍵脫衣選 H3 Image、只缺 VAE 和文字編碼器，被叫去裝「H3 影片」。格式照真的 ComfyUI /prompt 回應
+    #[test]
+    fn mmimage_missing_files_from_real_response() {
+        let err = |details: &str| json!([{"type": "value_not_in_list", "message": "Value not in list", "details": details}]);
+        let r = json!({"error": {"message": "Prompt outputs failed validation"}, "node_errors": {
+            "8": {"class_type": "VAELoader", "errors": err("vae_name: 'minimax_h3_image_vae_fp16.safetensors' not in ['flux2-vae.safetensors', 'qwen_image_vae.safetensors']")},
+            "7": {"class_type": "CLIPLoader", "errors": err("clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' not in ['a.safetensors']")}}});
+        let m = super::explain(&r);
+        assert!(m.contains("MiniMax H3 Image 圖片（選配）") && m.contains("Qwen 2.1"), "{m}");
+        assert!(m.contains("VAE") && m.contains("文字編碼器") && !m.contains("主模型") && !m.contains("H3 影片（本機"), "{m}");
+        // 清單裡剛好有 MiniMax 的檔、缺的是別的：不能講成 H3
+        let r = json!({"node_errors": {"1": {"class_type": "UNETLoader", "errors": err("unet_name: 'anima-x.safetensors' not in ['minimax_h3_image_pruned_w4a8.safetensors', '10Eros_Max_h3.safetensors']")}}});
+        let m = super::explain(&r);
+        assert!(m.contains("找不到選的模型") && !m.contains("安裝精靈，畫圖"), "{m}");
+        // LoRA 放在 minimax_h3 資料夾：講 LoRA，不講模型沒裝
+        let r = json!({"node_errors": {"1": {"class_type": "LoraLoader", "errors": err("lora_name: 'minimax_h3/a.safetensors' not in ['b.safetensors']")}}});
+        assert!(super::explain(&r).contains("找不到指定的 LoRA"));
     }
 
     #[test]

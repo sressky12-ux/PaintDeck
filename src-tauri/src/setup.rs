@@ -39,26 +39,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-/// ComfyUI 官方 Windows 免安裝版（NVIDIA）。固定 0.43.0：新版站台是對這一版測過的（2026-10-31 從 0.38.0 升上來，
-/// MOSS-Image、MOSS 編輯、MOSS 色彩／深度控制都是官方內建，不用再蓋補丁）。大小是 2026-10-31 從 GitHub 查的
-pub const COMFY_VERSION: &str = "0.43.0";
-pub const COMFY_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.43.0/ComfyUI_windows_portable_nvidia.7z";
-pub const COMFY_SIZE: u64 = 2_039_673_203;
-/// 同一版的 AMD 免安裝版（A 卡：實驗性支援，開發機沒有 A 卡、沒實測過）。2026-10-21 從 GitHub 查到的大小，
-/// 並列出壓縮檔內容：PyTorch 2.9.1＋ROCm 7.2.1、Python 3.12；附的顯示卡程式只有 gfx1100～1102、gfx1150～1151、gfx1200～1201
-/// （RX 7000、Ryzen AI 300／Max 內顯、RX 9000）。其他 A 卡（RX 5000／6000、780M…）裝完再用 pip 換成 ROCm 10 PyTorch（gpu.rs rocm10_*）。
-/// 啟動方式跟 NVIDIA 版一樣（官方 run_amd_gpu.bat）
-pub const COMFY_AMD_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.43.0/ComfyUI_windows_portable_amd.7z";
-pub const COMFY_AMD_SIZE: u64 = 1_656_949_572;
-/// 同一版的 Intel 免安裝版（Arc 獨顯、Core Ultra 的 Arc 內顯：實驗性支援，沒實測過）。2026-10-21 查的大小，列過壓縮檔內容：
-/// PyTorch 2.14.0＋xpu、oneAPI 2026.1 執行檔，解開約 5.3GB。啟動方式跟 NVIDIA 版一樣
-pub const COMFY_INTEL_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.43.0/ComfyUI_windows_portable_intel.7z";
-pub const COMFY_INTEL_SIZE: u64 = 1_472_205_875;
-/// 同一版的 NVIDIA 舊卡版（GTX 10 系列以前：Maxwell、Pascal、Volta）：PyTorch 是 cu126（CUDA 12.6）。主版（cu130）的 CUDA 13 已經拿掉這幾代，
-/// 裝上去會 no kernel image。官方 README：「Supports Nvidia 10 series and older GPUs, DO NOT USE THIS ON NEWER 20 SERIES AND ABOVE GPUS」。
-/// 大小是 2026-10-21 從 GitHub 查到的（1,886,111,296 位元組）。驅動門檻 gpu::DRIVER_MIN_LEGACY
-pub const COMFY_CU126_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.43.0/ComfyUI_windows_portable_nvidia_cu126.7z";
-pub const COMFY_CU126_SIZE: u64 = 1_930_972_692;
+/// 0.43 缺 H3 Image。2026-12-23 依官方 v0.46.0 的 Windows 發行檔固定大小和摘要。
+pub const COMFY_VERSION: &str = "0.46.0";
+pub const COMFY_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia.7z";
+pub const COMFY_SIZE: u64 = 2_085_169_944;
+const COMFY_SHA: &str = "6a5255c7ec01fdc54bdbd8e4507073cf6acda2fbeea74ae1829a50681af5fac6";
+pub const COMFY_AMD_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_amd.7z";
+pub const COMFY_AMD_SIZE: u64 = 1_702_415_528;
+const COMFY_AMD_SHA: &str = "00f42ed58381e194892b74e9085d4d5666fac1aab8f021094c3a745e9b52ad97";
+pub const COMFY_INTEL_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_intel.7z";
+pub const COMFY_INTEL_SIZE: u64 = 1_517_732_941;
+const COMFY_INTEL_SHA: &str = "db902d46c7ccf9627e4e0b7a45d52a2fc2b0b4d5dccb7052acfbc3d6124dc4d8";
+pub const COMFY_CU126_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia_cu126.7z";
+pub const COMFY_CU126_SIZE: u64 = 1_976_423_950;
+const COMFY_CU126_SHA: &str = "06ef2069702a7d7db7262e29a70ec524207f86c7bc4212f9dfcb7c977bf3e9ed";
 /// 生圖站是對這一版測的：掃到比它舊的 ComfyUI 會提醒（缺的功能要到畫圖時才出錯）
 pub const COMFY_MIN_VERSION: &str = "0.38.0";
 /// 精靈裝的 llama.cpp 版本（2026-12-12 從 b11505 升上來：Qwen4 要 b12969 以後，舊版報 unknown pre-tokenizer type: 'qwen4'）。
@@ -80,12 +74,12 @@ const LLAMA_VULKAN: &[(&str, u64)] =
 
 /// 要下載的 ComfyUI 免安裝版：（網址, 大小）。variant＝gpu::GpuPlan 的 variant；沒有能用的顯示卡（cpu）也用 NVIDIA 版（啟動時加 --cpu）。
 /// legacy＝GpuPlan 的 legacy（N 卡是 GTX 10 系列以前的舊卡：cu126 版）
-fn comfy_package(variant: &str, legacy: bool) -> (&'static str, u64) {
+fn comfy_package(variant: &str, legacy: bool) -> (&'static str, u64, &'static str) {
     match variant {
-        "amd" => (COMFY_AMD_URL, COMFY_AMD_SIZE),
-        "intel" => (COMFY_INTEL_URL, COMFY_INTEL_SIZE),
-        "nvidia" if legacy => (COMFY_CU126_URL, COMFY_CU126_SIZE),
-        _ => (COMFY_URL, COMFY_SIZE),
+        "amd" => (COMFY_AMD_URL, COMFY_AMD_SIZE, COMFY_AMD_SHA),
+        "intel" => (COMFY_INTEL_URL, COMFY_INTEL_SIZE, COMFY_INTEL_SHA),
+        "nvidia" if legacy => (COMFY_CU126_URL, COMFY_CU126_SIZE, COMFY_CU126_SHA),
+        _ => (COMFY_URL, COMFY_SIZE, COMFY_SHA),
     }
 }
 
@@ -107,7 +101,7 @@ const LINUX_PYTHON: (&str, u64, &str) = (
     "6a79e922e50006b601f29e688407659da1c2b86ebcd4e9c7254cf234be8b89de",
 );
 /// ComfyUI 原始碼（跟 Windows 免安裝版同一版）。GitHub 的 tag 壓縮檔是現場打包的，大小不固定：解開後看 main.py 在不在
-const COMFY_SRC_URL: &str = "https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v0.43.0.tar.gz";
+const COMFY_SRC_URL: &str = "https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v0.46.0.tar.gz";
 
 /// Linux 版 ComfyUI 要裝的 PyTorch（PyTorch 官方的 pip 套件庫）：N 卡照雲端那支一樣看驅動支援的 CUDA 版本（13.0 以上用 cu130，不然 cu128），
 /// 舊卡（GTX 10 以前）cu126；A 卡 ROCm、Intel XPU、沒有顯示卡用 CPU 版
@@ -264,6 +258,14 @@ const NODE: &str = "anima_prompt_enhancer";
 const MOSS_NODES: &str = "anima_moss_nodes";
 /// 社群節點 SnapRef-Moss（Apache-2.0，0ppxnhximxr/SnapRef-Moss-PRE1 的 comfyui/ComfyUI-SnapRef-Moss）：MOSS 多圖參考用
 const SNAPREF_MOSS_NODES: &str = "ComfyUI-SnapRef-Moss";
+const BUNDLED_NODES: &[(&str,&str,&str)] = &[
+    ("node","AI 改寫節點",NODE),
+    ("moss_nodes","MOSS 4B 文字編碼節點",MOSS_NODES),
+    ("h3_nodes","H3 參考圖節點",H3_NODES),
+    ("comic_nodes","漫畫角色修整節點",COMIC_NODES),
+    ("snap_nodes","Anima 角色與畫風參考", "snapref"),
+    ("snap_moss_nodes","MOSS 多圖參考",SNAPREF_MOSS_NODES),
+];
 /// 繪匣附帶的 H3 小節點（參考圖送進 DiT，長片接續段用）：resources\extras\anima_h3_nodes
 pub const H3_NODES: &str = "anima_h3_nodes";
 /// 繪匣附帶的漫畫小節點（照資產修角色：裁頭、貼回）：resources\extras\anima_comic_nodes
@@ -280,7 +282,7 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     ("anima", "Anima 動漫", "動漫生圖、圖生圖、局部重繪、構圖控制、放大，含 SnapRef v3 FP8 雙角色與畫風參考", ""),
     ("qwen", "Qwen 2.1 編輯", "改圖、多圖參考、四視圖，也能畫寫實照片（官方 Qwen Image 2.1 Turbo）", ""),
     ("qwen_pose", "Qwen 2.1 姿勢參考", "照人偶的姿勢畫（Fun ControlNet）", "qwen"),
-    ("moss", "MOSS-Image 文生圖繪圖", "用文字畫圖：海報、招牌、版面框、漫畫台的對白（中英文都能寫）", ""),
+    ("moss", "MOSS 全能創作", "角色、場景、插畫與照片風格。支援指令改圖、多圖參考、構圖控制、精準排版與中英文文字", ""),
     // 2026-11-06 使用者：「把模型默認支援 krea2」。ComfyUI 0.43 內建；VAE 跟 Anima 共用 qwen_image_vae
     ("krea2", "Krea 2 文生圖", "Krea 2 Turbo：寫實照片、插畫、各種畫風，8 步出圖，提示詞用完整句子（主模型 13.5GB＋文字編碼器 4.9GB，約 18.4GB；8GB 顯卡能跑）", ""),
     ("face", "修臉／修手", "生成後自動找出臉和手再重畫（SAM3.1）", ""),
@@ -332,6 +334,7 @@ pub fn pack_of(rel: &str) -> &'static str {
         "moss_encoder_adapters" => "moss_4b",
         "text_encoders" if name.starts_with("qwen3.5-4b") => "moss_4b",
         "loras" => "anima_loras",
+        "checkpoints" if name == crate::graphs::SDPOSE_CKPT => "anima",
         "checkpoints" if name.starts_with("sam3") => "face",
         // MiniMax H3 Image 要排在 H3 影片前面（vae 都叫 minimax_h3…）；w4a8 和 VAE 是基本的，其他精度和 27B 擴寫器是高精度選配
         "diffusion_models" if name.starts_with("minimax_h3_image_pruned_w4a8") => "mmimage",
@@ -368,8 +371,8 @@ const STARTERS: &[(&str, &str, &str, &str)] = &[
     ("lite_anima", "動漫插畫", "Anima Turbo · 角色、插畫與同人創作", ""),
     ("lite_krea", "寫實攝影", "Krea 2 Turbo · 人像、商品與風景", ""),
     ("lite_qwen", "改圖與多圖參考", "Qwen Image 2.1 Turbo · 依照指令編輯圖片", ""),
-    ("lite_moss4", "海報與漫畫", "MOSS · 4B 文字編碼器與加速 LoRA", ""),
-    ("lite_moss9", "海報與漫畫", "MOSS · 9B 文字編碼器與加速 LoRA", ""),
+    ("lite_moss4", "MOSS 全能創作 · 4B", "角色與場景創作、改圖、多圖參考、圖文排版，含加速與構圖工具", ""),
+    ("lite_moss9", "MOSS 全能創作 · 9B", "角色與場景創作、改圖、多圖參考、圖文排版，含加速與構圖工具", ""),
     ("lite_h3", "有聲短片", "H3 影片 · 含聲音，不含姿勢控制", ""),
     ("lite_h3image", "高解析度改圖", "H3 Image · 多圖合成與大尺寸圖片", ""),
 ];
@@ -378,14 +381,16 @@ fn starter_file(rel: &str, pack: &str) -> bool {
     let owner = pack_of(rel);
     let vae = rel == "vae/qwen_image_vae.safetensors";
     match pack {
-        "lite_anima" => vae || matches!(rel, "diffusion_models/anima-turbo-v1.1.safetensors" | "text_encoders/qwen_3_06b_base.safetensors"),
+        "lite_anima" => vae || rel.starts_with("model_patches/anima-lllite-")
+            || matches!(rel, "diffusion_models/anima-turbo-v1.1.safetensors" | "text_encoders/qwen_3_06b_base.safetensors"
+                | "loras/anima-turbo-lora-v0.2.safetensors" | "loras/snapref_v3_fp8.safetensors"),
         "lite_krea" | "krea2" => vae || owner == "krea2",
-        "lite_qwen" => owner == "qwen",
+        "lite_qwen" => matches!(owner,"qwen"|"qwen_pose"),
         "lite_moss4" | "lite_moss9" | "moss_4b" => {
             let small = pack != "lite_moss9";
             (small && owner == "moss_4b") || (owner == "moss" &&
                 (rel.starts_with("diffusion_models/") || rel.starts_with("vae/") ||
-                 rel.starts_with("loras/moss/moss_speed_dmd") || (!small && rel.starts_with("text_encoders/"))))
+                 rel.starts_with("loras/moss/moss_speed_dmd") || (pack != "moss_4b" && (rel.starts_with("snapref_moss/") || rel.starts_with("loras/moss/"))) || (!small && rel.starts_with("text_encoders/"))))
         }
         "lite_h3" => owner == "h3" && !rel.starts_with("model_patches/"),
         "lite_h3image" => in_pack(rel, "mmimage"),
@@ -395,6 +400,8 @@ fn starter_file(rel: &str, pack: &str) -> bool {
 
 /// 這個檔算不算這一包：pack_of 之外，跟別包共用的檔也算（MiniMax H3 Image 用的 nvfp4 文字編碼器歸 H3 影片包）
 pub fn in_pack(rel: &str, pack: &str) -> bool {
+    // 由照片抽骨架才需 SAM3，同一份檔案由 missing_in 去重。
+    if pack == "anima" && rel.strip_prefix("checkpoints/")==Some(crate::graphs::SAM3_CKPT) {return true;}
     starter_file(rel, pack) || pack_of(rel) == pack || (pack == "mmimage" && rel.to_lowercase().ends_with(&format!("/{}", crate::h3::TE.to_lowercase())))
         || (pack == "tela" && crate::tela::VAES.iter().any(|v| rel.eq_ignore_ascii_case(&format!("vae/{v}"))))
 }
@@ -490,6 +497,21 @@ pub fn packs_from(body: &Value) -> Result<Vec<String>, String> {
 }
 
 /// 完整版清單裡、屬於這幾包、還沒有的模型
+pub(crate) fn dependency_elsewhere(models:&Path,data:&Path,rel:&str,size:u64)->bool {
+    let Some((kind,sub))=rel.split_once('/') else{return false};
+    let mut dirs=crate::model_dirs::load(data);
+    if let Some(root)=models.parent(){
+        dirs.extend(crate::model_dirs::comfy_extra(root).into_iter().map(|d|crate::model_dirs::Dir{kind:d.kind,path:d.path,source:"comfy_yaml".into(),added:String::new()}));
+    }
+    detect::aliases(models).get(rel).is_some_and(|p|p.is_file()) ||
+        crate::model_dirs::find(&dirs,kind,sub,Some(size)).is_some()
+}
+pub(crate) fn installed_version(models:&Path,rel:&str,size:u64)->bool{
+    detect::adopted_sizes(models).get(rel)==Some(&size)
+}
+pub(crate) fn startup_files(res:&Path,pack:&str)->Vec<String>{
+    manifest(res,"full").into_iter().filter(|m|in_pack(&m.rel,pack)).map(|m|m.rel).collect()
+}
 fn missing_in(res: &Path, models: &Path, packs: &[String], extra: &[crate::model_dirs::Dir]) -> Vec<ModelFile> {
     missing_models(res, models, "full", extra)
         .into_iter()
@@ -687,6 +709,7 @@ fn overlay(src: &Path, root: &Path, backup: &Path, backup_old: bool, keep: impl 
 }
 
 mod comfy;
+pub(crate) mod versions;
 pub use comfy::{ComfyLayout, Config, MossSupport, PyOpt, auto_fix_rocm10, auto_upgrade_comfy, comfy_layout, comfy_layout_with, comfy_problem, comfy_too_old, comfy_upgradable, comfyui_dir, moss_support, upgrade_comfy_code};
 use comfy::{comfy_install, comfy_problem_with, comfy_version, inner_install, uninstall_locations};
 mod sysenv;
@@ -699,6 +722,14 @@ use detect::{ModelFile, Plan, image_count, manifest, missing_models, studio_tool
 mod download;
 pub use download::Setup;
 mod install;
+mod acceleration;
+
+/// 僅裝在使用者指定的 ComfyUI 環境，不使用系統的 pip。
+pub(crate) fn ensure_gguf_packages(python: &std::path::Path) -> Result<(),String> {
+    let args = ["-s","-m","pip","install","--disable-pip-version-check","--no-input","--timeout","45","gguf>=0.13.0","sentencepiece","protobuf"];
+    install::run_pip(python,&args.iter().map(|x|x.to_string()).collect::<Vec<_>>(),None,||false)?;
+    install::run_pip(python,&["-s".into(),"-c".into(),"import gguf, sentencepiece, google.protobuf".into()],None,||false)
+}
 use install::unzip_all;
 #[cfg(test)]
 use install::{FetchErr, basename};

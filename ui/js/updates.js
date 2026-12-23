@@ -21,7 +21,7 @@ export function canInstall(s) {
 }
 
 let announced = "";
-const UI_VERSION = "26.1222.1";
+const UI_VERSION = "26.1224.1";
 async function welcome(version) {
   const box = F("releaseWelcome");
   if (!box || version !== UI_VERSION || announced === version) return;

@@ -59,6 +59,7 @@ impl Setup {
         }
         let saved = self.config().is_some_and(|c| c.problem().is_none());
         self.with(|p| {
+            p.can_enter = saved;
             p.running = false;
             p.finished = true;
             p.phase = if p.cancelled {
@@ -171,10 +172,10 @@ impl Setup {
             self.add_item("comfy.req", "安裝 ComfyUI 要的 Python 套件", 0);
         } else if need_comfy && !g.own && variant != "unknown" {
             match variant {
-                "amd" => self.add_item("comfy.7z", "下載 ComfyUI 0.43.0（AMD 版，實驗性）", COMFY_AMD_SIZE),
-                "intel" => self.add_item("comfy.7z", "下載 ComfyUI 0.43.0（Intel 版，實驗性）", COMFY_INTEL_SIZE),
-                "nvidia" if g.legacy => self.add_item("comfy.7z", "下載 ComfyUI 0.43.0（NVIDIA 舊卡版）", COMFY_CU126_SIZE),
-                _ => self.add_item("comfy.7z", "下載 ComfyUI 0.43.0", COMFY_SIZE),
+                "amd" => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0（AMD 版，實驗性）", COMFY_AMD_SIZE),
+                "intel" => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0（Intel 版，實驗性）", COMFY_INTEL_SIZE),
+                "nvidia" if g.legacy => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0（NVIDIA 舊卡版）", COMFY_CU126_SIZE),
+                _ => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0", COMFY_SIZE),
             }
             self.add_item("comfy.unpack", "解壓縮 ComfyUI", 100);
             self.item("comfy.unpack", |it| {
@@ -197,9 +198,9 @@ impl Setup {
             self.add_item("rocm10", "下載支援這張 A 卡的 PyTorch（ROCm 10，實驗性）", gpu::rocm10_bytes(&g.rocm10));
             self.add_item("rocm10.install", "換上新的 PyTorch", 0);
         }
-        for (k, l) in [("node", "AI 改寫節點"), ("moss_nodes", "MOSS 小節點"), ("workflows", "ComfyUI 工作流程")] {
-            self.add_item(k, l, 0);
-        }
+        self.add_item("image_tools","影像處理工具與顯卡加速相容性",0);
+        for (k,l,_) in BUNDLED_NODES { self.add_item(k,l,0); }
+        self.add_item("workflows","ComfyUI 工作流程",0);
         // 程式附帶的畫風 LoRA：公開版沒附（資料夾是空的），就不要在進度頁列一個根本沒東西的項目
         if !files_under(&self.res.join("extras").join("loras")).is_empty() {
             self.add_item("loras", "程式附帶的畫風 LoRA（jgdxstyle）", 0);
@@ -318,14 +319,37 @@ impl Setup {
             }
         }
 
+        self.check_cancel()?;
+        if let Some(layout)=super::acceleration::target(&p.comfy_dir) {
+            self.phase("安裝 OpenCV 並檢查 Triton 相容性");
+            self.set_status("image_tools","run",None);
+            let cuda=variant=="nvidia" && !g.legacy;
+            let report=tokio::task::spawn_blocking(move||super::acceleration::ensure(&layout,cuda)).await
+                .map_err(|e|e.to_string()).and_then(|r|r).map(|r|r.join(" · ")).unwrap_or_else(|e|format!("影像工具未就緒：{e}"));
+            self.say(report.clone());
+            self.item("image_tools",|it|{it.insert("label".into(),json!(report));});
+            self.set_status("image_tools",if report.contains("未就緒"){"skip"}else{"done"},None);
+        }else{
+            self.set_status("image_tools","skip",Some("外部 Python 保留原設定".into()));
+        }
         // 3. 節點、工作流程、LoRA（從程式附帶的檔案複製，已經有的不覆蓋）
         self.phase("放入 AI 改寫節點與工作流程");
         // 2026-10-31 起已經有的也換成這一版的（不一樣的舊檔搬到 待刪除\繪匣更新備份_<時間>\），跟開站時的 sync_bundled 一樣
         let bak = p.comfyui().join("待刪除").join(format!("繪匣更新備份_{}", chrono::Local::now().format("%Y%m%d_%H%M%S")));
-        self.sync_into("node", &self.res.join("extras").join(NODE), &p.node(), &bak.join("custom_nodes").join(NODE));
-        self.sync_into("moss_nodes", &self.res.join("extras").join(MOSS_NODES), &p.comfyui().join("custom_nodes").join(MOSS_NODES), &bak.join("custom_nodes").join(MOSS_NODES));
-        self.sync_into("h3_nodes", &self.res.join("extras").join(H3_NODES), &p.comfyui().join("custom_nodes").join(H3_NODES), &bak.join("custom_nodes").join(H3_NODES));
-        self.sync_into("comic_nodes", &self.res.join("extras").join(COMIC_NODES), &p.comfyui().join("custom_nodes").join(COMIC_NODES), &bak.join("custom_nodes").join(COMIC_NODES));
+        for &(key,label,folder) in BUNDLED_NODES {
+            let src=self.res.join("extras").join(folder);
+            let dst=p.comfyui().join("custom_nodes").join(folder);
+            if !src.join("__init__.py").is_file() {
+                let reason=format!("安裝包缺少{label}（{folder}），請修復繪匣程式檔，不必重抓模型。");
+                self.set_status(key,"error",Some(reason.clone()));
+                self.problem(reason);
+                continue;
+            }
+            self.sync_into(key,&src,&dst,&bak.join("custom_nodes").join(folder));
+            if !dst.join("__init__.py").is_file(){
+                self.problem(format!("{label}未放入 ComfyUI，請確認 custom_nodes 的寫入權限"));
+            }
+        }
         self.sync_into(
             "workflows",
             &self.res.join("extras").join("workflows"),
@@ -460,6 +484,12 @@ impl Setup {
         self.check_cancel()?;
         self.phase("重新檢查所選功能和引擎");
         let remaining = missing_in(&self.res, &p.models(), packs, &crate::model_dirs::load(&p.data_root.join("data")));
+        self.with(|progress| {
+            progress.checked_packs = packs.iter().map(|id| {
+                let missing: Vec<_> = remaining.iter().filter(|m| in_pack(&m.rel, id)).map(|m| &m.rel).collect();
+                json!({"id":id,"missing":missing})
+            }).collect();
+        });
         if !remaining.is_empty() {
             self.problem(format!("複檢仍缺 {} 個檔案：{}", remaining.len(),
                 remaining.iter().take(3).map(|m| m.rel.as_str()).collect::<Vec<_>>().join("、")));
@@ -778,7 +808,7 @@ impl Setup {
         let (pt, st, b) = (py_tar.clone(), src_tar.clone(), build.clone());
         let r = tokio::task::spawn_blocking(move || -> Result<(), String> {
             untar(&pt, &b, 0)?; // 裡面是 python/…
-            untar(&st, &b.join("ComfyUI"), 1)?; // 裡面是 ComfyUI-0.43.0/…
+            untar(&st, &b.join("ComfyUI"), 1)?; // 裡面是 ComfyUI-0.46.0/…
             Ok(())
         })
         .await
@@ -845,21 +875,15 @@ impl Setup {
             .ok_or("ComfyUI 位置不對")?
             .to_path_buf();
         let dl = parent.join("_anima_dl"); // 跟 ComfyUI 放同一顆硬碟，解完直接改名、不用搬
-        let (url, size) = comfy_package(variant, legacy);
-        let archive = dl.join(basename(url));
+        let (url, size, sha) = comfy_package(variant, legacy);
+        let archive = dl.join(COMFY_VERSION).join(basename(url));
         self.phase(match variant {
             "amd" => "下載 ComfyUI AMD 版（約 1.5GB）",
             "intel" => "下載 ComfyUI Intel 版（約 1.4GB）",
             "nvidia" if legacy => "下載 ComfyUI NVIDIA 舊卡版（約 1.9GB）",
             _ => "下載 ComfyUI（約 1.9GB）",
         });
-        self.fetch(
-            "comfy.7z",
-            url,
-            &archive,
-            Some(size),
-            &p.data_root,
-        )
+        self.fetch_checked("comfy.7z", url, &archive, Some(size), Some(sha), false, &p.data_root)
         .await
         .inspect_err(|e| self.set_status("comfy.7z", "error", Some(e.clone())))?;
         self.phase("解壓縮 ComfyUI（約 3～5 分鐘）");
@@ -1343,3 +1367,4 @@ pub(super) fn un7z(
     progress(100);
     Ok(())
 }
+

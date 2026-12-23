@@ -7,8 +7,9 @@ use super::api_director::random_seed;
 use super::{api_gen, bad, blocking, ok, ApiResult, Body, Shared};
 use crate::graphs;
 use crate::py::truthy;
-use axum::extract::{Multipart, State};
+use axum::extract::{Multipart, Query, State};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// 偵測任務最多等多久（前面可能還排著別的圖）
@@ -22,10 +23,32 @@ fn have(list: &[Value], name: &str) -> Result<(), String> {
     crate::comfy::pick_alternative(name, &names).map(|_| ())
 }
 
-pub async fn models(State(app): State<Shared>) -> ApiResult {
+/// MiniMax H3 Image 除了主模型還要的檔（相對路徑，跟安裝清單同寫法）裡，ComfyUI 清單沒有的。讀不到清單（None）就不算缺，交給 ComfyUI 自己報
+fn mm_missing(vaes: Option<Vec<Value>>, clips: Option<Vec<Value>>, te: &str) -> Vec<String> {
+    let absent = |list: Option<Vec<Value>>, name: &str| {
+        list.is_some_and(|l| {
+            let names: Vec<String> = l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            !names.iter().any(|n| n == name) && crate::comfy::match_listed(name, &names).is_none()
+                && !matches!(crate::comfy::pick_alternative(name,&names), Ok(Some(_)))
+        })
+    };
+    let mut out = vec![];
+    if absent(vaes, graphs::MMIMG_VAE) {
+        out.push(format!("vae/{}", graphs::MMIMG_VAE));
+    }
+    if absent(clips, te) {
+        out.push(format!("text_encoders/{te}"));
+    }
+    out
+}
+
+/// ?te=H3 Image 要用的文字編碼器（生成頁選的；空白＝預設）
+pub async fn models(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
     let sam = app.comfy.options("CheckpointLoaderSimple", "ckpt_name").await.unwrap_or_default();
     let bg = app.comfy.options("LoadBackgroundRemovalModel", "bg_removal_name").await.unwrap_or_default();
-    ok(json!({"sam3": have(&sam, graphs::SAM3_CKPT).is_ok(), "bg": have(&bg, graphs::BG_MODEL).is_ok(), "sam3_name": graphs::SAM3_CKPT, "bg_name": graphs::BG_MODEL}))
+    let te = q.get("te").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(crate::h3::TE);
+    let mm = mm_missing(app.comfy.options("VAELoader", "vae_name").await.ok(), app.comfy.options("CLIPLoader", "clip_name").await.ok(), te);
+    ok(json!({"mmimage_missing": mm, "sam3": have(&sam, graphs::SAM3_CKPT).is_ok(), "bg": have(&bg, graphs::BG_MODEL).is_ok(), "sam3_name": graphs::SAM3_CKPT, "bg_name": graphs::BG_MODEL}))
 }
 
 /// 等 ComfyUI 的 /history 出現這個任務，回傳那一筆（失敗回 ComfyUI 的錯誤訊息）；what＝錯誤訊息開頭（「偵測」「TTS」）
@@ -196,4 +219,21 @@ pub async fn save_grid(State(app): State<Shared>, mut mp: Multipart) -> ApiResul
     let image = app.db.image(iid)?.map(Value::Object).unwrap_or(Value::Null);
     app.hub.send(json!({"type": "image", "job": Value::Null, "image": image}));
     ok(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mm_missing_lists_only_absent_files() {
+        let l = |v: &[&str]| Some(v.iter().map(|s| json!(s)).collect::<Vec<Value>>());
+        let (vae, te) = (graphs::MMIMG_VAE, crate::h3::TE);
+        // 2026-12-22 回報那台：有主模型，VAE 和文字編碼器都沒有
+        assert_eq!(mm_missing(l(&["flux2-vae.safetensors", "qwen_image_vae.safetensors"]), l(&["a.safetensors"]), te), [format!("vae/{vae}"), format!("text_encoders/{te}")]);
+        assert_eq!(mm_missing(l(&[vae]), l(&[]), te), [format!("text_encoders/{te}")]);
+        // 放在子資料夾也算有；讀不到清單不算缺
+        assert!(mm_missing(l(&[&format!("h3\\{vae}")]), l(&[te]), te).is_empty());
+        assert!(mm_missing(None, None, te).is_empty());
+    }
 }

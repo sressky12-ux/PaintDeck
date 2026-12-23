@@ -1378,17 +1378,49 @@ mod system_tests {
     }
 }
 
-/// 叫 ComfyUI 卸載模型、清顯存（下一張會重新載入，比較慢）
+/// 叫 ComfyUI 卸載模型、清顯存，並一併關掉內建改寫模型與本機文字服務（Strata 等）
 pub async fn free_vram(State(app): State<Shared>) -> ApiResult {
-    app.comfy
-        .post(
-            "/free",
-            &json!({"unload_models": true, "free_memory": true}),
-        )
-        .await
-        .map_err(|e| internal(format!("ComfyUI 沒有回應：{e}")))?;
-    let stopped = app.pe.stop("網頁按了釋放顯存").await.map_err(internal)?;
-    ok(json!({"ok": true, "pe_stopped": stopped}))
+    use std::time::Duration;
+    // 先取消進行中的改寫，再同時處理 ComfyUI 和內建改寫模型，一邊卡住不拖累另一邊
+    app.pe.cancel_all();
+    let body = json!({"unload_models": true, "free_memory": true});
+    let (comfy, stopped) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(6), app.comfy.post("/free", &body)),
+        tokio::time::timeout(Duration::from_secs(6), app.pe.stop("網頁按了釋放顯存")),
+    );
+    let comfy_err = match comfy {
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => Some(format!("ComfyUI 沒有回應：{e}")),
+        Err(_) => Some("ComfyUI 逾時".to_string()),
+    };
+    let mut warnings: Vec<String> = comfy_err.iter().cloned().collect();
+    let pe_stopped = match stopped {
+        Ok(Ok(v)) => v,
+        _ => {
+            warnings.push("內建改寫模型沒有關閉成功".into());
+            false
+        }
+    };
+    let local_released = crate::localsvc::release() > 0;
+    // Strata 卸載本身最多等 20 秒；剛取消的改寫要一點時間才會結束，失敗就隔一秒再試一次
+    let local = tokio::time::timeout(Duration::from_secs(28), async {
+        if crate::localsvc::handoff(false).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        crate::localsvc::handoff(false).await
+    })
+    .await
+    .unwrap_or_else(|_| Err("本機文字模型卸載逾時".into()));
+    if let Err(e) = local {
+        warnings.push(e);
+    }
+    if let Some(e) = comfy_err {
+        if !pe_stopped && !local_released {
+            return Err(internal(e));
+        }
+    }
+    ok(json!({"ok": true, "pe_stopped": pe_stopped || local_released, "warnings": warnings}))
 }
 
 #[cfg(test)]

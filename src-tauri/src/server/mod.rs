@@ -31,6 +31,8 @@ mod api_refmod;
 mod api_wardrobe;
 mod api_booru;
 mod api_plugins;
+mod api_versions;
+mod plugin_archive;
 mod api_posewear;
 mod api_pwproxy;
 mod api_runninghub;
@@ -45,6 +47,7 @@ mod api_video_review;
 mod api_voice;
 mod api_wf;
 mod api_models;
+mod dependencies;
 mod api_update;
 mod api_checkup;
 mod api_cache;
@@ -595,6 +598,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/models/download", post(api_models::download))
         .route("/api/models/downloads", get(api_models::downloads))
         .route("/api/models/restart_comfy", post(api_models::restart_comfy))
+        .route("/api/models/dependencies", post(dependencies::check))
         .route("/api/models/fetch_listed", post(api_models::fetch_listed))
         // 生成與任務
         .route("/api/diagnostics", get(api_diagnostics::list))
@@ -721,6 +725,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/booru/x/{*rest}", get(api_booru::forward).post(api_booru::forward))
         // 選用 ComfyUI 外掛：ComfyUI-Steppe（一步潛空間放大）與 Anima-Artist-Mixer（多畫師融合）
         .route("/api/plugins/status", get(api_plugins::status))
+        .route("/api/comfy/versions",post(api_versions::manage))
         .route("/api/plugins/{kind}/install", post(api_plugins::install))
         .route("/api/runninghub", get(api_runninghub::get))
         .route("/api/runninghub/config", post(api_runninghub::config))

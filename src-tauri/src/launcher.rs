@@ -642,6 +642,9 @@ impl ComfyProc {
                 crate::setup::comfy_problem(comfy_dir).unwrap_or_default()
             ));
         };
+        let trial = crate::setup::versions::selected(&layout);
+        let isolated = trial.is_some();
+        let layout = trial.unwrap_or(layout);
         let backend = crate::gpu::comfy_backend(&layout);
         if layout.desktop {
             // --base-directory 底下沒有 custom_nodes 的話 ComfyUI 一開就當掉（main.py 的 execute_prestartup_script）
@@ -653,6 +656,12 @@ impl ComfyProc {
         let extra = Some(crate::model_dirs::yaml_path(&layout.root)).filter(|y| y.is_file());
         let zluda = crate::gpu::zluda_exe(&layout);
         let mut l = launch_node(&layout, port, &prefs, backend, zluda.as_deref(), extra.as_deref(), desktop_yaml.as_deref(), node)?;
+        if isolated {
+            l.args.extend([OsString::from("--base-directory"),layout.root.clone().into()]);
+            let yaml=layout.root.join("extra_model_paths.yaml");
+            if yaml.is_file(){l.args.extend([OsString::from("--extra-model-paths-config"),yaml.into()]);}
+            l.args=with_node_db(l.args,&layout.cwd.join("paintdeck-trial.db"));
+        }
         if let Some((g, _)) = node {
             // 同一份 ComfyUI 的 user\comfyui.db 只准一台開（第二台會 ASSETS_STARTUP_FAILED: in_use 直接結束）：每張卡自己一個
             let dir = log_dir.parent().unwrap_or(log_dir).join("comfy_nodes");

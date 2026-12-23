@@ -1,4 +1,5 @@
-import { ensureFeature } from "./feature-install.js";
+import { installedChecks, describe, inspectModels, repairModels, featureRequest } from "./model-check.js";
+import { ensureFeature, ensureMmimage } from "./feature-install.js";
 // 生成頁：表單、模式切換、送出任務、即時預覽、結果列與圖片動作
 import { mountGroups } from "./loragroups.js";
 let loraGroups;
@@ -349,7 +350,8 @@ function syncSnapPanel() {
     drawSnapControls();
   }
   if (!active && snapVisible && beforeSnap?.model === F("model").value) {
-    for (const k of ["steps", "cfg"]) if (!samplerSpecified[k]) F(k).value = beforeSnap[k];
+    if (isTurboModel() && beforeSnap.steps === "20" && beforeSnap.cfg === "4.5") modelDefaults();
+    else for (const k of ["steps", "cfg"]) if (!samplerSpecified[k]) F(k).value = beforeSnap[k];
   }
   snapVisible = active;
   F("refTray").hidden = S.mode !== "img2img";
@@ -367,6 +369,14 @@ const activeModels = () => S.remoteModels || app.state?.models || {};
 const BUILTIN_FAMS = ["anima", "qwen21", "moss", "krea2", "mmimage", "sdxl"];
 // 設定頁匯入的生圖工作流組（值是 wf:<id>）算 custom：模型照工作流，步數、CFG 預設也照工作流（可勾「用生成頁的」）
 const fam = (name = F("model").value) => (name || "").startsWith("wf:") ? "custom" : activeModels().unet_family?.[name] || "anima";
+/** 只會送到這台電腦：看的不是遠端清單，也沒有多台節點可以分派（那時主機缺檔不代表畫不了） */
+const localOnly = () => !S.remoteModels && F("genNodeWrap")?.hidden !== false;
+/** 等補裝檢查時先鎖住生成鈕，連按兩下才不會送兩次 */
+async function hold(check) {
+  const btn = F("genBtn");
+  btn.disabled = true;
+  try { return await check(); } finally { btn.disabled = false; }
+}
 /** 這台電腦（或選定遠端節點）上某個家族要用哪顆模型：Qwen 2.1 先官方 Turbo、再其他 Turbo（turboOnly 時到此為止）、再任何一顆；MiniMax 先 w4a8（8GB 能跑） */
 function familyModel(f, turboOnly = false) {
   const ms = Object.entries(activeModels().unet_family || {}).filter(([, x]) => x === f).map(([n]) => n);
@@ -515,6 +525,7 @@ export function init() {
   });
 
   for (const k of ["steps", "cfg"]) F(k).addEventListener("input", () => { samplerSpecified[k] = true; });
+  F("ggufInstall").onclick = () => installPlugin("gguf",F("ggufInstall"));
   F("ggufRefresh").onclick = async () => {
     const button = F("ggufRefresh");
     button.disabled = true;
@@ -535,7 +546,11 @@ export function init() {
   F("expOpen").onclick = () => wfpanel.reveal(F("expOpen").dataset.path);
   F("expGoImport").onclick = goImport;
   F("otherModelsGo").onclick = () => { app.showPage("settings"); models.focusImport(); };
-  F("basicMissingHide").onclick = () => { store.set("basicMissingHide", true); F("basicMissing").hidden = true; };
+  F("hidePending").onclick=()=>{F("pendingSetup").hidden=true};
+  api("/api/setup/status",{headers:{"X-Anima-Setup":"1"}}).then(s=>{
+    F("pendingSetup").hidden=!(s?.pending||s?.request&&(s.running||s.cancelled||s.problems?.length));
+  }).catch(()=>{F("pendingSetup").hidden=!store.get("installPending",null)});
+  F("basicMissingHide").onclick = () => { F("basicMissing").hidden = true; };
   F("dirsPendingGo").onclick = restartForDirs;
   F("comfyUpdatedGo").onclick = restartForUpdate;
   F("dirsPendingHide").onclick = () => { store.set("dirsPendingHide", dirsPendingSig(app.state?.models?.dirs_pending)); F("dirsPending").hidden = true; };
@@ -621,7 +636,11 @@ export function init() {
 
   // 圖生圖／改圖統一參考匣（單一事實來源：refs[0] 單向投影到 S.init）
   F("refMethod").onchange = e => { snapEnabled = e.target.value === "snap"; refs.render(); save(); };
-  F("snapRetry").onclick = () => loadSnapCaps();
+  F("snapRetry").onclick = async () => {
+    await loadSnapCaps();
+    if(localTarget()&&snapCaps?.installed&&!snapCaps.adapters?.length)
+      await showCheck([{...currentCheck(),reference:true}],true);
+  };
   for (const b of $$("[data-snap]")) b.onclick = () => {
     snapSettings.mode = b.dataset.snap;
     if (snapSettings.mode === "style") delete snapSettings.two_characters;
@@ -764,6 +783,7 @@ let remoteReqSeq = 0;
 
 /** 切換生成頁「送到」下拉時：選到遠端節點就動態抓它的模型／LoRA 清單（P2），切回自動／本機立刻恢復主節點清單 */
 async function syncNodeModels(nodeId, { force = false } = {}) {
+  clearTimeout(checkTimer);checkVersion++;F("basicMissing").hidden=true;
   const bar = F("remoteModelBar"), txt = F("remoteModelText");
   const info = nodeId ? lastNodes().find((n) => n.id === nodeId) : null;
   if (!info || info.kind !== "remote") {
@@ -773,6 +793,7 @@ async function syncNodeModels(nodeId, { force = false } = {}) {
     app.remoteModels = null;
     if (bar) bar.hidden = true;
     if (hadRemote && app.state) applyModels(app.state.models || {});
+    else checkBasic();
     return;
   }
   if (!force && S.remoteNode?.id === nodeId && S.remoteModels) return;
@@ -866,6 +887,10 @@ function applyModels(m) {
     modelDefaults(); familySwitch();
     if (startFamily === "moss" && fastLora()) setMossFast(true);
     save();
+  } else if (F("model").value && isTurboModel() && !snapActive() &&
+      (!store.get("form", {}).model || (F("steps").value === "20" && F("cfg").value === "4.5"))) {
+    modelDefaults();
+    save();
   }
   if (starter === "lite_h3") {
     store.set("starter", "");
@@ -905,7 +930,7 @@ async function installPlugin(kind, btn) {
   btn.disabled = true;
   btn.textContent = "安裝中…";
   try {
-    const r = await api(`/api/plugins/${kind}/install`, { json: {} });
+    const r = await api(`/api/plugins/${kind}/install`, { json: {}, timeout: 600000 });
     toast(r.restart ? "外掛已安裝完成，請重開 ComfyUI 讓新節點生效" : "外掛已就緒", "ok");
     await refreshPlugins();
   } catch (e) {
@@ -929,6 +954,7 @@ function showGgufInfo(m, sel) {
   const box = F("ggufInfo");
   box.hidden = typeof m.gguf_loader !== "boolean";
   if (box.hidden) return;
+  if(F("ggufInstall")) F("ggufInstall").hidden = !!m.gguf_loader || !!S.remoteNode;
   const files = (m.unets || []).filter(isGguf);
   const listed = new Set([...sel.options].map(o => o.value));
   const skipped = files.filter(name => !listed.has(name));
@@ -1062,26 +1088,45 @@ async function restartForDirs() {
   } catch (e) { toast(e.message, "err"); }
 }
 
-// 基本版只裝了一半（例如安裝到一半關掉）：主模型在、它要的文字編碼器或 VAE 卻不在，畫圖一定失敗。
-// 跟 graphs.rs 的預設檔名一致（CLIP／VAE、QWEN21_TE／QWEN21_VAE、MOSS_TE／MOSS_VAE）；只看主模型在的家族，只裝動漫的不會被提醒
-const BASIC_NEEDS = {
-  anima: ["text_encoders/qwen_3_06b_base", "vae/qwen_image_vae."],
-  qwen21: ["text_encoders/qwen3vl_8b", "vae/qwen_image_2.1_vae"],
-  moss: ["text_encoders/qwen3.5_9b", "vae/flux2-vae"],
-};
-let basicChecked = false;
-async function checkBasic(m) {
-  if (basicChecked || !app.state?.online || store.get("basicMissingHide", false)) return;
-  const fams = new Set(Object.values(m.unet_family || {}));
-  const have = Object.keys(BASIC_NEEDS).filter((f) => fams.has(f));
-  if (!have.length) return;
-  basicChecked = true;
-  let v;
-  try { v = await api("/api/models/inventory", { timeout: 0 }); } catch { return; }
-  const miss = (v.missing?.basic || []).map((x) => x.rel).filter((rel) => have.some((f) => BASIC_NEEDS[f].some((p) => rel.startsWith(p))));
-  if (!miss.length) return;
-  F("basicMissingText").textContent = `有模型要用的檔不見了：${miss.join("、")}。可能是安裝到一半被關掉，現在畫圖會失敗。`;
-  F("basicMissing").hidden = false;
+let checkTimer,checkVersion=0;
+function localTarget(){
+  return localOnly()||(!S.remoteModels&&F("genNode")?.value==="main");
+}
+function currentCheck(){
+  const family=F("model").value?fam():"";
+  return {family,clip_name:clipExpected[family]?F("clipSel").value:"",clip_name2:F("clipSel2").value,
+    mm_te:F("mmTe").value,moss_te:F("mossTe").value,vae:F("vaeSel").value};
+}
+async function showCheck(requests,required=false){
+  const version=++checkVersion;
+  clearTimeout(checkTimer);
+  let issues;
+  try{issues=await inspectModels(requests)}catch{issues=[{status:"unknown"}]}
+  if(version!==checkVersion)return false;
+  const box=F("basicMissing");
+  box.hidden=!issues.length;
+  if(!issues.length)return true;
+  F("basicMissingText").textContent=describe(issues);
+  F("basicRepair").hidden=!issues.some(i=>i.status==="missing");
+  F("basicRepair").onclick=async()=>{
+    try{await repairModels(requests,async()=>{await app.refreshState();if(snapActive())await loadSnapCaps()})}catch(e){toast(e.message,"err")}
+    if(version===checkVersion)await showCheck(requests);
+  };
+  F("basicRecheck").onclick=()=>showCheck(requests);
+  if(required)toast(describe(issues),"err");
+  return false;
+}
+function checkBasic(){
+  clearTimeout(checkTimer);
+  checkVersion++;
+  F("basicMissing").hidden=true;
+  if(!app.state?.online||!localTarget())return;
+  checkTimer=setTimeout(async()=>{
+    const pending=installedChecks(store.get("verifyPacks",[]));
+    const version=checkVersion+1;
+    await showCheck([currentCheck(),...pending]);
+    if(checkVersion===version&&pending.length)store.set("verifyPacks",[]);
+  },350);
 }
 
 const isQwenAnime = () => fam() === "qwen21" && /anime/i.test(F("model").value || "");
@@ -1101,21 +1146,6 @@ const defaultNeg = () => (fam() === "qwen21" ? (isQwenAnime() ? QWEN_ANIME_NEG :
 const MOSS_FAST = listed({ re: /(^|[\\/])moss_speed_dmd[^\\/]*\.safetensors$/i, rel: "loras/moss/moss_speed_dmd_lodestones.safetensors", strength: 0.35, steps: 10, normal: 25 });
 const fastLora = () => (activeModels().loras || []).find((x) => MOSS_FAST.is(x.name));
 const fastOn = () => S.loras.some((l) => l.enabled && MOSS_FAST.is(l.name));
-
-// MOSS 4B 文字編碼器（2026-10-31）：Qwen3.5-4B＋投影轉接器，graphs.rs MOSS_TE_4B／MOSS_4B_ADAPTER。不在 LoRA 清單裡，問後端有沒有
-const MOSS_4B = [["text_encoders/Qwen3.5-4B_int8_convrot.safetensors", " MOSS 4B 文字編碼器", "4.8 GB"],
-  ["moss_encoder_adapters/moss_qwen35_4b_to_9b_1600_train.safetensors", " MOSS 4B 轉接器", "21 MB"]];
-// 都有＝true；缺的話一個接一個下載（每個都先問），回 false
-async function have4b() {
-  const miss = [];
-  for (const f of MOSS_4B) {
-    try { if (!(await api("/api/models/fetch_listed", { json: { rel: f[0], check: true } })).have) miss.push(f); } catch { return true; }
-  }
-  if (!miss.length) return true;
-  const next = () => { const f = miss.shift(); if (f) fetchListed(f[0], f[1], f[2], miss.length ? next : () => toast("4B 文字編碼器都下載好了，再按一次生成", "ok")); };
-  next();
-  return false;
-}
 
 // MOSS 色彩／深度控制的轉接器（darask0，2026-10-31）：用一般 LoRA 載入器掛，所以放在 loras 底下；graphs.rs MOSS_CONTROL_LORA
 const MOSS_CONTROL = listed({ re: /(^|[\\/])moss-color-depth-control[^\\/]*\.safetensors$/i, rel: "loras/moss/moss-color-depth-control.safetensors" });
@@ -1397,6 +1427,7 @@ function loraParams(l) {
 
 function advHint() {
   encoderUI();
+  checkBasic();
   const ok = shiftOk(), d = SHIFT_DEF[fam()];
   F("shift").disabled = !ok;
   F("shift").placeholder = ok ? `預設 ${d}` : "不適用";
@@ -1443,6 +1474,7 @@ function modelDefaults() {
   }
   if (snapActive()) snapSamplerDefaults();
   modelHint();
+  F("steps")?.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 function modelHint() {
@@ -2636,7 +2668,7 @@ async function generate() {
     if (!F("ctrlMossDepth").checked && !F("ctrlMossColor").checked) return toast("深度、色塊至少勾一個", "err");
     if (!controlLora()) return fetchListed(MOSS_CONTROL.rel, " MOSS 色彩／深度控制轉接器", "300 MB", () => toast("下載好了，再按一次生成", "ok"));
   }
-  if (fam() === "moss" && F("mossTe").value === "4b" && !(await have4b())) return;
+  const requiredModels = [];
   if (S.mode === "sheet") {
     if (!p.sheet.req) return toast("請先寫「修改要求」，或從常用要求挑一個", "err");
     if (/[图圖]\s*2|<Picture\s*2>|<image2>/i.test(p.sheet.req) && !p.sheet.ref) return toast("要求裡提到圖2，請先放服裝參考圖", "err");
@@ -2648,7 +2680,11 @@ async function generate() {
     const hasQwenTurbo = Object.keys(fams).some((k) => k.split(/[\\/]/).pop() === "qwen_image_2.1_turbo_int8_convrot.safetensors") || fam() === "qwen21";
     const hasMm = Object.values(fams).includes("mmimage");
     const wantMm = eng === "mmimage" || (eng === "auto" && fam() === "mmimage");
-    if (wantMm && !hasMm) return toast(modeName[S.mode] + "選了 MiniMax H3 Image，但模型清單裡找不到 MiniMax 模型", "err");
+    requiredModels.push({family:wantMm?"mmimage":"qwen21",mm_te:fam()==="mmimage"?p.mm_te:""});
+    if(S.mode==="strip")requiredModels.push({family:p.strip?.refine_family||"anima"});
+    if (wantMm && !hasMm && S.remoteModels) return toast(modeName[S.mode] + "選了 MiniMax H3 Image，但模型清單裡找不到 MiniMax 模型", "err");
+    if (wantMm && !hasMm && localOnly() && !(await hold(() => ensureMmimage(hasMm, fam() === "mmimage" ? p.mm_te : ""))))
+      return toast("MiniMax H3 Image 還沒裝齊，這次沒有送出。不想下載的話，把「改圖引擎」改選 Qwen 2.1", "err");
     if (S.mode === "strip") {
       for (const [key,family] of [["edit",editFamily()],["refine",p.strip.refine_family || "anima"]]) {
         if (key === "refine" && !p.strip.refine) continue;
@@ -2659,8 +2695,12 @@ async function generate() {
         }
       }
     }
-    if (!wantMm && !hasQwenTurbo && !p.strip?.edit_model) return toast(modeName[S.mode] + "選了 Qwen 2.1（qwen_image_2.1_turbo_int8_convrot），模型清單裡找不到（可改選 MiniMax H3 Image）", "err");
-  }
+    if (!wantMm && !hasQwenTurbo && !p.strip?.edit_model) {
+      if (!localOnly()) return toast(modeName[S.mode] + "選了 Qwen 2.1（qwen_image_2.1_turbo_int8_convrot），模型清單裡找不到（可改選 MiniMax H3 Image）", "err");
+      if (!(await hold(() => ensureFeature("lite_qwen", "Qwen 2.1 改圖")))) return;
+    }
+  } else if(fam()!=="custom") requiredModels.push({...currentCheck(),...featureRequest({...p,family:fam()},!!snapCaps?.adapters?.length)});
+  if(localTarget()&&requiredModels.length&&!(await hold(()=>showCheck(requiredModels,true))))return;
   const count = S.mode === "upscale" ? 1 : +F("count").value;
   const btn = F("genBtn");
   btn.disabled = true;
@@ -3122,6 +3162,7 @@ F("vidGo").onclick = async () => {
   const b = F("vidGo");
   b.disabled = true;
   try {
+    if(vidIsH3()&&!vidCloud()&&localTarget()&&!(await showCheck([{family:"h3"}],true)))return;
     const media = vidMedia?.read() || {};
     const r = await api("/api/to_input", { json: { id: vidRec.id } });
     // 雲端跑的是雲端機器上的模型：本機選的 H3 模型檔不帶過去（雲端沒有那個檔會報「不在清單裡」）

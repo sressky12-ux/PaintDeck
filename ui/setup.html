@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" class="style-a">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -88,7 +88,7 @@
 #liteOpts li {overflow-wrap:anywhere}
 #liteOpts .lite-size {font-variant-numeric:tabular-nums;margin-top:6px}
 </style>
-<link rel="stylesheet" href="/static/css/aw-aux.css"><script src="/static/js/aw-theme.js"></script></head>
+<link rel="stylesheet" href="/static/css/aw-aux.css"><script src="/static/js/aw-theme.js"></script><link rel="stylesheet" href="/static/css/aw-studio.css"><link rel="stylesheet" href="/static/css/setup-studio.css"></head>
 <body>
 <div class="unit">
   <header class="unit-head" data-tauri-drag-region>
@@ -115,16 +115,23 @@
       <div class="body" id="body">
         <!-- 1. 檢查電腦 -->
         <div data-page="0">
-          <h2>歡迎！先看看這台電腦</h2>
+          <div class="welcome"><div class="edition">PAINTDECK　 /　 LOCAL STUDIO</div><h2>從第一張畫開始。</h2><p>在自己的電腦上，建立一間創作工作室。</p><button type="button" data-reel="lite_anima">欣賞作品　／　Anima　↗</button></div>
+          <div id="quickSystem" aria-live="polite">正在檢查電腦…</div>
+          <button type="button" hidden id="continueSetup" class="akey"></button>
+          <div class="routes">
+            <button type="button" id="easy" aria-pressed="true"><b>輕鬆開始</b><span>選想做的事，交給繪匣搭配工具。</span></button>
+            <button type="button" id="expert" aria-pressed="false"><b>自訂安裝</b><span>沿用環境、挑選模型，或只安裝工具。</span></button>
+          </div>
+          <div id="sysWarn"></div>
+          <details id="machine"><summary>查看電腦配置與網路設定</summary>
           <p class="muted">繪匣 PaintDeck 在你自己的電腦上用 AI 畫圖，畫圖的引擎是 ComfyUI。接下來幾步會決定資料放哪裡、裝好需要的東西。每一步都可以重來，已經有的不會重複下載。</p>
           <div class="screen" id="sysScreen" aria-live="polite">正在檢查這台電腦…</div>
           <div class="note" id="reuseNotice" hidden></div>
-          <div id="sysWarn"></div>
           <div class="note">
             <b>網路</b>
             <div class="muted sm">自動模式會比較大型模型的可用來源，包括 Hugging Face、hf-mirror 和部分檔案的魔搭備援。安裝中也能手動切換。GitHub、Civitai 等來源仍可能需要代理。</div>
             <div id="netBox" style="margin-top:6px"></div>
-          </div>
+          </div></details>
         </div>
 
         <!-- 2. 位置 -->
@@ -149,7 +156,10 @@
 
         <!-- 3. 模型 -->
         <div data-page="2" hidden>
-          <h2>要下載哪些生圖模型？</h2>
+          <div class="routeHead"><h2 id="purposeTitle">選擇創作用途</h2><button type="button" id="toggleRoute" class="akey sm">進階設定</button></div>
+          <div id="studioGallery" hidden></div>
+          <div id="studioReview" hidden></div>
+          <div id="advancedTools">
           <div class="note" id="locationSummary"></div>
           <p class="muted">模型從官方來源（Hugging Face、GitHub、Civitai）下載到 ComfyUI 的 models 資料夾。已經有的會跳過，網路斷掉之後再按一次會接著下載。</p>
           <div class="note">
@@ -178,11 +188,11 @@
             <div class="lbl" style="margin-bottom:6px">選擇安裝方式</div>
             <div class="row gap wrap" id="packQuick"><button class="akey sm" type="button" data-set="lite">量身精簡</button><button class="akey sm" type="button" data-set="custom">自訂</button><button class="akey sm" type="button" data-set="anima">只裝動漫（Anima）</button><button class="akey sm" type="button" data-set="basic">基本版</button><button class="akey sm" type="button" data-set="full">常用功能</button><button class="akey sm" type="button" data-set="none">全不選（先不下載）</button></div>
           </div>
-          <div id="liteOpts" hidden></div>
+          <div id="keptPacks" hidden></div><div id="liteOpts" hidden></div>
           <div class="opts" id="modelOpts"></div>
           <div class="note sm" id="packNote"><span id="packNoteNone">全不選的話，只裝 ComfyUI、節點、反推模型，之後隨時可以回來這頁補勾。</span>常用 LoRA 裡有些需要 Civitai 金鑰；可以在上方先填，也可以之後到「設定」填好，再回來補下載。</div>
-          <div id="diskWarn"></div>
-          <div id="installPlan" class="install-plan"></div>
+          </div><div id="diskWarn"></div>
+          <details id="planDetails" open><summary>查看安裝明細</summary><div id="installPlan" class="install-plan"></div></details>
         </div>
 
         <!-- 4. 安裝 -->
@@ -190,17 +200,18 @@
           <h2 id="runTitle">準備安裝</h2>
           <div class="screen" id="runPhase">—</div>
           <div class="overall" id="overall" hidden><div class="sm" id="overallText"></div><div class="bar"><i id="overallBar"></i></div></div>
-          <div class="muted sm">安裝期間生圖站會讓電腦不進入睡眠（螢幕可以自己關掉）。</div>
-          <div id="problems"></div>
+          <div class="muted sm">安裝期間可關閉螢幕。暫停後再次安裝會略過已有的檔案，支援續傳的來源會接著下載。</div>
+          <div id="packResults"></div><div id="problems"></div>
           <div class="items" id="items"></div>
           <details><summary class="sm muted">詳細紀錄</summary><div class="screen log" id="log"></div></details>
         </div>
       </div>
       <div class="wnav">
         <button class="akey" id="prevBtn" type="button" hidden>上一步</button>
-        <span class="grow"></span>
+        <span class="grow"></span><span id="totalChoice" aria-live="polite"></span>
         <span class="muted sm" id="navHint"></span>
-        <button class="akey warn" id="cancelBtn" type="button" hidden>停止下載</button>
+        <button class="akey sm" type="button" hidden id="background">背景安裝</button>
+        <button class="akey warn" id="cancelBtn" type="button" hidden>暫停安裝</button>
         <button class="akey" id="skipBtn" type="button" hidden>先開始使用</button>
         <button class="akey go" id="nextBtn" type="button">下一步</button>
       </div>

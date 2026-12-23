@@ -163,7 +163,12 @@ def nsis_text(template, layout, installer, app_id):
 
 def compile_bridge(script, template, path):
     path.write_text(script,encoding='utf-8-sig')
-    nsis=Path(os.environ["LOCALAPPDATA"])/"tauri/NSIS/makensis.exe"
+    # Tauri CLI 2.13 stores the compiler under a versioned directory.
+    cache = Path(os.environ["LOCALAPPDATA"]) / "tauri"
+    nsis = cache / "NSIS-3.13/makensis.exe"
+    if not nsis.is_file():
+        nsis = cache / "NSIS/makensis.exe"
+    check(nsis.is_file(), "NSIS compiler missing; run Tauri bundle first")
     run([nsis,"/V2","/NOCD","/INPUTCHARSET","UTF8",path], cwd=template.parent,
         env={**os.environ,"NSISDIR":str(nsis.parent)})
 

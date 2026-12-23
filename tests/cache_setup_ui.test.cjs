@@ -60,10 +60,10 @@ function installHarness(key, fail = false) {
   assert.ok(begin >= 0);
   const end = text.indexOf('F("cancelBtn").onclick', begin);
   const nodes = new Map();
-  const F = id => {if (!nodes.has(id)) nodes.set(id, {value:'',textContent:''}); return nodes.get(id);};
+  const F = id => {if (!nodes.has(id)) nodes.set(id, {value:'',textContent:'',replaceChildren(){}}); return nodes.get(id);};
   F('wizCivitaiKey').value = key;
   const calls = [];
-  const context = vm.createContext({F, scan:true, chk:{data:{has_key:false}}, pick:{packs:new Set(['anima'])},
+  const context = vm.createContext({F,tauri:null,runSeq:0,guided:false,record:null,blocked:()=>false,store:{set(){}}, scan:true, chk:{data:{has_key:false}}, pick:{packs:new Set(['anima'])},
     finished:false, failedRun:false, usable:false, poll:null,
     chosen:() => ({data_root:'fixture-station', comfy_dir:'fixture-comfy'}),
     api:async (url, options) => {calls.push({url,options}); if (fail) throw Error('fixture rejected');},

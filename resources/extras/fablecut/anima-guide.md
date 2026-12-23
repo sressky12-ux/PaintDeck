@@ -494,7 +494,7 @@ KohakuMoss 採 Apache 2.0 加命名條款，衍生產品名稱須含 Kohaku，�
 | 拆幀單份與單幀 | `GET /api/studio/frames/{sid}`、`GET /api/studio/frames/{sid}/f/{n}`（大圖）、`…/t/{n}`（縮圖） |
 | 分鏡表 | `GET /api/shotsheet/meta`、`POST /api/shotsheet/check`、`/compose`、`/polish`、`/template`、`/danger` |
 | 配音 | `GET,POST /api/voices`、`POST /api/voices/tts`、`POST /api/voices/tts_workflow`、`DELETE /api/voices/{id}` |
-| 生圖玩法 | `GET /api/play/models`、`POST /api/play/save_grid` |
+| 生圖玩法 | `GET /api/play/models`（`?te=`；回 `mmimage_missing`＝H3 Image 缺的檔）、`POST /api/play/save_grid` |
 | 停掉背景改寫／排分鏡 | `POST /api/pe/cancel {rid}`（排分鏡的 rid 是 `comic-<作品編號>`） |
 | 改寫的系統提示詞 | `GET,POST /api/pe/prompts`（確認） |
 | 外掛寫法（提示詞 skill） | `GET /api/skills`、`POST /api/skills/install｜bind｜remove`（確認），見「提示詞」 |

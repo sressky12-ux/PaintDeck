@@ -66,8 +66,13 @@ function globalKeys(e) {
 }
 
 // ---------------------------------------------------------------- 狀態列
+let pollSeq = 0;
 async function poll() {
-  try { sys = await api("/api/system"); } catch { sys = null; }
+  const seq = ++pollSeq;
+  let next = null;
+  try { next = await api("/api/system"); } catch { /* 連不上＝null */ }
+  if (seq !== pollSeq) return;   // 有更新的一次在路上，晚到的舊讀數不要蓋回來
+  sys = next;
   paint();
   document.dispatchEvent(new CustomEvent('aw:sensors',{detail:sys}));
   comfyNote();
@@ -128,7 +133,7 @@ function renderPop() {
   box.innerHTML = "";
   if (!sys) { box.append(el("div", {}, "連不到生圖站伺服器。")); return; }
   const pe = sys.pe || {};
-  box.append(
+  box.append(...[
     el("div", { class: "row between" }, el("b", {}, "系統狀態"), el("span", { class: "muted sm" }, `v${sys.version}`)),
     el("div", { class: "sys-row row between" }, el("span", {}, "ComfyUI（生圖引擎）"),
       el("span", { class: sys.online ? "ok" : "err" }, sys.online ? `已連線${sys.comfy_version ? "・" + sys.comfy_version : ""}` : "沒有連線：按下面的「重開 ComfyUI」")),
@@ -139,18 +144,32 @@ function renderPop() {
     sys.disk ? meter(`輸出資料夾所在硬碟（${sys.disk.path}）`, sys.disk.total - sys.disk.free, sys.disk.total, sys.disk.free < 10e9 ? "空間快不夠了：可以清空圖庫回收區，或把舊圖匯出 zip 後移走" : null) : null,
     el("div", { class: "sys-row row between" }, el("span", {}, "AI 改寫模型（llama-server）"),
       el("span", { class: "muted sm" }, !pe.ok ? "無法使用" : pe.running ? `執行中：${pe.kind}${pe.idle_left != null ? `・${pe.idle_left} 秒後關閉` : ""}` : "沒有載入")),
-    el("div", { class: "row gap wrap" },
-      el("button", { class: "btn sm", title: "叫 ComfyUI 卸載模型、清顯存；也會關掉改寫模型。下一張會重新載入（比較慢）", onclick: freeVram }, "釋放顯存"),
+    el("div", { class: "row gap wrap" }, ...[
+      el("button", { class: "btn sm", title: "叫 ComfyUI 卸載模型、清顯存；也會關掉改寫／本機文字模型。下一張會重新載入（比較慢）", disabled: freeing, onclick: freeVram }, freeing ? "釋放中…" : "釋放顯存"),
       el("button", { class: "btn sm", onclick: poll }, "重新整理"),
       // ComfyUI 斷線或當掉：直接在這裡重開，不用把整個生圖站關掉（關閉鍵預設只是縮到系統列）
       !sys.online ? el("button", { class: "btn sm primary", onclick: async () => { if (await restartComfy()) setTimeout(poll, 3000); } }, "重開 ComfyUI") : null,
-      el("a", { class: "btn sm", href: sys.comfy_url || "http://127.0.0.1:8188", target: "_blank" }, "ComfyUI 原生介面 ↗")));
+      el("a", { class: "btn sm", href: sys.comfy_url || "http://127.0.0.1:8188", target: "_blank" }, "ComfyUI 原生介面 ↗"),
+    ].filter(Boolean)),
+  ].filter(Boolean));
 }
 
+// 狀態視窗每 5 秒重畫一次，「釋放中」要記在模組裡，不能只改按鈕
+let freeing = false;
 async function freeVram() {
+  if (freeing) return;
+  freeing = true;
+  renderPop();
   try {
-    const r = await api("/api/free", { json: {} });
-    toast("已釋放顯存" + (r.pe_stopped ? "（也關掉了改寫模型）" : "") + "。下一張會重新載入模型。", "ok");
-    setTimeout(poll, 1500);
+    const r = await api("/api/free", { json: {}, timeout: 45000 });   // 後端各步驟加起來最多約 35 秒
+    const failed = r.warnings || [];
+    if (failed.length) toast("顯存只釋放了一部分：" + failed.join("；"), "err");
+    else toast("已釋放顯存" + (r.pe_stopped ? "（也關掉了文字模型）" : "") + "。下一張會重新載入模型。", "ok");
+    setTimeout(poll, 1200);
   } catch (e) { toast(e.message, "err"); }
+  finally {
+    freeing = false;
+    renderPop();
+    poll();
+  }
 }

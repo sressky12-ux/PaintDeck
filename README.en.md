@@ -33,6 +33,11 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1224.1
+
+- Compare models with real examples in setup. Check for missing models, nodes and extras before generating, and install them on demand.
+- Try official ComfyUI updates, switch back to an earlier version, check optional acceleration and free VRAM.
+
 ## What’s in 26.1222.1
 
 New light and dark studio layouts, image comparison and local drafts. Krea 2 supports identity, scene, outfit and multi-view references. This release fixes Windows H3 LoRA paths, Tela INT4 adapters and installer retries.

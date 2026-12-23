@@ -33,9 +33,9 @@ test('手動資料路徑去除複製的引號，並保留沿用意圖', () => {
   assert.equal(r.comfy_dir,'D:\\comfy');
 });
 test('修改位置立即鎖住下一步，較早的檢查晚回也不能放行', async () => {
-  const nodes=new Map(); const F=id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);};
+  const nodes=new Map(); const F=id=>{if(!nodes.has(id))nodes.set(id,{classList:{remove(){}}});return nodes.get(id);};
   const pending=[],scheduled=[];
-  const c=vm.createContext({F,chk:{data:{valid:true}},jumpModels:false,
+  const c=vm.createContext({F,chk:{data:{valid:true}},jumpModels:false,autoPlaces:false,
     chosen:()=>({data_root:c.path}),path:'D:\\a',
     debounce:fn=>(...args)=>scheduled.push(()=>fn(...args)),
     api:async (url,opts)=>new Promise(resolve=>pending.push({opts,resolve})),

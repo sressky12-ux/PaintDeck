@@ -302,9 +302,9 @@ pub const H3X_FILES: &[(&str, &str, &str)] = &[
 /// 二采的 3D 潛空間放大節點（只用 torch、einops、safetensors，沒有網路呼叫；2026-10-22 審過這個 commit）
 const UPSCALER_NODE: &str = "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler.git";
 const UPSCALER_COMMIT: &str = "40316cf008b2fd8663263270669eb4da23f89d2c";
-/// 「SelfLift 兩段取樣」的節點（只用 torch、comfy；沒有網路、subprocess；2026-10-23 審過這個 commit）。裝不起來只是少這個選項，不擋開機
-const SELFLIFT_NODE: &str = "https://github.com/rogen84/SelfLiftH3Sampler.git";
-const SELFLIFT_COMMIT: &str = "cb772ed2a02266c9b6efefc149dae2d731d78ded";
+/// 原始庫已失效，僅取固定版的 vendor_selflift 子目錄，與本機一致。
+const SELFLIFT_NODE: &str = "https://github.com/estebencalcina/ComfyUI-H3-SelfLift-Unified-v4.git";
+const SELFLIFT_COMMIT: &str = "4fef64edcb0d4766b4f6fc1b229e90a38492abb9";
 
 /// 雲端機器上跑的安裝腳本（@...@ 會被換掉）。步驟寫進 step 檔，程式每 10 秒看一次；裝完接著跑 run.sh
 const BOOT: &str = r#"#!/bin/bash
@@ -387,7 +387,11 @@ P3=$!
 const NODES: &str = r#"N=$A/ComfyUI/custom_nodes/Comfyui_Minimax_h3_latent_Upscaler
 if [ ! -d $N ]; then git clone -q @UPNODE@ $N || { rm -rf $N; die "下載 H3 放大節點失敗（GitHub 連不上？）：關機再開一次"; }; git -C $N checkout -q @UPCOMMIT@ || { rm -rf $N; die "H3 放大節點切換版本失敗：關機再開一次"; }; fi
 N=$A/ComfyUI/custom_nodes/SelfLiftH3Sampler
-if [ ! -d $N ]; then { git clone -q @SLNODE@ $N && git -C $N checkout -q @SLCOMMIT@; } || { rm -rf $N; echo "SelfLift 節點沒裝起來（只是少「SelfLift 兩段取樣」）"; }; fi
+if [ ! -d "$N" ]; then
+  ( set -e; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+    git clone -q --no-checkout @SLNODE@ "$T/repo" && git -C "$T/repo" checkout -q @SLCOMMIT@ -- vendor_selflift && test -f "$T/repo/vendor_selflift/__init__.py" && mv -T "$T/repo/vendor_selflift" "$N"
+  ) || echo "SelfLift 節點沒裝起來（只是少「SelfLift 兩段取樣」）"
+fi
 N=$A/ComfyUI/custom_nodes/@RMDIR@
 if [ ! -d $N ]; then { git clone -q @RMNODE@ $N && git -C $N checkout -q @RMCOMMIT@; } || { rm -rf $N; echo "RefMod 節點沒裝起來（只是少「用 RefMod 鎖臉」）"; }; fi
 "#;

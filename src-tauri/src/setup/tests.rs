@@ -221,7 +221,17 @@ fn sync_bundled_updates_installed_parts() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// 2026-10-31 升級到 0.43：只有官方免安裝版（python_embeded＋git）、版本比 COMFY_VERSION 舊的才由精靈升級
+#[test]
+fn comfy_release_matches_all_packages() {
+    for (variant, legacy) in [("nvidia",false),("nvidia",true),("amd",false),("intel",false)] {
+        let (url,size,hash)=comfy_package(variant,legacy);
+        assert!(url.contains(&format!("/v{COMFY_VERSION}/")));
+        assert!(size>1_000_000_000 && hash.len()==64 && hash.bytes().all(|b|b.is_ascii_hexdigit()));
+    }
+    assert!(COMFY_SRC_URL.ends_with(&format!("/v{COMFY_VERSION}.tar.gz")));
+}
+
+/// 只有官方免安裝版（python_embeded＋git）、版本比 COMFY_VERSION 舊的才由精靈升級
 #[cfg(windows)] // 測的是 Windows 的擺法（python.exe、Scripts、Lib\site-packages）；Linux 的在 linux_layouts
 #[test]
 fn comfy_upgradable_only_old_portable_git() {
@@ -241,7 +251,9 @@ fn comfy_upgradable_only_old_portable_git() {
     assert!(comfy_upgradable(&port));
     write(code.join("comfyui_version.py"), &format!("__version__ = \"{COMFY_VERSION}\"\n"));
     assert!(!comfy_upgradable(&port));
-    write(code.join("comfyui_version.py"), "__version__ = \"0.44.1\"\n");
+    write(code.join("comfyui_version.py"), "__version__ = \"0.43.0\"\n");
+    assert!(comfy_upgradable(&port), "舊安裝缺 H3 圖片支援");
+    write(code.join("comfyui_version.py"), "__version__ = \"0.46.2\"\n");
     assert!(!comfy_upgradable(&port), "比較新的不降版");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -579,10 +591,24 @@ fn ltx_leftovers_found_and_removed() {
 
 /// 功能包：完整版每個檔都有歸包；models_basic.json 跟 BASIC_PACKS 一致；舊的 models 參數照樣能用
 #[test]
+fn bundled_nodes_install_in_empty_root(){
+    let tmp=tempfile::tempdir().unwrap();
+    let res=Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/extras");
+    for &(_,_,folder) in BUNDLED_NODES{
+        let target=tmp.path().join("custom_nodes").join(folder);
+        let src=res.join(folder);
+        assert!(src.join("__init__.py").is_file(),"{folder}");
+        let copy=||overlay(&src,&target,&tmp.path().join("backup"),true,|f|f.extension().is_some_and(|e|e=="py")).unwrap();
+        assert!(copy().0>0);
+        assert!(target.join("__init__.py").is_file());
+        assert_eq!(copy().0,0);
+    }
+}
+#[test]
 fn starter_manifests() {
     let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
     let files = manifest(&res, "full");
-    for (id, count) in [("lite_anima",3), ("lite_krea",3), ("lite_qwen",3), ("lite_moss4",5), ("lite_moss9",4), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
+    for (id, count) in [("lite_anima",11), ("lite_krea",3), ("lite_qwen",4), ("lite_moss4",8), ("lite_moss9",7), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
         assert_eq!(packs_from(&json!({"packs":[id]})).unwrap(), [id]);
         let picked: Vec<_> = files.iter().filter(|m| in_pack(&m.rel,id)).collect();
         assert_eq!(picked.len(), count, "{id}");

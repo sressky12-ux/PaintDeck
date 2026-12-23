@@ -382,6 +382,7 @@ pub fn comfy_upgradable(comfy_dir: &Path) -> bool {
     let Some(l) = comfy_layout(comfy_dir) else { return false };
     let code = comfy_code(comfy_dir);
     l.portable
+        && !super::versions::pinned(&l)
         && !l.desktop
         && code.join(".git").is_dir()
         && version_parts(COMFY_VERSION).zip(comfy_version(comfy_dir).as_deref().and_then(version_parts)).is_some_and(|(want, v)| v < want)
@@ -412,7 +413,8 @@ pub(super) fn upgrade_backup(code: &Path) -> PathBuf {
 /// 開站時自動升級（main.rs 在開 ComfyUI 之前呼叫；ComfyUI 已經開著、「我自己開 ComfyUI」的不要叫）：
 /// 不用升級＝None；試了＝Some(結果)，失敗時還是舊版
 pub fn auto_upgrade_comfy(comfy_dir: &Path, res: &Path) -> Option<Result<(), String>> {
-    if !comfy_upgradable(comfy_dir) {
+    // 既有 0.43 以上的使用者可先並存試用，不在啟動時覆寫原版。
+    if comfy_version(comfy_dir).as_deref().and_then(version_parts).is_some_and(|v|v>=(0,43,0)) || !comfy_upgradable(comfy_dir) {
         return None;
     }
     let l = comfy_layout(comfy_dir)?;
@@ -596,3 +598,4 @@ pub fn moss_support(comfy_dir: &Path) -> MossSupport {
         v => MossSupport::Unsupported(v),
     }
 }
+

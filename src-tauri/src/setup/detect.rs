@@ -703,15 +703,10 @@ pub fn sync_bundled(comfy_dir: &Path, res: &Path) -> Vec<String> {
     let not_cache = |f: &Path| !f.components().any(|c| c.as_os_str() == "__pycache__") && f.extension().is_none_or(|x| x != "pyc");
     let node = comfyui.join("custom_nodes").join(NODE);
     let mut jobs: Vec<(&str, PathBuf, PathBuf, PathBuf)> = vec![];
-    if node.join("__init__.py").is_file() || node.join("pe_core.py").is_file() {
-        jobs.push(("AI 改寫節點", extras.join(NODE), node, backup.join("custom_nodes").join(NODE)));
+    for &(_,label,folder) in BUNDLED_NODES {
+        if folder==NODE && !node.join("__init__.py").is_file() && !node.join("pe_core.py").is_file(){ continue; }
+        jobs.push((label,extras.join(folder),comfyui.join("custom_nodes").join(folder),backup.join("custom_nodes").join(folder)));
     }
-    // 繪匣自己的 MOSS 小節點（4B 文字編碼器）：不管有沒有勾過什麼都放，沒用到也不佔資源
-    jobs.push(("MOSS 小節點", extras.join(MOSS_NODES), comfyui.join("custom_nodes").join(MOSS_NODES), backup.join("custom_nodes").join(MOSS_NODES)));
-    jobs.push(("H3 小節點", extras.join(H3_NODES), comfyui.join("custom_nodes").join(H3_NODES), backup.join("custom_nodes").join(H3_NODES)));
-    jobs.push(("Anima SnapRef v3 節點", extras.join("snapref"), comfyui.join("custom_nodes").join("snapref"), backup.join("custom_nodes").join("snapref")));
-    jobs.push(("SnapRef-Moss 節點", extras.join(SNAPREF_MOSS_NODES), comfyui.join("custom_nodes").join(SNAPREF_MOSS_NODES), backup.join("custom_nodes").join(SNAPREF_MOSS_NODES)));
-    jobs.push(("漫畫小節點", extras.join(COMIC_NODES), comfyui.join("custom_nodes").join(COMIC_NODES), backup.join("custom_nodes").join(COMIC_NODES)));
     jobs.push(("工作流程", extras.join("workflows"), comfyui.join("user").join("default").join("workflows"), backup.join("user").join("default").join("workflows")));
     jobs.push(("附帶 LoRA", extras.join("loras"), comfyui.join("models").join("loras"), backup.join("models").join("loras")));
     let mut done = vec![];
@@ -775,3 +770,4 @@ pub(crate) fn sha256_file(p: &Path) -> std::io::Result<String> {
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
+

@@ -1,4 +1,4 @@
-import { ensureFeature } from "./feature-install.js";
+import { ensureFeature, ensureMmimage } from "./feature-install.js";
 // 生圖玩法（2026-10-20 加）：X/Y 對照表、塗鴉畫布、差分（表情／動作）、修臉／修手（SAM3）、一鍵去背（BiRefNet）、變體，
 // 以及觀景窗／燈箱的「玩法…」選單。浮層都由這支程式自己建（不寫在 index.html），樣式在 css\play.css。
 // 後端：/api/generate 的 mode outpaint／diff／rembg／detail（graphs.rs）、/api/detail、/api/play/save_grid、/api/play/models（server\api_play.rs）
@@ -233,6 +233,7 @@ async function sendDiff() {
   const base = same ? gen.baseParams() : { model: curModel() };
   $("#diffGo").disabled = true;
   try {
+    if (engine === "mmimage" && !(await ensureMmimage(Object.values(app.state?.models?.unet_family || {}).includes("mmimage"), same ? base.mm_te : ""))) return;
     let k = 0;
     for (const req of list) {
       const res = await api("/api/generate", { json: { count: n, params: { ...base, mode: "diff", init_image: diffSrc.name, diff: { req, engine }, prompt: "", negative: "", seed: null } } });

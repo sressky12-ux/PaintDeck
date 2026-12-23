@@ -10,6 +10,9 @@ use FetchErr::*;
 pub(super) struct Progress {
     pub(super) running: bool,
     pub(super) finished: bool,
+    pub(super) can_enter: bool,
+    pub(super) checked_packs: Vec<Value>,
+    pub(super) request: Option<Value>,
     pub(super) phase: String,
     /// 每一項：{key, label, status: wait|run|done|skip|error, done, total, error}
     pub(super) items: Vec<Map<String, Value>>,
@@ -253,7 +256,7 @@ impl Setup {
             let (total, done) = bytes_overall(&p.items);
             let speed = if p.running { speed_push(&mut p.samples, Instant::now(), p.recv) } else { 0.0 };
             let eta = (speed >= 1024.0 && total > done).then(|| ((total - done) as f64 / speed).ceil() as u64);
-            json!({"running": p.running, "finished": p.finished, "cancelled": p.cancelled, "phase": p.phase, "items": p.items, "log": p.log, "problems": p.problems,
+            json!({"can_enter":p.can_enter,"checked_packs":p.checked_packs,"request":p.request,"running": p.running, "finished": p.finished, "cancelled": p.cancelled, "phase": p.phase, "items": p.items, "log": p.log, "problems": p.problems,
                    "overall": {"total": total, "done": done, "speed": speed.round() as u64, "eta": eta}})
         })
     }

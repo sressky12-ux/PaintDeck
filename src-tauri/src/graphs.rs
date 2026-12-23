@@ -153,7 +153,7 @@ pub fn official_turbo_sigmas(denoise: f64) -> String {
         .join(", ")
 }
 
-fn lllite(kind: &str) -> &'static str {
+pub(crate) fn lllite(kind: &str) -> &'static str {
     match kind {
         "lineart" => "anima-lllite-lineart-1.safetensors",
         "scribble" => "anima-lllite-scribble-1.safetensors",

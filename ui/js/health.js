@@ -105,7 +105,70 @@ export async function ensureEngine(automatic=false) {
   });
   return repairing;
 }
+function initVersions(){
+ const panel=get("comfyVersions");
+ if(!panel)return;
+ const info=get("comfyVersionInfo"),actions=get("comfyVersionActions"),note=get("comfyVersionNote");
+ let st,latest,live,busy=false;
+ const request=(action,version)=>api("/api/comfy/versions",{json:{action,version},timeout:action==="download"?0:35000});
+ const name=id=>id==="base"?"原版 "+st.base:id;
+ const button=(text,run,go=false)=>{
+   const el=document.createElement("button");el.type="button";el.className="akey sm"+(go?" go":"");el.textContent=text;
+   el.onclick=()=>execute(run);actions.append(el);
+ };
+ function draw(){
+   actions.replaceChildren();
+   if(!st){info.textContent="版本資訊未取得";button("重新整理",refresh);return}
+   info.textContent=["執行中："+(live||"未連線")+"　／　下次啟動："+name(st.selected),
+      "繪匣推薦："+st.recommended+(latest?"　／　官方最新版："+latest.version+"（試用）":"")].join("\n");
+   const installed=new Set([st.base,...st.installed]);
+   const download=(label,version,bytes,primary)=>{
+     if(!bytes||installed.has(version))return;
+     button("下載"+label+" "+version+" · "+size(bytes),async()=>{
+       note.textContent="下載與驗證中，可在下載清單查看進度。完成後仍會保留目前版本。";
+       st=await request("download",version);
+       note.textContent="已備妥 "+version+"。按「下次啟用」才會切換。";
+     },primary);
+   };
+   download("推薦版",st.recommended,st.bytes,true);
+   button("查詢官方最新版",async()=>{
+     latest=await request("check");
+     note.textContent=installed.has(latest.version)?"官方最新版已安裝。":"試用版尚未經繪匣完整驗證，若不相容可切回原版。";
+   });
+   if(latest&&latest.version!==st.recommended)download("官方試用版",latest.version,latest.bytes,false);
+   const choose=id=>async()=>{
+     st=await request("select",id);
+     note.textContent="已指定下次啟用 "+name(st.selected)+"。沒有中斷工作；請等工作完成後再重開 ComfyUI。";
+   };
+   if(st.previous)button("回滾至 "+name(st.previous),choose(st.previous));
+   for(const id of ["base",...st.installed]){
+     if(id!==st.selected&&id!==st.previous)button("下次啟用 "+name(id),choose(id));
+   }
+   if((st.selected==="base"?st.base:st.selected)!==live)button("重開 ComfyUI 套用",async()=>{
+     if(!confirm("重開會中斷執行中的工作，確認已完成再繼續。"))return;
+     await api("/api/models/restart_comfy",{json:{},timeout:90000});
+     live=null;note.textContent="重開中，稍後按重新整理確認實際版本。";
+   });
+   button("重新整理",refresh);
+ }
+ async function execute(fn){
+   if(busy)return;
+   busy=true;note.textContent="處理中…";
+   for(const el of actions.children)el.disabled=true;
+   try{await fn();if(note.textContent==="處理中…")note.textContent=""}
+   catch(e){note.textContent=e.message}
+   finally{busy=false;draw()}
+ }
+ async function refresh(){
+   st=null;
+   st=await request("status");
+   live=(await api("/api/system/checkup",{timeout:12000}).catch(()=>null))?.comfy;
+ }
+ panel.ontoggle=()=>{if(panel.open)execute(refresh)};
+}
+
 export function initHealth() {
+  initVersions();
   initCheckup();
   const failed = e=>{get("healthState").textContent=e.message;toast(e.message,"err");};
   get("healthCheck").onclick = ()=>health(true).catch(failed);
@@ -208,6 +271,21 @@ export function checkupText(v,healthState,plugins){
     lines.push("套件齊全 "+ready.length+"　部分缺件 "+partial.length+"　待修引擎 "+affected.length);
   }else lines.push("安裝精靈資訊未取得");
   if(plugins?.online)lines.push("選配節點　Steppe "+flag(plugins.steppe?.loaded)+"　Artist Mixer "+flag(plugins.artist_mixer?.loaded));
+  if(plugins?.online&&plugins.audit){
+    const groups=[
+      ["繪圖核心",{core:"基礎取樣",gguf:"GGUF 讀取",anima:"Anima 控制與參考",moss:"MOSS 編輯與參考",moss4:"MOSS 4B",qwen:"千問改圖及姿勢",h3image:"H3 圖片"}],
+      ["輔助功能",{pose:"照片抓姿勢",depth:"深度辨識",comic:"漫畫修整",prompt:"提示詞改寫"}],
+      ["影片選配",{h3refs:"多圖參考",h3chain:"長片接續",h3chunk:"顯存切塊",h3hq:"二次取樣",refmod:"RefMod 鎖臉",selflift:"SelfLift"}]
+    ];
+    for(const [title,group] of groups){
+      const missing=Object.entries(group).filter(([id])=>plugins.audit[id]===false).map(([,label])=>label);
+      lines.push(title+"節點　"+(missing.length?"未備齊："+missing.join("、"):"已載入"));
+    }
+    if(plugins.audit.h3image===false)lines.push("MiniMax H3 圖片　請用安裝與修復更新 ComfyUI；外部整合包請用原更新器更新，不需重抓圖片模型。");
+    if(plugins.audit.h3chain===false)lines.push("長片接續　第一次在本機拍長片時會安裝，重開 ComfyUI 後生效。");
+    if(plugins.audit.h3weight===false)lines.push("H3 放大權重　目前沒有節點列出相容權重");
+    lines.push("節點與模型檔分開檢查，未裝的選配不影響其他用途。");
+  }
   lines.push("最近失敗類型　"+(v.last_failure?known(failures,v.last_failure):"無紀錄"));
   if(v.install_match===false||v.update_warning)lines.push("建議　核對原捷徑及安裝位置，用同頻道完整安裝檔修復。");
   if(!v.online)lines.push("建議　先確認 ComfyUI 已啟動，檢查設定中的連線位置。");
@@ -215,12 +293,66 @@ export function checkupText(v,healthState,plugins){
   if(v.data_free_gib!=null&&v.data_free_gib<10)lines.push("建議　先檢查資料碟容量，再下載新模型。");
   return lines.join("\n");
 }
+export function repairOptions(p){
+ if(!p?.online||p.remote||!p.audit)return [];
+ const a=p.audit, options=[];
+ if(a.gguf===false)options.push(["gguf","讀取 GGUF 模型（含 Python 套件）"]);
+ for(const [id,label] of [["selflift","SelfLift 省記憶體取樣"],["h3hq","H3 高畫質二次取樣"]]){
+   if(a[id]===false||a.h3weight===false&&a[id]===true)options.push([id,label]);
+ }
+ if(a.h3chunk===false)options.push(["h3chunk","H3 顯存切塊（KJNodes）"]);
+ if(a.refmod===false)options.push(["refmod","RefMod 影片角色鎖臉"]);
+ return options;
+}
+export async function installOptions(kinds,notify){
+ const done=[],failed=[];
+ for(const [id,label] of kinds){
+   notify("正在補裝："+label);
+   try{
+     if(id==="h3chunk"){
+       const result=await api("/api/film/dependencies",{json:{install:true,nodes:["ComfyUI-KJNodes"]},timeout:1800000});
+       if(!result.installed?.includes("ComfyUI-KJNodes"))throw Error("無法安裝 KJNodes，請檢查是否有同名目錄。");
+     }else{
+       await api(id==="refmod"?"/api/refmod/install":"/api/plugins/"+id+"/install",{json:{},timeout:1800000});
+     }
+     done.push(label);
+   }catch(e){failed.push(label+"："+e.message)}
+ }
+ return [done.length?"已安裝："+done.join("、")+"。等工作結束後重開 ComfyUI，再按一鍵診斷。":"",...failed].filter(Boolean).join("\n");
+}
+function paintRepairs(p){
+ const panel=get("optionalRepairs");
+ if(!panel)return;
+ const options=repairOptions(p);
+ panel.replaceChildren();panel.hidden=!options.length;
+ if(!options.length)return;
+ const hint=document.createElement("p");
+ hint.className="muted sm";
+ hint.textContent="以下為本機選配，勾選需要的再補裝。"+(options.some(([id])=>id==="selflift"||id==="h3hq")?"兩種取樣共用約 691 MB 的放大模型，已有就不重複下載。":"");
+ const controls=document.createElement("div");controls.className="row gap wrap";
+ const button=document.createElement("button");button.type="button";button.className="akey sm go";button.textContent="補裝勾選項目";button.disabled=true;
+ const checks=options.map(([,name])=>{
+   const label=document.createElement("label"),box=document.createElement("input");
+   box.type="checkbox";box.onchange=()=>button.disabled=!checks.some(c=>c.checked);
+   label.append(box," "+name);controls.append(label);return box;
+ });
+ const note=document.createElement("p");note.setAttribute("role","status");note.style.whiteSpace="pre-wrap";
+ button.onclick=async()=>{
+   const selected=options.filter((_,i)=>checks[i].checked);
+   const check=get("quickCheck");
+   check.disabled=button.disabled=true;
+   for(const box of checks)box.disabled=true;
+   try{note.textContent=await installOptions(selected,msg=>note.textContent=msg)}
+   finally{check.disabled=button.disabled=false;for(const box of checks)box.disabled=false;}
+ };
+ controls.append(button);panel.append(hint,controls,note);
+}
 function initCheckup(){
  const policy=get("memoryPolicy"),check=get("quickCheck"),file=get("exportCheckup"),report=get("checkupText"),fix=get("checkupRepair");
  if(!policy||!check)return;
  let lastReport="";
  const show=()=>get("memoryExplain").textContent=policies[policy.value]+" 明確勾選的 Strata 自動卸載仍會執行。";
- const reset=()=>{lastReport="";file.disabled=true;report.hidden=fix.hidden=true;};
+ const reset=()=>{paintRepairs(null);lastReport="";file.disabled=true;report.hidden=fix.hidden=true;};
  policy.onchange=async()=>{
    reset();show();policy.disabled=true;
    try{await api("/api/settings",{json:{memory_policy:policy.value}});await app.refreshState();toast("已儲存記憶體模式","ok");}
@@ -234,7 +366,8 @@ function initCheckup(){
    if(check.disabled)return;
    reset();check.disabled=true;report.hidden=false;report.textContent="正在檢查環境與連線…";
    try{
-     const [v,r,p]=await Promise.all([api("/api/system/checkup",{timeout:12000}),health(true).catch(()=>null),api("/api/plugins/status",{timeout:9000}).catch(()=>null)]);
+     const [v,r,p]=await Promise.all([api("/api/system/checkup",{timeout:12000}),health(true).catch(()=>null),api("/api/plugins/status?audit=1",{timeout:20000}).catch(()=>null)]);
+     paintRepairs(p);
      lastReport=checkupText(v,r,p);report.textContent=lastReport;
      file.disabled=false;
      fix.hidden=!r||!!r.llama||!(summary(r).affected.length||r.build);

@@ -315,14 +315,19 @@ pub(super) async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
     let lock = s.settings_lock.get().unwrap_or(&s.local_settings_lock).clone();
     let _settings = lock.lock().await;
     let (comfy_dir, data_root) = (p.comfy_dir.clone(), p.data_root.clone());
+    let request = install_record(&body, &packs);
+    let record = request.clone();
+    let file = s.config_path.with_file_name("setup-pending.json");
     let chosen = tokio::task::spawn_blocking(move || {
         save_gpu_choice(&body, &comfy_dir)?;
-        save_install_key(&data_root, &body)
+        save_install_key(&data_root, &body)?;
+        save_record(&file, &record).map_err(|e|format!("無法保存安裝清單：{e}"))
     }).await.unwrap_or_else(|_| Err("準備安裝設定失敗".into()));
     if let Err(e) = chosen {
         s.with(|p| p.running = false);
         return bad(e);
     }
+    s.with(|p| p.request = Some(request));
     tokio::spawn(s.clone().run(p, InstallJob::Packs(packs)));
     reply(json!({"ok": true}))
 }
@@ -424,8 +429,45 @@ pub(super) fn comfy_opts_view(cfg: Option<&Config>) -> Value {
     })
 }
 
+// 只記重試所需的欄位，不能把金鑰或其他請求內容落盤。
+fn install_record(body:&Value, packs:&[String])->Value {
+    let mut record = json!({"packs":packs});
+    for k in ["data_root","data_mode","comfy_dir","gpu","amd_gfx","python","external","guided"] {
+        if body[k].is_string() || body[k].is_boolean() { record[k]=body[k].clone(); }
+    }
+    record
+}
+#[test]
+fn retry_record_roundtrip(){
+    let tmp=tempfile::tempdir().unwrap();
+    let path=tmp.path().join("setup-pending.json");
+    let record=install_record(&json!({"data_root":"D:/test","civitai_key":"do-not-persist","guided":true}),&["lite_qwen".into(),"lite_anima".into()]);
+    save_record(&path,&record).unwrap();
+    let back:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back,json!({"packs":["lite_qwen","lite_anima"],"guided":true,"data_root":"D:/test"}));
+    save_record(&path,&Value::Null).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(),"null");
+}
+
+fn save_record(path:&Path, record:&Value)->std::io::Result<()> {
+    let dir=path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp=tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(tmp.as_file(),record)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e|e.error)?;
+    Ok(())
+}
+
 pub(super) async fn api_status(State(s): S) -> Response {
-    reply(s.status())
+    let mut state=s.status();
+    if state["running"]!=true && state["request"].is_null() {
+        if let Some(v)=std::fs::read(s.config_path.with_file_name("setup-pending.json")).ok()
+           .and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(|v|v["packs"].is_array()){
+            state["pending"]=v;
+        }
+    }
+    reply(state)
 }
 
 pub(super) async fn api_source(State(s): S, Json(body): Json<Value>) -> Response {
@@ -452,6 +494,14 @@ pub(super) async fn api_finish(State(s): S) -> Response {
     };
     if let Some(p) = cfg.problem() {
         return bad(p);
+    }
+    let status=s.status();
+    if status["running"]==true { return bad("安裝尚在進行中"); }
+    if status["finished"]==true && status["request"].is_object() && status["problems"].as_array().is_some_and(Vec::is_empty) {
+        if let Err(e)=save_record(&s.config_path.with_file_name("setup-pending.json"),&Value::Null){
+            return bad(format!("無法更新安裝紀錄：{e}"));
+        }
+        s.with(|p|p.request=None);
     }
     let action = s
         .on_finish
@@ -526,3 +576,4 @@ pub async fn setup_page(page: PathBuf) -> Response {
         Err(_) => (axum::http::StatusCode::NOT_FOUND, "找不到 setup.html").into_response(),
     }
 }
+
