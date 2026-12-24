@@ -567,7 +567,7 @@ pub struct Probe {
 fn rate(s: &str) -> Option<f64> {
     let (a, b) = s.split_once('/').unwrap_or((s, "1"));
     let (a, b): (f64, f64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-    (a > 0.0 && b > 0.0).then(|| a / b)
+    if a > 0.0 && b > 0.0 { Some(a / b) } else { None }
 }
 
 pub fn probe(t: &Tools, file: &Path) -> Result<Probe, String> {
