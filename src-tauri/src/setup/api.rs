@@ -315,6 +315,7 @@ pub(super) async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
     let lock = s.settings_lock.get().unwrap_or(&s.local_settings_lock).clone();
     let _settings = lock.lock().await;
     let (comfy_dir, data_root) = (p.comfy_dir.clone(), p.data_root.clone());
+    let triton = body["triton"] == true;
     let request = install_record(&body, &packs);
     let record = request.clone();
     let file = s.config_path.with_file_name("setup-pending.json");
@@ -328,7 +329,7 @@ pub(super) async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
         return bad(e);
     }
     s.with(|p| p.request = Some(request));
-    tokio::spawn(s.clone().run(p, InstallJob::Packs(packs)));
+    tokio::spawn(s.clone().run(p, InstallJob::Packs(packs,triton)));
     reply(json!({"ok": true}))
 }
 
@@ -432,7 +433,7 @@ pub(super) fn comfy_opts_view(cfg: Option<&Config>) -> Value {
 // 只記重試所需的欄位，不能把金鑰或其他請求內容落盤。
 fn install_record(body:&Value, packs:&[String])->Value {
     let mut record = json!({"packs":packs});
-    for k in ["data_root","data_mode","comfy_dir","gpu","amd_gfx","python","external","guided"] {
+    for k in ["data_root","data_mode","comfy_dir","gpu","amd_gfx","python","external","guided","triton"] {
         if body[k].is_string() || body[k].is_boolean() { record[k]=body[k].clone(); }
     }
     record

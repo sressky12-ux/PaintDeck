@@ -175,7 +175,9 @@ pub(crate) async fn query_node_models(
         .filter(|w| w.get("error").is_none())
         .map(|w| {
             json!({"id": format!("{}{}", image_wf::PREFIX, w["id"].as_str().unwrap_or("")), "name": w["name"],
-                   "modes": w["modes"], "family": w["family"], "options": w["options"]})
+                   "modes": w["modes"], "family": w["family"], "options": w["options"],
+                   "ref_slots":w["summary"]["multiref"]["refs"].as_array().map(|rows|rows.iter().filter_map(|r|r["n"].as_u64()).collect::<Vec<_>>()),
+                   "managed_refs":w["summary"]["multiref"]["refs"][0]["reference"].is_string()})
         })
         .collect();
     models.insert("image_workflows".into(), json!(flows));
@@ -466,6 +468,17 @@ async fn snapref_capabilities(comfy: &crate::comfy::Comfy, fam: &str) -> Result<
     let mut options = graphs::snapref_options(&node);
     if fam == MOSS {
         options["family"] = json!(MOSS);
+        options["moss_v4"]=json!(graphs::moss_v4_available(&node));
+        for key in ["adapters","style_adapters"] {
+            if let Some(arr)=options[key].as_array_mut() {
+                arr.retain(|a|a.as_str().is_some_and(|n|n.to_ascii_lowercase().ends_with(".safetensors")));
+            }
+        }
+        if let Some(arr)=options["adapters"].as_array_mut(){arr.sort_by_key(|a|!a.as_str().unwrap_or("").contains("_pre1"));}
+        if let Ok(status)=comfy.get("/snapref_moss/status").await {
+            let m=&status["matting"];
+            options["matting"]=json!({"ready":m["ready"],"model":m["model"],"onnxruntime":m["onnxruntime"]});
+        }
         return Ok(options);
     }
     // 官方節點在權重資料夾為空時仍會列出這個檔名。
@@ -792,10 +805,10 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
             let flows = settings::load(&paths.settings).get("feature_flows").cloned().unwrap_or(Value::Null);
             let builtin = truthy(p.get("builtin"));
             if let Some(id) = image_wf::pick_flow(&flows, &fam, &mode, builtin) {
-                let needs_snapref = fam == ANIMA && mode == "multiref" && p.contains_key("snapref");
+                let needs_snapref = matches!(fam.as_str(), ANIMA | MOSS) && mode == "multiref" && p.contains_key("snapref");
                 match image_wf::load(&image_wf::dir(&paths.data), id) {
                     Ok(set) if image_wf::has_mode(&set, &mode) => {
-                        if needs_snapref && (!image_wf::has_multiref_snapref(&set) || p["snapref"]["two_characters"] == true || p["snapref"]["mode"] == "mix" || p["snapref"]["adapter"].is_string()) {
+                        if needs_snapref && (fam == MOSS || !image_wf::has_multiref_snapref(&set) || p["snapref"]["two_characters"] == true || p["snapref"]["mode"] == "mix" || p["snapref"]["adapter"].is_string()) {
                             eprintln!("取代內建功能：工作流組「{id}」的多圖參考沒有可用的受管 SnapRef 槽位，改用內建的");
                         } else {
                             p.insert("image_workflow".into(), json!(id));
@@ -820,7 +833,17 @@ fn prepare(app: &Shared, mut p: Map<String, Value>) -> Result<Prepared, super::A
     if !video && flow.is_none() && families::is_gguf(&model) && !families::supports_image_gguf(&fam) {
         return Err(bad(format!("「{model}」無法用內建生圖流程載入。GGUF 需符合支援的繪圖架構，SDXL 需整包 checkpoint。請匯入模型作者提供的 ComfyUI 工作流。")));
     }
-    let notes = if flow.is_none() && !video { ignored_notes(&p, &fam, &mode) } else { vec![] };
+    let mut notes = if flow.is_none() && !video { ignored_notes(&p, &fam, &mode) } else { vec![] };
+    if let Some(Flow::Image { set, mode: m }) = &flow {
+        if m == "multiref" {
+            if let Ok(a) = image_wf::analyze(&set["graphs"][m.as_str()], m) {
+                let count=p.get("refs").and_then(Value::as_array).map_or(0,|rs|rs.iter().filter(|r|r["image"].as_str().is_some_and(|x|!x.is_empty())).count());
+                let kept:Vec<_>=a.refs.iter().filter(|(n,_)|*n>count).map(|(n,_)|format!("ref{n}")).collect();
+                if !kept.is_empty(){ notes.push(format!("{} 未提供新圖，沿用工作流原圖。",kept.join("、"))); }
+                if a.snapref.is_some() {notes.push("自訂參考工作流：權重檔與進階分支依範本；請核對匯出的實際設定。".into());}
+            }
+        }
+    }
     p.insert("family".into(), json!(fam));
     // 一鍵脫衣：改圖指令和精修 tag 是外部內容補丁（feature_strip），這裡照 target／keep 算好塞進 params，
     // graph 本身不含露骨文字；沒裝補丁就擋下。
@@ -1039,7 +1062,7 @@ async fn submit_one(
         let built = match flow.cloned() {
             Some(Flow::Image { set, mode }) => blocking(move || image_wf::build(&pp, &set, &mode, &input, i)).await,
             Some(Flow::Video(wf)) => blocking(move || video_wf::build(&pp, &wf, &input, i)).await,
-            None => blocking(move || graphs::build(&pp, &input, i)).await,
+            None => blocking(move || graphs::build_for_submit(&pp, &input, i)).await,
         };
         let (nodes, mut info) = built.map_err(build_error)?;
         info["idea"] = if truthy(p.get("idea")) {

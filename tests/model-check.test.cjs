@@ -44,3 +44,11 @@ test("節點未載入與權重缺件分開，不會重複下載",async()=>{
  assert.match(ctx.describe(await ctx.inspectModels(req)),/未載入節點 SnapRefMoss/);
  await ctx.repairModels(req,()=>assert.fail());assert.equal(downloaded.length,0);
 });
+
+test("啟動時保留剛裝的精度，拒絕任意路徑與虛構配方",()=>{
+  const {ctx}=fixture();
+  const list=ctx.installedChecks(["mmr_bf16_int8_pe","mmr_int8_../file","mmr_fp32_nvfp4_plain"]);
+  assert.equal(list.length,1);
+  assert.equal(list[0].pack,"mmr_bf16_int8_pe");
+  assert.equal(list[0].family,"mmimage");
+});

@@ -91,3 +91,15 @@ test("選配補裝：只在本機、有可靠診斷才列出，共用權重遺�
  c.api=async()=>({installed:[],unknown:["ComfyUI-KJNodes"]});
  assert.match(await c.installOptions(chunk,()=>{}),/無法安裝/);
 });
+
+test("已有完整 INT8 配方，不能誤報缺少另一組基本權重",()=>{
+  const {c,report:r}=fixture();
+  r.packs=[{id:"mmimage",tool:true,files:3,missing:{missing:2},recipes:[
+    {id:"mmr_int8_int8_plain",tool:true,recipe:{pe:false},files:3,missing:{missing:0}},
+    {id:"mmr_int8_int8_pe",tool:true,recipe:{pe:true},files:4,missing:{missing:1}}
+  ]}];
+  assert.equal(c.summary(r).partial.length,0);
+  assert.equal(c.summary(r).ready.length,1);
+  r.packs[0].recipes[0].missing.missing=1;
+  assert.equal(c.summary(r).partial.length,1);
+});

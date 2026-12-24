@@ -623,6 +623,9 @@ fn missing_inputs(dir: &std::path::Path, data: &Value) -> Vec<String> {
         }
     };
     let p = &data["recipe"]["params"];
+    for layer in data["ctrlLayers"].as_array().into_iter().flatten().chain(p["control"].as_array().into_iter().flatten()) {
+        check(&layer["image"]);
+    }
     for k in ["init", "ctrl", "mask", "sheetRef"] { check(&data[k]["name"]); }
     for r in data["refs"].as_array().into_iter().flatten() { check(&r["name"]); }
     for r in p["refs"].as_array().into_iter().flatten() { check(&r["image"]); }
@@ -652,6 +655,7 @@ mod recipe_tests {
         let data = json!({"init":{"name":"Cargo.toml"},"ctrl":{"name":"../a"},"refs":[{"name":"gone"}],
             "recipe":{"version":1,"params":{"mask":"gone","refs":[{"image":"Cargo.toml"}]}}});
         assert_eq!(missing_inputs(dir, &data), vec!["../a","gone"]);
+        assert_eq!(missing_inputs(dir,&json!({"ctrlLayers":[{"image":"extra.png"}],"recipe":{"params":{"control":[{"image":"extra.png"},{"image":"next.png"}]}}})),vec!["extra.png","next.png"]);
         assert!(missing_inputs(dir, &json!({"mode":"txt2img"})).is_empty());
     }
     #[test]

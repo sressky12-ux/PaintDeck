@@ -29,8 +29,8 @@ impl Setup {
         // 放在另一個工作裡跑：裡面就算出錯當掉，這裡也一定會把「安裝中」清掉，不會卡住
         let me = self.clone();
         let r = match tokio::spawn(async move { match job {
-                InstallJob::Studio => me.run_steps(&plan, None).await,
-                InstallJob::Packs(packs) => me.run_steps(&plan, Some(&packs)).await,
+                InstallJob::Studio => me.run_steps(&plan, None, false).await,
+                InstallJob::Packs(packs, triton) => me.run_steps(&plan, Some(&packs), triton).await,
                 InstallJob::Engine => {
                     let variant = gpu::current_plan().variant;
                     if plan.llama_ok(variant) { return Ok(()); }
@@ -143,7 +143,7 @@ impl Setup {
         self.check_cancel()
     }
 
-    pub(super) async fn run_steps(&self, p: &Plan, packs: Option<&[String]>) -> Result<(), Cancelled> {
+    pub(super) async fn run_steps(&self, p: &Plan, packs: Option<&[String]>, triton: bool) -> Result<(), Cancelled> {
         // 只補影音工作台的工具（剪輯台頁面的「下載剪輯工具」按鈕）
         let Some(packs) = packs else {
             for t in studio_tools(p).iter().filter(|t| !t.4) {
@@ -198,7 +198,10 @@ impl Setup {
             self.add_item("rocm10", "下載支援這張 A 卡的 PyTorch（ROCm 10，實驗性）", gpu::rocm10_bytes(&g.rocm10));
             self.add_item("rocm10.install", "換上新的 PyTorch", 0);
         }
-        self.add_item("image_tools","影像處理工具與顯卡加速相容性",0);
+        let image_tools = triton || super::capability::image_tools(packs);
+        if image_tools {
+            self.add_item("image_tools","檢查所選影像工具",0);
+        }
         for (k,l,_) in BUNDLED_NODES { self.add_item(k,l,0); }
         self.add_item("workflows","ComfyUI 工作流程",0);
         // 程式附帶的畫風 LoRA：公開版沒附（資料夾是空的），就不要在進度頁列一個根本沒東西的項目
@@ -320,11 +323,14 @@ impl Setup {
         }
 
         self.check_cancel()?;
-        if let Some(layout)=super::acceleration::target(&p.comfy_dir) {
-            self.phase("安裝 OpenCV 並檢查 Triton 相容性");
+        if !image_tools {
+            self.say("未選影像功能，略過影像選配套件".to_owned());
+        } else if let Some(layout)=super::acceleration::target(&p.comfy_dir) {
+            self.phase("檢查所選影像工具");
             self.set_status("image_tools","run",None);
-            let cuda=variant=="nvidia" && !g.legacy;
-            let report=tokio::task::spawn_blocking(move||super::acceleration::ensure(&layout,cuda)).await
+            let cuda=triton && variant=="nvidia" && !g.legacy;
+            let matting=has("moss_cut");
+            let report=tokio::task::spawn_blocking(move||super::acceleration::ensure_options(&layout,cuda,matting)).await
                 .map_err(|e|e.to_string()).and_then(|r|r).map(|r|r.join(" · ")).unwrap_or_else(|e|format!("影像工具未就緒：{e}"));
             self.say(report.clone());
             self.item("image_tools",|it|{it.insert("label".into(),json!(report));});

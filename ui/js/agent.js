@@ -327,6 +327,32 @@ function bindCompute() {
   };
 }
 
+function canvasValue() {
+  if (!F("agFixed").checked) return null;
+  const width = +F("agWidth").value, height = +F("agHeight").value;
+  return [width, height].every(x => Number.isInteger(x) && x >= 256 && x <= 2048) ? { width, height } : undefined;
+}
+function canvasHint() {
+  const canvas = canvasValue(), note = F("agSizeNote");
+  F("agDimensions").hidden = canvas === null;
+  if (canvas === null) { note.textContent = "自動選擇。可直接說「尺寸 1280×720」；單張改圖預設跟原圖比例。"; return; }
+  if (!canvas) { note.textContent = "寬高各填 256～2048 的整數。"; return; }
+  const st = S?.settings, target = st?.mode === "prompt" && st.target !== "auto" ? st.target : familyOf();
+  const step = /^(qwen|mmimage)/.test(target) ? 32 : 16;
+  const align = n => {
+    const q = Math.floor(n / step), r = n % step;
+    return (q + Number(r * 2 > step || (r * 2 === step && q % 2))) * step;
+  };
+  note.textContent = "實際 " + align(canvas.width) + "×" + align(canvas.height) + "（對齊 " + step + "）。優先於對話文字，改圖也套用，可能裁切。";
+}
+function saveCanvas() {
+  canvasHint();
+  const canvas = canvasValue();
+  if (canvas === undefined) return false;
+  if (canvas?.width !== S?.settings?.canvas?.width || canvas?.height !== S?.settings?.canvas?.height)
+    saveSettings({ canvas });
+  return true;
+}
 function paintSettings() {
   editor?.paint(triggerMeta());
   const st = S?.settings || {};
@@ -339,6 +365,14 @@ function paintSettings() {
   F("agBrainR").textContent = BRAIN_NAME[b];
   F("agRounds").value = String(st.rounds || 3);
   F("agCount").value = String(st.count || 2);
+  const canvas = F("agCanvas");
+  if (canvas.dataset.sid !== S?.id || !canvas.contains(document.activeElement)) {
+    canvas.dataset.sid = S?.id || "";
+    F("agFixed").checked = !!st.canvas;
+    F("agWidth").value = st.canvas?.width ?? 1024;
+    F("agHeight").value = st.canvas?.height ?? 1024;
+  }
+  canvasHint();
   F("agAuto").checked = st.auto !== false;
   // 伺服器會把舊值（true／五段時期的 mid、max）換成三段，這裡只是保險
   F("agLoras").checked = st.loras !== false;
@@ -541,7 +575,7 @@ function eventNodes(ev, prevResult) {
         }
         const loras = (a.loras || []).map((l) => `${String(l.name).replace(/^.*[\\/]/, "").replace(/\.safetensors$/i, "")}@${l.strength}`);
         // 改使用者的一張圖（圖生圖）：尺寸跟著原圖，不是它寫的長寬
-        const ownSize = a.refs?.length && (a.denoise != null || a.refs.length === 1);
+        const ownSize = !a.fixed_canvas && a.refs?.length && (a.denoise != null || a.refs.length === 1);
         out.push(el("div", { class: "ag-tool" },
           el("span", { class: "t" }, `▶ GENERATE R${ev.round || "?"}`),
           `${ownSize ? "照原圖比例" : `${a.width}×${a.height}`} · ${ev.count || S.settings.count} 張${ev.secs ? ` · 想 ${secs(ev.secs)}` : ""}`,
@@ -759,6 +793,7 @@ async function say(reviewOnly=false) {
   if (S.settings.brain === "cloud" && cloud?.phase !== "ready") return toast("雲端還沒開好：先按「開雲端」，等燈號變綠；或把腦袋切回 35B", "err");
   F("agGo").disabled = true;
   try {
+    if (!reviewOnly && !saveCanvas()) return toast("生圖寬高請填 256～2048 的整數", "err");
     const sendingId=S.id;
     editor?.flush();
     if ((await saves.get(sendingId)) === false || S?.id !== sendingId) return;
@@ -1342,6 +1377,11 @@ export function init() {
   };
   F("agRounds").addEventListener("change", (e) => saveSettings({ rounds: +e.target.value }));
   F("agCount").addEventListener("change", (e) => saveSettings({ count: +e.target.value }));
+  F("agFixed").addEventListener("change", saveCanvas);
+  for (const id of ["agWidth", "agHeight"]) {
+    F(id).addEventListener("input", canvasHint);
+    F(id).addEventListener("change", saveCanvas);
+  }
   F("agAuto").onchange = (e) => saveSettings({ auto: e.target.checked });
   F("agLoras").onchange = (e) => saveSettings({ loras: e.target.checked });
   F("agBaseUse").onclick = async () => {

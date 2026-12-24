@@ -150,7 +150,8 @@ export async function use(it,scope="full",random=false){
       for (const k of ["init","mask","ctrl","sheetRef"]) if(missing_inputs.includes(d[k]?.name))d[k]=null;
       d.refs=(d.refs||[]).filter(r=>!missing_inputs.includes(r.name));
       if(!d.init)d.mask=null;
-      if(!d.ctrl)d.ctrlOn=false;
+      d.ctrlLayers=(d.ctrlLayers||[]).filter(c=>!missing_inputs.includes(c.image));
+      if(!d.ctrl&&!d.ctrlLayers.length)d.ctrlOn=false;
     }
     const restore=ctx.install(d,before);
     last={restore,name:item.name};

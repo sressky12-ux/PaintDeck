@@ -36,6 +36,13 @@
   #packQuick .akey.on { background: var(--key-dark); color: var(--ph-amber); }
   div:has(> #packQuick) { margin-top: 14px; }
   #liteOpts, #modelOpts { margin-top: 16px; }
+  #miniPanel { margin-top:16px; padding:14px; border:1px solid var(--line,rgba(140,120,95,.36)); border-radius:12px; overflow-wrap:anywhere; }
+  .miniHead,.miniChoices {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:8px}
+  #miniPanel label {display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+  #miniPanel select {width:auto;max-width:100%;padding:6px 10px}
+  #miniPanel details {margin-top:8px}
+  #miniPanel [aria-live] {font-size:14px;margin:6px 0 3px}
+  #miniPanel .miniChoices {justify-content:flex-start;gap:10px 24px}
   input[type=radio] { accent-color: var(--acc); }
   .opt:has(input:disabled) { cursor: default; opacity: .8; }
   .opt b { font-weight: 800; }
@@ -189,6 +196,8 @@
             <div class="row gap wrap" id="packQuick"><button class="akey sm" type="button" data-set="lite">量身精簡</button><button class="akey sm" type="button" data-set="custom">自訂</button><button class="akey sm" type="button" data-set="anima">只裝動漫（Anima）</button><button class="akey sm" type="button" data-set="basic">基本版</button><button class="akey sm" type="button" data-set="full">常用功能</button><button class="akey sm" type="button" data-set="none">全不選（先不下載）</button></div>
           </div>
           <div id="keptPacks" hidden></div><div id="liteOpts" hidden></div>
+          <div id="miniPanel" hidden></div>
+          <label id="accelRow" class="opt" hidden><input type="checkbox" id="wantTriton"><span>檢查並補裝 Triton 加速套件（選配）<br><span class="muted sm">只用於相容的 Windows NVIDIA 環境。未勾選不移除現有套件。</span></span></label>
           <div class="opts" id="modelOpts"></div>
           <div class="note sm" id="packNote"><span id="packNoteNone">全不選的話，只裝 ComfyUI、節點、反推模型，之後隨時可以回來這頁補勾。</span>常用 LoRA 裡有些需要 Civitai 金鑰；可以在上方先填，也可以之後到「設定」填好，再回來補下載。</div>
           </div><div id="diskWarn"></div>

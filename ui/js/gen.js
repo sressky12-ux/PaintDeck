@@ -69,7 +69,7 @@ const SIZE_AUTO_TEXT = { img2img: "依主圖（第 1 張）比例自動決定", 
 const MM_AUTO_PIXELS = { single: 1024 * 1024, multi: 4 * 1024 * 1024 };
 const mpOf = (px) => Math.round(px / (1024 * 1024) * 10) / 10;
 const mmAutoText = (multi) => multi
-  ? ` 跟主圖一樣比例（自動約 ${mpOf(MM_AUTO_PIXELS.multi)}MP，多張參考圖走官方流程）`
+  ? ` 跟主圖一樣比例（自動約 ${mpOf(MM_AUTO_PIXELS.multi)}MP，參考圖模式走官方流程）`
   : ` 跟主圖一樣比例（自動上限約 ${mpOf(MM_AUTO_PIXELS.single)}MP）`;
 const MODE_HINT_Q = {
   img2img: "1.0＝把輸入圖當參考、整張重畫（轉真人用這個）；0.6～0.9 從原圖像素出發，保留更多原樣",
@@ -89,13 +89,23 @@ const QWEN_NEG = "artifacts, gpt-image, washed-out colors, low quality, low reso
 const QWEN_ANIME_NEG = "low quality, low resolution, blurry, jpeg artifacts, washed-out colors, sloppy lines, messy line art, extra fingers, missing fingers, badly drawn hands, deformed anatomy, 3d render, photograph, photorealistic";
 
 export const S = {
-  mode: "txt2img", init: null, mask: null, ctrl: null,
+  mode: "txt2img", init: null, mask: null, ctrl: null, ctrlLayers: [],
   loras: [], openNotes: new Set(), results: [], current: null, lastSeed: null, pending: new Map(), running: null, previewUrl: null,
   locked: [],  // 鎖定角色標籤（lockedchips.js）：送出時接在提示詞最前面
   remoteNode: null, remoteModels: null,  // 手動選遠端節點時的動態模型／LoRA 清單（P2）
 };
 
 let snapEnabled = false;
+// Keep the single-reference choice separate from automatic multi-image routing.
+let singleRefModel = "";
+function nativeChoice() {
+  const f = fam();
+  if (f === "custom") {
+    const modes = wfSet()?.modes || [];
+    return modes.includes("img2img") && modes.includes("multiref");
+  }
+  return f === "mmimage" || f === "qwen21";
+}
 let snapSettings = { mode: "cs", fidelity: 1 };
 let snapCaps = null;
 let snapVisible = false, snapFamily = "", snapRequest = 0;
@@ -107,9 +117,12 @@ function snapSamplerDefaults() {
   if (!samplerSpecified.steps) F("steps").value = turbo ? 10 : 20;
   if (!samplerSpecified.cfg) F("cfg").value = turbo ? 1 : 4.5;
 }
-const SNAP_FAMS = ["anima", "moss"]; // Anima＝SnapRefSimple；MOSS＝SnapRef-Moss（沒有模式、最多 4 張）
+const SNAP_FAMS = ["anima", "moss"]; // Anima＝SnapRefSimple；MOSS＝SnapRef-Moss（PRE1 最多 4 張，v4 最多 8 張）
 const snapActive = () => SNAP_FAMS.includes(fam()) && S.mode === "img2img" && effectiveMode() === "multiref";
 
+function mossV4() {
+  return fam() === "moss" && /snapref_moss_v4/i.test(snapSettings.adapter || snapCaps?.adapters?.[0] || "");
+}
 function drawSnapControls() {
   let reason = !snapCaps ? "正在讀取 SnapRef 模式…" : snapCaps.error ||
     (!snapCaps.installed ? "沒有安裝 SnapRef 節點" : !snapCaps.adapters.length ? "沒有安裝 SnapRef 權重" : "");
@@ -123,21 +136,40 @@ function drawSnapControls() {
   if (snapSettings.adapter && !adapters.includes(snapSettings.adapter))
     select.append(el("option",{value:snapSettings.adapter},"未安裝 · " + snapSettings.adapter));
   select.value = snapSettings.adapter || "";
-  const duo = !moss && snapSettings.mode !== "style" && snapCaps?.duo_adapters?.includes(select.value || adapters[0]);
+  const v4 = mossV4(), ready = v4 && !!snapCaps?.moss_v4;
+  if (v4 && snapCaps && !ready && !reason) reason="v4 需要 SnapRef Moss 4.1.0 節點，請更新並重開 ComfyUI。";
+  const duo = snapSettings.mode !== "style" && (moss ? ready : snapCaps?.duo_adapters?.includes(select.value || adapters[0]));
+  if (F("mossBranch")) {
+    F("mossBranch").hidden = !ready || !["cs","mix"].includes(snapSettings.mode);
+    for (const [id,key] of [["mossCharacter","character_strength"],["mossStyle","style_strength"]]) {
+      F(id).value=F(id+"Out").textContent=snapSettings[key]??1;
+    }
+    F("snapDuoLabel").textContent=moss?"分開角色 · 每人一張角色圖":"雙角色 · 每人一張角色圖";
+  }
   F("snapDuoRow").hidden = !duo;
   F("snapDuo").checked = !!snapSettings.two_characters;
   F("snapMossRow").hidden = !moss;
   F("snapMossStrength").value = F("snapMossOut").textContent = snapSettings.strength ?? 1;
-  if (!reason && !moss && snapSettings.two_characters) {
+  if (!reason && (!moss || ready) && snapSettings.two_characters) {
     const usable = refs.get().filter((r,i) => (r.strength ?? 1) > 0 &&
       (snapSettings.mode !== "mix" || (r.snap_role || (i ? "style" : "char")) !== "style"));
     if (!duo) delete snapSettings.two_characters;
-    else if (usable.length !== 2) reason = "雙角色模式需要兩張強度大於 0 的角色圖，畫風圖不計。";
+    else if (moss && usable.length < 2) reason = "分開角色需至少兩張有效角色圖。";
+    else if (!moss && usable.length !== 2) reason = "雙角色模式需要兩張強度大於 0 的角色圖，畫風圖不計。";
   }
+  if (moss && !reason) {
+    const notes=[];
+    if (v4 && !/moss_image_base/i.test(F("model").value)) notes.push("v4 建議選 MOSS Base；目前底模不是已辨識的 Base。");
+    if (!v4 && adapters.some(x=>/snapref_moss_v4/i.test(x))) notes.push("目前沿用舊版；進階設定可選 v4 參考權重。");
+    const m=snapCaps?.matting;
+    if (m && (!m.model || !m.onnxruntime)) notes.push("自動去背缺少 "+[!m.onnxruntime?"onnxruntime":"",!m.model?"isnetis.onnx":""].filter(Boolean).join("、")+"；可到安裝與修復補件。");
+    reason=notes.join(" ");
+  }
+  F("snapRetry").hidden = !snapCaps || !reason;
   F("snapStatus").textContent = reason;
   F("snapStatus").hidden = !reason;
   for (const b of $$("[data-snap]")) {
-    b.hidden = fam() === "moss";
+    b.hidden = moss && !ready;
     const incompatible = ["style","mix"].includes(b.dataset.snap) && snapSettings.adapter &&
       !snapCaps?.style_adapters?.includes(snapSettings.adapter);
     b.disabled = incompatible || !snapCaps?.modes?.includes(b.dataset.snap) || !adapters.length;
@@ -324,14 +356,32 @@ function syncSnapPanel() {
   const active = snapActive();
   const snap = SNAP_FAMS.includes(fam()), n = refs.get().length;
   const native = !snap && refs.isMultiFamily(fam());
-  F("refMethod").hidden = F("refMethod").previousElementSibling.hidden = !snap || n > 1;
+  const method = F("refMethod"), choose = snap || nativeChoice();
+  method.hidden = method.previousElementSibling.hidden = !choose || n > 1;
+  if (method.options) method.options[1].textContent = snap ? "參考特徵（SnapRef）" : "參考圖模式（multiref）";
   F("refEngine").hidden = snap && !active;
-  F("refMethod").value = snapEnabled ? "snap" : "auto";
+  method.value = (snap ? snapEnabled : singleRefModel === F("model").value) ? "snap" : "auto";
   F("refEngine").textContent = active ? "SnapRef" : native && effectiveMode() === "multiref" ? "多圖參考" : "重繪原圖";
   F("refModeHint").textContent = snap
-    ? active ? (fam() === "moss" ? "請放同一角色的不同角度。" : "每張可調強度，切到分圖混合可分別指定用途。")
+    ? active ? (fam() === "moss" && !mossV4() ? "請放同一角色的不同角度。" : "每張可調強度，切到分圖混合可分別指定用途。")
       : "加入第二張會自動切換到 SnapRef。"
     : native ? "點圖片編號插入提示詞，拖曳可排序。" : "只使用第一張，其餘圖片保留。";
+  if (snap && n <= 1) F("refModeHint").textContent = active
+    ? "已啟用 SnapRef，單張即可參考角色。可在進階設定調整權重。"
+    : "保留原構圖請用重繪；想換場景、保留角色，選「參考特徵（SnapRef）」。";
+  if (active && fam() === "moss" && S.loras?.some(l => l.enabled && l.autoMossEdit))
+    F("refModeHint").textContent += " 已暫停自動加入的編輯 LoRA。";
+  if (!snap && choose && n <= 1) F("refModeHint").textContent = effectiveMode() === "multiref"
+    ? (fam() === "mmimage" ? "單張走多圖參考流程，主圖約 4 MP。" : "單張參考已開啟，不套用重繪幅度。")
+    : "單張也可選參考圖模式，兩張以上自動切換。";
+  if (fam()==="custom") {
+    const w=wfSet();
+    if(!w?.modes?.includes("multiref")) F("refModeHint").textContent="目前工作流只接受單張輸入，不會使用第二張圖。";
+    else if(effectiveMode()==="multiref" && w.ref_slots && !w.managed_refs) {
+      const kept=w.ref_slots.filter(i=>i>n);
+      if(kept.length) F("refModeHint").textContent="未提供新圖，以下槽位將沿用範本原圖："+kept.map(i=>"ref"+i).join("、");
+    }
+  }
   F("refAdvanced").hidden = !active && !native;
   F("refQuickTools").hidden = !n;
   drawKref();
@@ -635,7 +685,12 @@ export function init() {
   });
 
   // 圖生圖／改圖統一參考匣（單一事實來源：refs[0] 單向投影到 S.init）
-  F("refMethod").onchange = e => { snapEnabled = e.target.value === "snap"; refs.render(); save(); };
+  F("refMethod").onchange = e => {
+    if (SNAP_FAMS.includes(fam())) snapEnabled = e.target.value === "snap";
+    else singleRefModel = e.target.value === "snap" ? F("model").value : "";
+    refs.render();
+    save();
+  };
   F("snapRetry").onclick = async () => {
     await loadSnapCaps();
     if(localTarget()&&snapCaps?.installed&&!snapCaps.adapters?.length)
@@ -653,13 +708,18 @@ export function init() {
     refs.render(); save();
   };
   F("snapDuo").onchange = e => { snapSettings.two_characters = e.target.checked; drawSnapControls(); save(); };
+  for (const [id,key] of [["mossCharacter","character_strength"],["mossStyle","style_strength"]]) {
+    F(id).oninput=e=>{snapSettings[key]=+e.target.value;F(id+"Out").textContent=e.target.value;save();};
+  }
   F("snapMossStrength").oninput = e => { snapSettings.strength = +e.target.value; F("snapMossOut").textContent = e.target.value; save(); };
   F("snapFidelity").oninput = e => {
     snapSettings.fidelity = +e.target.value; F("snapFidelityOut").textContent = e.target.value; save();
   };
   refs.init({
     kreaSlots:kSlots,
-    snapMode: () => snapActive() && (fam() === "moss" ? "char" : snapSettings.mode || "cs"),
+    mossCapacity: () => mossV4() && snapCaps?.moss_v4 ? 8 : 4,
+    customCapacity: () => wfSet()?.modes?.includes("multiref") ? Math.max(1,...(wfSet().ref_slots || [16])) : 1,
+    snapMode: () => snapActive() && (fam() === "moss" && !mossV4() ? "char" : snapSettings.mode || "cs"),
     active: () => S.mode === "img2img",
     onAdjust: () => { if (snapActive() && snapSettings.two_characters) drawSnapControls(); },
     family: () => fam(), prompt: F("prompt"), save: () => save(),
@@ -698,6 +758,14 @@ export function init() {
   // 控制圖
   const setCtrlFile = async (f) => { try { S.ctrl = await uploadFile(f); showCtrl(); save(); } catch (e) { toast(e.message, "err"); } };
   makeDrop(F("ctrlDrop"), setCtrlFile);
+  F("ctrlKeep").onclick=()=>{
+    const layer=collectParams().control;
+    const item=Array.isArray(layer)?layer.at(-1):layer;
+    if (!S.ctrl?.name || !item?.image) return toast("請先放入獨立控制圖再疊加","err");
+    S.ctrlLayers.push({...item,enabled:true});
+    S.ctrl=null; F("ctrlOn").checked=true;
+    showCtrl();save();
+  };
   F("ctrlPick").onclick = async () => { const f = await pickFile(); if (f) setCtrlFile(f); };
   F("ctrlImg").onclick = () => { S.ctrl = null; showCtrl(); save(); };
 
@@ -722,7 +790,7 @@ export function init() {
   loraGroups=mountGroups({
     rows:()=>S.loras, available:()=>activeModels().loras||[], mismatch,
     model:()=>F("model").value, family:fam,
-    replace:rows=>{ S.loras=rows; renderLoras(); save(); }
+    replace:rows=>{ resetEditDefault(); S.loras=rows; renderLoras(); save(); }
   });
   library.init({
     onGroups:loraGroups.receive,
@@ -854,9 +922,12 @@ async function seedRecent() {
 function applyModels(m) {
   fillModels(m);
   const starter = store.get("starter", "");
+  const mini = store.get("miniStarter", []);
+  const miniMatch = (paths, name) => name && paths.find(p=>p.split(/[\\/]/).pop()===name);
+  const miniModel = !starter && !store.get("form",{}).model && Array.isArray(mini) && miniMatch(m.unets||[],mini[0]);
   const startFamily = {lite_anima:"anima",lite_krea:"krea2",lite_moss4:"moss",lite_moss9:"moss",lite_qwen:"qwen21",lite_h3image:"mmimage"}[starter];
   const preset = {anima:"anima-turbo-v1.1",krea2:"krea2_turbo_int8_convrot",moss:"moss_image_sft_int8_convrot",qwen21:"qwen_image_2.1_turbo_int8_convrot",mmimage:"minimax_h3_image_pruned_w4a8"}[startFamily];
-  const startModel = preset && (m.unets || []).find(n => n.toLowerCase().endsWith(preset+".safetensors"));
+  const startModel = miniModel || (preset && (m.unets || []).find(n => n.toLowerCase().endsWith(preset+".safetensors")));
   if (startModel && [...F("model").options].some(o => o.value === startModel)) {
     store.set("starter", "");
     F("model").value = startModel;
@@ -886,6 +957,13 @@ function applyModels(m) {
   if (startModel && F("model").value === startModel) {
     modelDefaults(); familySwitch();
     if (startFamily === "moss" && fastLora()) setMossFast(true);
+    if (miniModel) {
+      for (const [key,name] of [["mmTe",mini[1]],["mmPe",mini[3]]]) {
+        const match=miniMatch(Array.from(F(key).options,o=>o.value),name);
+        if (match) F(key).value=match;
+      }
+      store.set("miniStarter",[]);
+    }
     save();
   } else if (F("model").value && isTurboModel() && !snapActive() &&
       (!store.get("form", {}).model || (F("steps").value === "20" && F("cfg").value === "4.5"))) {
@@ -1154,17 +1232,40 @@ const controlLora = () => (activeModels().loras || []).find((x) => MOSS_CONTROL.
 // MOSS 照指令改圖（2026-10-30）：圖生圖時輸入圖當參考圖（ComfyUI 的 TextEncodeMOSSImageEdit，comfy_moss 補丁移植），掛編輯 LoRA
 // 預設的 chinoll Moss-Image-Edit 在 MOSS 包裡；使用者自己掛了別的編輯 LoRA（Civitai）就不加
 const MOSS_EDIT = listed({ re: /(^|[\\/])moss_edit_chinoll[^\\/]*\.safetensors$/i, rel: "loras/moss/moss_edit_chinoll.safetensors", strength: 1.0 });
-const editOn = () => fam() === "moss" && S.mode === "img2img" && F("mossEdit").checked;
+const canMossEdit = () => fam() === "moss" && effectiveMode() === "img2img";
+const editOn = () => canMossEdit() && F("mossEdit").checked;
+// 只收放由開關建立的那一列。手動列（含舊草稿）即使同名也不接管。
+let parkedEdit = null, editRequest = 0;
+function resetEditDefault(row) {
+  ++editRequest;
+  parkedEdit = row?.autoMossEdit ? { ...row } : null;
+}
+function hasManualEdit() {
+  return S.loras.some(l => !l.autoMossEdit && (MOSS_EDIT.is(l.name) ||
+    (l.enabled && !mismatch(l) && /edit|a2r|2real|2anime/i.test(l.name))));
+}
+function syncEditDefault() {
+  const i = S.loras.findIndex(l => l.autoMossEdit);
+  if (i < 0 && !parkedEdit) return false;
+  const needed = editOn() && !hasManualEdit();
+  if (needed === (i >= 0)) return false;
+  if (needed) {
+    S.loras.push(parkedEdit);
+    parkedEdit = null;
+  } else {
+    [parkedEdit] = S.loras.splice(i, 1);
+  }
+  return true;
+}
 function setMossEdit(on) {
+  const request = ++editRequest;
   F("mossEdit").checked = on;
-  if (on && !S.loras.some((l) => l.enabled && /edit|a2r|2real|2anime/i.test(l.name))) {
-    const l = (activeModels().loras || []).find((x) => MOSS_EDIT.is(x.name));
-    if (!l) fetchListed("loras/moss/moss_edit_chinoll.safetensors", " MOSS 編輯 LoRA", "300 MB", () => F("mossEdit").checked && setMossEdit(true));
-    else {
-      const have = S.loras.find((x) => x.name === l.name);
-      if (have) Object.assign(have, { enabled: true, strength: MOSS_EDIT.strength });
-      else S.loras.push({ name: l.name, strength: MOSS_EDIT.strength, enabled: true, title: l.title, min: l.min, max: l.max, slider: l.slider });
-    }
+  if (editOn() && !hasManualEdit() && !parkedEdit && !S.loras.some(l => l.autoMossEdit)) {
+    const l = (activeModels().loras || []).find(x => MOSS_EDIT.is(x.name) && !mismatch(x));
+    if (!l) fetchListed(MOSS_EDIT.rel, " MOSS 編輯 LoRA", "300 MB", () => {
+      if (request === editRequest && editOn()) setMossEdit(true);
+    });
+    else parkedEdit = { autoMossEdit:true, name:l.name, strength:MOSS_EDIT.strength, enabled:true, title:l.title, min:l.min, max:l.max, slider:l.slider };
   }
   renderLoras();
   familyUI();
@@ -1505,6 +1606,7 @@ function modelHint() {
   F("mossDebandRow").hidden = fam() !== "moss" || !/sft/i.test(F("model").value || "");
   F("mossDeband").checked = debandOn();
   F("mossTeRow").hidden = fam() !== "moss";
+  F("mossCacheRow").hidden = fam() !== "moss";
   advHint();
   F("exportRow").hidden = wf;  // 匯入的工作流本來就是 ComfyUI 的工作流，匯出在設定頁
   F("modelHint").textContent = wf
@@ -1557,10 +1659,10 @@ export function effectiveMode() {
     const hasI = !!w?.modes?.includes("img2img"), hasM = !!w?.modes?.includes("multiref");
     if (hasM && !hasI) return "multiref";
     if (hasI && !hasM) return "img2img";
-    return n >= 2 ? "multiref" : "img2img";
+    return n >= 2 || (hasM && singleRefModel === F("model").value) ? "multiref" : "img2img";
   }
   if (SNAP_FAMS.includes(f)) return snapEnabled || n >= 2 ? "multiref" : "img2img";
-  if (f === "qwen21" || f === "mmimage") return n >= 2 ? "multiref" : "img2img";
+  if (f === "qwen21" || f === "mmimage") return n >= 2 || singleRefModel === F("model").value ? "multiref" : "img2img";
   return "img2img";
 }
 
@@ -1668,10 +1770,11 @@ function layAspect() {
 
 // LLLite 只有 Anima 有：Qwen 2.1、MOSS-Image、MiniMax 的構圖控制、LLLite 重繪都不適用
 function familyUI() {
+  if (syncEditDefault()) renderLoras();
   const mm = fam() === "mmimage", q = fam() === "qwen21", noLllite = fam() !== "anima";
   const multi = refs.isMultiFamily(fam());
   syncSnapPanel();
-  const multiActive = kActive() || snapActive() || (S.mode === "img2img" && multi && refs.get().length >= 2);
+  const multiActive = kActive() || effectiveMode() === "multiref";
   F("autoSizeRow").hidden = S.mode !== "img2img" || snapActive() || kActive();
   F("negDetails").hidden = mm;
   prompttabs.refresh();
@@ -1694,12 +1797,13 @@ function familyUI() {
     F("refSwitchMm").hidden = missing && !!S.remoteModels;
     F("refSwitchMm").textContent = (missing ? "補裝 " : "換成 ") + "MiniMax H3 Image";
   }
-  F("layBox").hidden = !layOn();
+  F("layBox").hidden = !layOn() || snapActive() || editOn();
   // MOSS：文生圖用色彩／深度控制（另一套欄位，graphs.rs moss_control）
   const mossCtl = fam() === "moss" && S.mode === "txt2img";
   F("controlBox").hidden = snapActive() || !mossCtl && (noLllite || !(S.mode === "txt2img" || S.mode === "img2img"));
   for (const id of ["ctrlTypeWrap", "ctrlPreWrap", "ctrlInvertRow"]) F(id).hidden = mossCtl;
   F("ctrlMossRow").hidden = !mossCtl;
+  if(F("ctrlStack")) F("ctrlStack").hidden=fam()!=="anima";
   F("hiresBox").hidden = mm || fam() === "custom" || !(S.mode === "txt2img" || (S.mode === "img2img" && !multiActive));
   if (F("steppeBox")) F("steppeBox").hidden = kActive() || !["anima", "qwen21", "krea2", "moss"].includes(fam()) || !["txt2img", "img2img", "multiref"].includes(S.mode);
   if (F("artistMixerBox")) F("artistMixerBox").hidden = fam() !== "anima" || !["txt2img", "img2img", "inpaint", "outpaint"].includes(S.mode);
@@ -1711,7 +1815,7 @@ function familyUI() {
   F("upscaleBox").hidden = S.mode !== "upscale" || cw;
   F("denoiseBox").hidden = !(S.mode === "inpaint" || (S.mode === "img2img" && !multiActive));
   F("denoiseHint").textContent = (q ? MODE_HINT_Q : mm ? MODE_HINT_MM : fam() === "moss" ? MODE_HINT_M : MODE_HINT)[S.mode] || "";
-  F("mossEditRow").hidden = !(fam() === "moss" && S.mode === "img2img");
+  F("mossEditRow").hidden = !(fam() === "moss" && effectiveMode() === "img2img");
   if (editOn()) F("denoiseHint").textContent = "照指令改圖：輸入圖只當參考，從空白重畫（重繪固定 1）。提示詞寫要怎麼改，例如「把外套改成紅色，其他保持不變」。";
   pe.refreshTask();
   renderLocked();
@@ -1875,6 +1979,10 @@ function showSheetRef() {
 }
 
 function showCtrl() {
+  const saved=F("ctrlSaved");
+  if(saved) saved.replaceChildren(...(S.ctrlLayers||[]).map((c,i)=>el("div",{class:"row gap wrap"},
+    el("span",{class:"sm"},(i+1)+" · "+c.type+" × "+c.strength+" · "+c.image),
+    el("button",{type:"button",class:"akey sm",onclick:()=>{S.ctrlLayers.splice(i,1);showCtrl();save();}},"移除"))));
   const d = F("ctrlDrop");
   if (S.ctrl) { F("ctrlImg").src = `/input/${encodeURIComponent(S.ctrl.name)}`; F("ctrlImg").title = "點一下移除"; d.classList.add("has"); }
   else { F("ctrlImg").removeAttribute("src"); d.classList.remove("has"); }
@@ -1920,7 +2028,7 @@ async function sweep(l) {
   if (p.mode === "multiref" ? !p.refs?.length : S.mode !== "txt2img" && !p.init_image) return toast("請先放入圖片", "err");
   p.seed = p.seed ?? Math.floor(Math.random() * 2 ** 40);
   F("seed").value = p.seed;
-  const others = S.loras.filter((x) => x.enabled && x.name !== l.name && !mismatch(x)).map(loraParams);
+  const others = p.loras.filter(x => x.name !== l.name);
   try {
     for (const v of vals) {
       const r = await api("/api/generate", { json: { params: { ...p, loras: (v || loraParams(l).strength_clip) ? [...others, { ...loraParams(l), strength:v }] : others }, count: 1 } });
@@ -1936,6 +2044,7 @@ async function sweep(l) {
 }
 
 function renderLoras() {
+  syncEditDefault();
   // 開關官方 Turbo LoRA 會換排程：步數、CFG 跟著改（第一次只記下狀態，不蓋掉存檔裡的設定）
   const ot = isOfficialTurbo();
   if (S.officialTurbo !== undefined && ot !== S.officialTurbo) { S.officialTurbo = ot; modelDefaults(); }
@@ -1959,7 +2068,7 @@ function renderLoras() {
     // 兩行卡（固定舞台 A 案）：第一行勾選、全名（太長換行，下面一行小字是檔名）、✕；第二行拉桿、數字、⇆
     const nm = loras.loraNames(l.title, l.name);
     const row = el("div", { class: "lora-item two" + (l.enabled && !bad ? "" : " off") + (bad ? " mismatch" : "") },
-      el("input", { type: "checkbox", checked: l.enabled, title: "暫時停用", onchange: (e) => { l.enabled = e.target.checked; renderLoras(); save(); } }),
+      el("input", { type: "checkbox", checked: l.enabled, title: "暫時停用", onchange: (e) => { delete l.autoMossEdit; l.enabled = e.target.checked; renderLoras(); save(); } }),
       el("div", { class: "nmw", title: (note ? note + "\n\n" : "") + l.name }, el("b", { class: "nm" }, nm.name), nm.file ? el("small", { class: "fn" }, nm.file) : null),
       el("button", { class: "icon lx", title: "移除", onclick: () => { S.loras.splice(i, 1); renderLoras(); save(); } }, "✕"),
       el("input", { type: "range", min: l.min ?? -1, max: l.max ?? 2, step: 0.05, value: l.strength, title: "左右拖曳調整強度",
@@ -2148,7 +2257,7 @@ export function collectParams() {
     steps: +F("steps").value, cfg: +F("cfg").value, sampler: F("sampler").value, scheduler: F("scheduler").value,
     seed: F("seed").value.trim() === "" ? null : +F("seed").value,
     width: +F("width").value, height: +F("height").value,
-    loras: S.loras.filter((l) => l.enabled && !mismatch(l)).map(loraParams),
+    loras: S.loras.filter((l) => l.enabled && !mismatch(l) && (!l.autoMossEdit || editOn())).map(loraParams),
   };
   // 進階：有填才送（沒送＝跟以前一樣照模型預設，舊圖的參數也不會多出欄位）
   const sh = parseFloat(F("shift").value);
@@ -2170,6 +2279,9 @@ export function collectParams() {
   Object.assign(p, pe.paramsFor(p.prompt));  // AI 改寫：原始想法與改寫結果一起存進圖庫
   if (snapActive()) {
     p.snapref = { ...snapSettings };
+    if (fam()==="moss" && !mossV4()) {
+      for (const k of ["two_characters","character_strength","style_strength"]) delete p.snapref[k];
+    }
     p.refs = refs.get().map((r,i) => ({ image: r.name, strength: r.strength ?? 1, width: r.width, height: r.height,
       ...(snapSettings.mode === "mix" ? {snap_role:r.snap_role || (i ? "style" : "char")} : {}) }));
   } else if (em === "multiref") {
@@ -2211,6 +2323,8 @@ export function collectParams() {
       if (em === "txt2img" && p.control.enabled) p.moss_control = { enabled: true, image: p.control.image, depth: F("ctrlMossDepth").checked,
         color: F("ctrlMossColor").checked, strength: p.control.strength, start:p.control.start, end: p.control.end, adapter: controlLora()?.name };
       delete p.control;
+    } else if (fam()==="anima" && S.ctrlLayers?.length && p.control.enabled) {
+      p.control=[...S.ctrlLayers.map(c=>({...c})),...(S.ctrl?.name?[p.control]:[])];
     }
   }
   if (["anima", "qwen21", "krea2", "moss"].includes(fam()) && ["txt2img", "img2img", "multiref"].includes(em) && F("steppeOn")?.checked) {
@@ -2219,12 +2333,13 @@ export function collectParams() {
   }
   // 姿勢參考圖（MOSS）：有色彩／深度控制轉接器就改用它（深度圖當控制、從空白畫），沒有照舊從深度圖重繪
   if (fam() === "moss" && p.pose_control && controlLora()) p.pose_control = { ...p.pose_control, adapter: controlLora().name };
-  if (layOn() && !editOn()) { const boxes = lay.usable(); if (boxes.length) p.layout = boxes; }
+  if (layOn() && !snapActive() && !editOn()) { const boxes = lay.usable(); if (boxes.length) p.layout = boxes; }
   if (editOn()) p.moss_edit = "auto";
   if (fam() === "anima" && F("amOn")?.checked && F("amChain")?.value.trim()) {
     p.artist_mixer = { enabled: true, chain: F("amChain").value.trim(), strength: num("amStrength"), combine_mode: "output_avg", fusion_mode: "interpolate" };
   }
   if (fam() === "moss" && F("mossTe").value === "4b") p.moss_te = "4b";
+  if (fam() === "moss") p.moss_cache = F("mossCache").checked;
   if (fam() === "custom") {
     // 工作流組：「工作流參數」面板改過的值（鍵是「節點編號.欄位」，後端最後套上）
     const ov = wfpanel.overrides(F("model").value.slice(3), em);
@@ -2244,10 +2359,10 @@ export function baseParams() {
 // 只給「照這個家族原樣畫」的地方：改圖、四視圖這類會換成別的家族，帶了別家的 VAE 會壞，所以 baseParams 不放
 export function familyParams() {
   const p = collectParams();
-  return { ...baseParams(), shift: p.shift, vae: p.vae, clip_name:p.clip_name, clip_name2:p.clip_name2, clip_skip:p.clip_skip, moss_te: p.moss_te, mm_te: p.mm_te, vae_tiled: p.vae_tiled };
+  return { ...baseParams(), shift: p.shift, vae: p.vae, clip_name:p.clip_name, clip_name2:p.clip_name2, clip_skip:p.clip_skip, moss_te: p.moss_te, moss_cache: p.moss_cache, mm_te: p.mm_te, vae_tiled: p.vae_tiled };
 }
 
-const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upHff", "upRefine", "upDenoise",
+const FORM_IDS = ["mossCache", "mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negative", "width", "height", "autoSize", "denoise", "ipMethod", "ipArea", "ipGrow", "ipBlur", "ipPad", "upModel", "upScale", "upHff", "upRefine", "upDenoise",
   "clipSel", "clipSel2", "clipSkip", "hiresSteps", "hiresCfg", "hiresOn", "hiresScale", "hiresDenoise", "hiresUpscaler", "steppeOn", "steppeScale", "steppeHff", "amOn", "amChain", "amStrength",
   "ctrlOn", "ctrlType", "ctrlPre", "ctrlStr", "ctrlStart", "ctrlEnd", "ctrlInvert", "ctrlMossDepth", "ctrlMossColor", "mossTe", "model", "steps", "cfg", "sampler", "scheduler", "shift", "vaeSel", "turboLora", "seed", "count", "refPixels",
   "stripEngine", "stripTarget", "stripKeep", "stripRefine", "stripDenoise", "stripMerge", "stripExtra", "stripTags", "sheetEngine", "sheetReq",
@@ -2258,7 +2373,7 @@ const FORM_IDS = ["mmRatio", "mmMp", "mmTiled", "mmTe", "mmPe", "prompt", "negat
 const pendingSel = {};
 
 function collectForm() {
-  const f = { kreaReference:{...kSettings}, stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, snapOwner, snapProfiles: { ...snapProfiles }, loras: S.loras, init: S.init, ctrl: S.ctrl, refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
+  const f = { mossEdit:F("mossEdit").checked, parkedEdit, singleRefModel, kreaReference:{...kSettings}, stages:stageFields(stages), mode: S.mode, samplerSpecified: { ...samplerSpecified }, snapEnabled, snapSettings: { ...snapSettings }, snapOwner, snapProfiles: { ...snapProfiles }, loras: S.loras, init: S.init, ctrl: S.ctrl, ctrlLayers:(S.ctrlLayers||[]).map(c=>({...c})), refs: refs.get(), sheetRef: S.sheetRef, layout: lay?.get() || [], locked: S.locked };
   for (const id of FORM_IDS) { const e = F(id); f[id] = e.type === "checkbox" ? e.checked : (id in pendingSel ? pendingSel[id] : e.value); }
   return f;
 }
@@ -2275,13 +2390,18 @@ function applyForm(f) {
     else if (e.tagName === "SELECT" && f[id] !== "" && f[id] != null && ![...e.options].some((o) => o.value === String(f[id]))) pendingSel[id] = f[id];
     else { e.value = f[id]; delete pendingSel[id]; }
   }
+  F("mossCache").checked = f.mossCache !== false;
+  F("mossEdit").checked = !!f.mossEdit;
+  resetEditDefault(f.parkedEdit);
   S.loras = (f.loras || []).map((l) => ({ ...l }));
+  S.ctrlLayers=(f.ctrlLayers||[]).map(c=>({...c}));
   if (f.ctrl !== undefined) S.ctrl = f.ctrl;
   if (f.init !== undefined && S.init?.name !== f.init?.name) {
     S.init = f.init;
     S.mask = null;
     viewsrc.onInput();
   }
+  singleRefModel = f.singleRefModel || "";
   snapProfiles = { ...f.snapProfiles };
   snapOwner = SNAP_FAMS.includes(f.snapOwner) ? f.snapOwner : "";
   snapEnabled = !!f.snapEnabled;
@@ -2354,6 +2474,9 @@ export function applyParams(p, withMode = true) {
   S.family = fam();
   const warnings = [];
   selectEncoders(modelMissing ? {} : {clipSel:p.clip_name,clipSel2:p.clip_name2,clipSkip:p.clip_skip,vaeSel:p.vae,shift:p.shift,mossTe:p.moss_te,mmTe:p.mm_te},warnings);
+  F("mossCache").checked = p.moss_cache !== false;
+  F("mossEdit").checked = !!p.moss_edit && p.moss_edit !== "off";
+  resetEditDefault();
   S.loras = (p.loras || []).map((l) => ({ ...l, enabled: l.enabled !== false }));
   F("hiresOn").checked = !!p.hires?.enabled;
   F("steppeOn").checked = !!p.steppe?.enabled;
@@ -2382,7 +2505,9 @@ export function applyParams(p, withMode = true) {
     if (p.artist_mixer.strength != null) set("amStrength", p.artist_mixer.strength);
   }
   if (p.ref_pixels) set("refPixels", p.ref_pixels);
-  const ctl = p.moss_control || p.control;
+  const ctl = p.moss_control || (Array.isArray(p.control)?p.control.at(-1):p.control);
+  S.ctrlLayers=Array.isArray(p.control)?p.control.slice(0,-1).map(c=>({...c})):[];
+  S.ctrl=ctl?.image?{name:ctl.image}:null;showCtrl();
   set("ctrlStart",ctl?.start ?? 0); set("ctrlEnd",ctl?.end ?? 1);
   F("ctrlOn").checked = !!ctl?.enabled;
   if (p.moss_control) {
@@ -2390,9 +2515,9 @@ export function applyParams(p, withMode = true) {
     F("ctrlMossDepth").checked = ctl.depth !== false;
     F("ctrlMossColor").checked = ctl.color !== false;
   }
-  if (p.control && !Array.isArray(p.control) && p.control.enabled) {
-    set("ctrlType", p.control.type); set("ctrlPre", p.control.preprocess); set("ctrlStr", p.control.strength); set("ctrlEnd", p.control.end);
-    if (p.control.invert != null) F("ctrlInvert").checked = !!p.control.invert;
+  if (p.control && ctl?.enabled) {
+    set("ctrlType", ctl.type); set("ctrlPre", ctl.preprocess); set("ctrlStr", ctl.strength); set("ctrlEnd", ctl.end);
+    if (ctl.invert != null) F("ctrlInvert").checked = !!ctl.invert;
   }
   if (p.strip) {
     stages = stageFields(p.strip);
@@ -2410,6 +2535,8 @@ export function applyParams(p, withMode = true) {
   for (const o of $$("#page-gen output, #page-taglib output, #capLayer output")) { const inp = o.closest("label, div, section")?.querySelector("input[type=range]"); if (inp) o.textContent = inp.value; }
   snapOwner = "";
   snapProfiles = {};
+  if (p.mode === "multiref" && p.size_mode) F("autoSize").checked = p.size_mode === "auto";
+  singleRefModel = p.mode === "multiref" && p.refs?.length === 1 && nativeChoice() ? F("model").value : "";
   snapEnabled = p.mode === "multiref" && SNAP_FAMS.includes(fam());
   snapSettings = { mode: "cs", fidelity: 1, ...p.snapref, family:fam() };
   if (p.mode === "multiref" && p.refs) {
@@ -2450,7 +2577,7 @@ function libSnapshot() {
   if (f.mode!=="img2img") f.refs=[];
   if (!params.mask) f.mask=null;
   if (!params.sheet?.ref) f.sheetRef=null;
-  if (!params.control?.enabled && !params.moss_control?.enabled) {
+  if (!Array.isArray(params.control) && !params.control?.enabled && !params.moss_control?.enabled) {
     f.ctrl=null;
     if(params.control)params.control.image=null;
   }
@@ -2544,13 +2671,17 @@ function paramsToForm(p) {
   f.init=source(p.init_image); f.mask=source(p.mask); f.sheetRef=source(p.sheet?.ref);
   f.refs=f.mode==="img2img"&&f.init?[f.init]:[]; f.locked=[]; f.layout=[];
   f.snapOwner=""; f.snapProfiles={}; f.snapEnabled=false; f.snapSettings={mode:"cs",fidelity:1};
-  const ctrl=p.moss_control||p.control;
+  const ctrl=p.moss_control||(Array.isArray(p.control)?p.control.at(-1):p.control);
+  f.ctrlLayers=Array.isArray(p.control)?p.control.slice(0,-1):[]; f.ctrlStart=ctrl?.start??0;
   f.ctrl=source(ctrl?.image); f.ctrlOn=!!ctrl?.enabled;
   put("ctrlStr",ctrl?.strength);put("ctrlEnd",ctrl?.end);put("ctrlType",ctrl?.type);put("ctrlPre",ctrl?.preprocess);
   put("ctrlInvert",ctrl?.invert);put("ctrlMossDepth",ctrl?.depth);put("ctrlMossColor",ctrl?.color);
   f.amOn=!!p.artist_mixer?.enabled; put("amChain",p.artist_mixer?.chain);put("amStrength",p.artist_mixer?.strength);
   f.hiresOn=!!p.hires?.enabled; f.steppeOn=!!p.steppe?.enabled;
   put("hiresUpscaler",p.hires?.upscaler);put("refPixels",p.ref_pixels);
+  f.mossCache=p.moss_cache!==false;
+  f.mossEdit=!!p.moss_edit && p.moss_edit!=="off";
+  f.parkedEdit=null;
   f.autoSize=p.size_mode==="auto"; f.mossTe=p.moss_te||"9b";
   put("ipMethod",p.inpaint?.method);put("ipArea",p.inpaint?.area);put("ipGrow",p.inpaint?.grow);
   put("ipBlur",p.inpaint?.blur);put("ipPad",p.inpaint?.padding);put("denoise",p.denoise);
@@ -2562,7 +2693,8 @@ function paramsToForm(p) {
   if (p.mode === "multiref" && p.refs) {
     f.refs = p.refs.map(r => ({ ...r, name: r.image, role: r.role || "person" }));
     f.init = f.refs[0] || null;
-    f.snapEnabled = !!p.snapref;
+    f.singleRefModel = p.refs.length === 1 && !p.snapref ? p.model : "";
+    f.snapEnabled = !!p.snapref || SNAP_FAMS.includes(fam(p.model));
     f.snapSettings = p.snapref;
   }
   return f;

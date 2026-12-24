@@ -214,3 +214,16 @@ test('智慧補裝只選已具備模型的共用引擎，分列模型和工具�
   assert.match(h.packMissing(partial), /3.0 GB.*另需.*1.0 GB/);
   assert.equal(h.engineRepairs([{...ready,tool:true}]).length,0);
 });
+
+test('MiniMax 自訂配方按路徑計費、保留其他功能、整套切回不殘留',()=>{
+  const c=planHarness(),chk=fixture(),sel=new Set(['h3','lite_h3image']);
+  const id='mmr_int8_nvfp4_plain',mm=packParts('mmimage','基本包',[['unused',30]]);
+  mm.recipes=[{...packParts(id,'選配',[['te',10],['unet',20]]),recipe:{model:'int8'}}];
+  chk.packs=[packParts('h3','影片',[['te',10]]),mm,packParts('mmimage_hq','全套',[['hq',90]])];
+  c.chooseMini(sel,id);
+  assert.deepEqual([...sel],['h3',id]);
+  assert.equal(c.selectedPacks(chk,sel).reduce((n,x)=>n+x.missing.bytes,0),30);
+  c.chooseMini(sel,'mmimage_hq');
+  assert.deepEqual([...sel],['h3','mmimage','mmimage_hq']);
+  c.chooseMini(sel,'');assert.deepEqual([...sel],['h3']);
+});

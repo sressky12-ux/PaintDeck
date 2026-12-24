@@ -67,3 +67,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+## SnapRef Moss 4.1.0
+
+Bundled node: https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/tree/05ca53f158e86d431da232d251ebda0e8f11b16b (Apache-2.0, see resources/extras/ComfyUI-SnapRef-Moss/LICENSE). Optional downloads: v4 FP8 from that repository, MOSS Image Base from https://huggingface.co/Comfy-Org/MOSS-Image and isnetis from https://huggingface.co/skytnt/anime-seg. These models are not embedded in the application.

@@ -195,9 +195,9 @@ const GUIDE_ECHO: &[&str] = &[
     "every tag once",
 ];
 
-const SIZES_QWEN: &str = "portrait 832x1248 or 1024x1536, square 1024x1024, landscape 1248x832 or 1536x1024";
+const SIZES_QWEN: &str = "Examples only, NOT a whitelist. Follow the requested width and height (256-2048 each, multiples of 32). Otherwise: portrait 832x1248 or 1024x1536, square 1024x1024, landscape 1248x832 or 1536x1024";
 /// Anima、MOSS 用這組（MOSS 官方：總像素 1M～2M、16 的倍數）
-const SIZES_ANIMA: &str = "portrait 832x1216, square 1024x1024, landscape 1216x832";
+const SIZES_ANIMA: &str = "Examples only, NOT a whitelist. Follow the requested width and height (256-2048 each, multiples of 16). Otherwise: portrait 832x1216, square 1024x1024, landscape 1216x832";
 
 /// 這個家族的預設尺寸（模型沒寫或寫壞時用）：直圖
 pub fn default_size(family: &str) -> (i64, i64) {
@@ -208,17 +208,42 @@ pub fn default_size(family: &str) -> (i64, i64) {
     }
 }
 
-/// 尺寸修正：32 的倍數、每邊 512～1664、總像素最多約 1.6M（Qwen 1024x1536）
-pub fn snap_size(w: i64, h: i64) -> (i64, i64) {
-    let r = |v: i64| ((v.clamp(512, 1664) + 16) / 32 * 32).clamp(512, 1664);
-    let (mut w, mut h) = (r(w), r(h));
-    let max = 1024 * 1536 + 1;
-    if w * h > max {
-        let s = (max as f64 / (w * h) as f64).sqrt();
-        w = ((w as f64 * s) as i64 / 32 * 32).max(512);
-        h = ((h as f64 * s) as i64 / 32 * 32).max(512);
+/// 與生成頁相同的邊長範圍及模型對齊，不再按面積縮小。
+pub fn snap_size_for(family: &str, w: i64, h: i64) -> (i64, i64) {
+    let step = if matches!(family, QWEN21 | MMIMG) { 32 } else { 16 };
+    let edge = |v: i64| crate::graphs::snap(v.clamp(256, 2048) as f64, step, 256);
+    (edge(w), edge(h))
+}
+
+pub(super) fn fixed_size(v: &Value) -> Option<(i64, i64)> {
+    let (w, h) = (v["width"].as_i64()?, v["height"].as_i64()?);
+    ((256..=2048).contains(&w) && (256..=2048).contains(&h)).then_some((w, h))
+}
+
+/// 優先使用這個對話鎖定的畫布。自動模式下只有明確的尺寸要求才覆蓋助手，
+/// 不把原圖規格、招牌文字或多組比較數字當成輸出尺寸。
+pub(crate) fn apply_canvas(action: &mut Map<String, Value>, st: &Value, family: &str, ask: &str) {
+    if !action.contains_key("width") || !action.contains_key("height") {
+        return;
     }
-    (w, h)
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|尺寸|解析度|分辨率|輸出|输出|畫布|画布|改成|畫成|画成|用|size|resolution)\s*[:：=]?\s*([0-9]{3,4})\s*[x×Ｘ＊*]\s*([0-9]{3,4})(?:$|[^0-9])").unwrap()
+    });
+    let requested = fixed_size(&st["canvas"]).or_else(|| {
+        let mut matches = SIZE.captures_iter(ask);
+        let cap = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let (w, h) = (cap[1].parse::<i64>().ok()?, cap[2].parse::<i64>().ok()?);
+        ((256..=2048).contains(&w) && (256..=2048).contains(&h)).then_some((w, h))
+    });
+    if let Some((w, h)) = requested {
+        let (w, h) = snap_size_for(family, w, h);
+        action.insert("width".into(), json!(w));
+        action.insert("height".into(), json!(h));
+        action.insert("fixed_canvas".into(), json!(true));
+    }
 }
 
 mod loras;

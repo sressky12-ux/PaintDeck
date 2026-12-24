@@ -29,7 +29,6 @@ const configFields = {
   vram: "budget",
   spark: "spark",
   sampler: "sampler",
-  selflift: "selflift",
   speedup: "speedup",
 };
 
@@ -185,9 +184,9 @@ export function createFilmShoot(ctx) {
     $("runChain").hidden = !s.job?.chainLocal;
     $("telaFields").hidden = !tela;
     $("comfyFields").hidden = tela;
-    $("seconds").hidden = $("accelerate").parentElement.hidden = $("seconds").labels[0].hidden = tela;
-    $("accelerate").checked = s.setup?.accelerate ?? true;
-    $("sampler").disabled = cfg.selflift && $("accelerate").checked;
+    $("seconds").hidden = $("seconds").labels[0].hidden = tela;
+    $("samplePath").value = cfg.two_pass ? "hq" : cfg.selflift ? "lift" : "direct";
+    $("sampler").title = cfg.selflift ? "SelfLift 缺件時使用的取樣器" : "";
     $("motionSizeLabel").hidden = tela || !s.motion;
     $("motionNote").hidden = tela || !s.motion;
     $("totalFrames").value = s.length + (s.motion ? motionCount : 0);
@@ -227,7 +226,10 @@ export function createFilmShoot(ctx) {
       if (k === "engine") $("telaStatus").textContent = "";
       change(() => setSetup(shot(), k, val));
     };
-  $("accelerate").onchange = () => change(() => setSetup(shot(), "accelerate", $("accelerate").checked));
+  $("samplePath").onchange = () => change(() => {
+    const s=shot(), route=$("samplePath").value;
+    s.setup={...settings(s),selflift:route==="lift",two_pass:route==="hq"};
+  });
   $("recipe").addEventListener("toggle", () => {
     if ($("recipe").open) void loadLoras(false);
   });
@@ -451,7 +453,7 @@ export function createFilmShoot(ctx) {
         data = {
           online: caps.online,
           ref_latents: caps.ref_latents,
-          request: localRequest(chain, caps, "預覽", $("accelerate").checked, s, motion).params,
+          request: localRequest(chain, caps, "預覽", true, s, motion).params,
         };
       }
       if (motion.length) data.context = "前段格號 " + (prev.out - 22) + "～" + (prev.out - 1) + "，預覽檔名為示意";
@@ -464,7 +466,7 @@ export function createFilmShoot(ctx) {
       ["分時提示", (state.beats || []).filter((b) => b.enabled).length + " 段", "cues"],
       ["接續方式", state.motion ? "22 格動作" : state.link ? "尾格" : state.first ? "首幀" : "獨立", "link"],
       ["引擎", q.size ? "Tela · " + q.size : "ComfyUI · " + (q.quality || "fast"), "recipeLabel"],
-      ["取樣", q.steps + " 步 · " + (q.size ? "LCM" : q.selflift ? "SelfLift" : q.sampler), "sampleSteps"],
+      ["取樣", q.two_pass ? "首段 " + q.steps + " 步 ＋ 高畫質二次取樣" : q.steps + " 步 · " + (q.size ? "LCM" : q.selflift ? "SelfLift" : q.sampler), "sampleSteps"],
       ["LoRA", q.loras?.length || 0 ? q.loras.length + " 顆" : "無", "loraPick"],
       ["時間軸", state.length + " 格", "seconds"],
     ];
@@ -512,10 +514,9 @@ export function createFilmShoot(ctx) {
       chain = draft(ctx.getProject(), ctx.getFocusIndex(), true);
     chain.where = "local";
     const revisionAtStart = ctx.getGeneration(),
-      clip = current(),
-      accelerate = $("accelerate").checked;
+      clip = current();
     const check = () => {
-      if (s !== shot() || clip !== current() || ctx.getGeneration() !== revisionAtStart || accelerate !== $("accelerate").checked)
+      if (s !== shot() || clip !== current() || ctx.getGeneration() !== revisionAtStart)
         throw Error("鏡頭或拍攝設定已變更，請重新開拍");
     };
     const caps = (await api("/api/h3/info")).local;
@@ -560,7 +561,7 @@ export function createFilmShoot(ctx) {
     } else if (!confirm(description)) return;
     check();
     const ticket = id(),
-      body = localRequest(chain, caps, ticket, accelerate, s, motion);
+      body = localRequest(chain, caps, ticket, true, s, motion);
     change(() => (s.job = { local: true, ticket, recipe: snapshotRecipe(s, body.params, clips()[ctx.getFocusIndex() - 1]) }));
     await ctx.getQueue();
     if (ctx.getDirty() || s !== shot() || s.job?.ticket !== ticket) throw Error("專案未存妥或鏡頭已變更，未開拍");

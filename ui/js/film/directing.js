@@ -34,7 +34,7 @@ export function reviewShots(p, caps, tela) {
         const chain = draft(p, i, true);
         if (!caps?.online) throw Error("ComfyUI 尚未連線");
         if (s.motion) motionRange(s, prev, caps);
-        localRequest({ ...chain, first }, caps, "預覽", s.setup?.accelerate ?? true, s, motion);
+        localRequest({ ...chain, first }, caps, "預覽", true, s, motion);
       }
       row.note =
         (s.motion ? "接動作" : s.link ? "接尾格" : "獨立") +

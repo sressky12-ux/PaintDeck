@@ -1473,7 +1473,7 @@ async function renderLb() {
     kv("進階", [p.shift && `Shift ${p.shift}`, p.vae && `VAE ${String(p.vae).replace(/\.safetensors$/, "")}`].filter(Boolean).join("・") || null),
     kv("LoRA", (p.loras || []).map((l) => `${l.name.replace(/\.safetensors$/, "")}（${l.strength}）`).join("\n")),
     kv("重繪幅度", p.denoise), kv("高解析修復", p.hires?.enabled ? `×${p.hires.scale}・幅度 ${p.hires.denoise}` : null),
-    kv("構圖控制", p.control?.enabled ? `${p.control.type}・強度 ${p.control.strength}` : null),
+    kv("構圖控制", [p.control].flat().filter(c=>c?.enabled).map(c=>`${c.type}・強度 ${c.strength}`).join(" ＋ ") || null),
     kv("花費時間", full.gen_seconds != null ? `${fmtSecs(full.gen_seconds)}（從開始畫到存進圖庫，排隊不算）` : null),
     kv("建立時間", new Date(full.created * 1000).toLocaleString(document.documentElement.lang)),
     kv("移到回收區的時間", full.trashed ? new Date(full.trashed * 1000).toLocaleString(document.documentElement.lang) : null),

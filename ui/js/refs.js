@@ -28,9 +28,10 @@ export function isMultiFamily(family = ctx?.family?.()) {
 export function maxRefs(family = ctx?.family?.()) {
   if (family === "krea2") return ctx?.kreaSlots?.()?.length||1;
   if (family === "anima") return 8;
-  if (family === "moss") return 4; // SnapRef-Moss：同一個角色 1～4 張
+  if (family === "moss") return ctx?.mossCapacity?.() ?? 4; // SnapRef-Moss：同一個角色 1～4 張
   if (family === "mmimage") return 16;
-  if (family === "qwen21" || family === "custom" || !family) return MAX;
+  if (family === "custom") return ctx?.customCapacity?.() ?? MAX;
+  if (family === "qwen21" || !family) return MAX;
   return 1;
 }
 const tag = (i) => ctx?.family?.() === "mmimage" ? `<Picture ${i + 1}>` : `<image${i + 1}>`;

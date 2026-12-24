@@ -22,8 +22,8 @@ test("切換家族保留整匣參考圖，並依現在的上限檢查", () => {
 const snapFamilies = gen.match(/const SNAP_FAMS = [^;]+;/)[0];
 test("Anima 和 MOSS 單張可選 SnapRef，多張自動切換，其他模式維持原行為", () => {
   const source = gen.match(/function effectiveMode\([\s\S]*?\n\}/)[0];
-  const mode = (family, n, snapEnabled, page = "img2img") => vm.runInNewContext(snapFamilies + source + ";effectiveMode()", {
-    S: { mode: page }, fam: () => family, refs: { get: () => Array(n) }, snapEnabled
+  const mode = (family, n, snapEnabled, page = "img2img", singleRefModel = "") => vm.runInNewContext(snapFamilies + source + ";effectiveMode()", {
+    S: { mode: page }, fam: () => family, refs: { get: () => Array(n) }, snapEnabled, singleRefModel, F: () => ({value:family})
   });
   assert.equal(mode("anima", 1, false), "img2img");
   assert.equal(mode("anima", 1, true), "multiref");
@@ -31,6 +31,11 @@ test("Anima 和 MOSS 單張可選 SnapRef，多張自動切換，其他模式維
   assert.equal(mode("anima", 2, true, "inpaint"), "inpaint");
   assert.equal(mode("qwen21", 1, true), "img2img");
   assert.equal(mode("mmimage", 2, false), "multiref");
+  for (const f of ["qwen21","mmimage"]) {
+    assert.equal(mode(f, 1, false, "img2img", f), "multiref");
+    assert.equal(mode(f, 1, false, "img2img", "another-model"), "img2img");
+    assert.equal(mode(f, 1, false, "inpaint", f), "inpaint");
+  }
   assert.equal(mode("moss", 2, true), "multiref", "MOSS 支援角色參考");
   assert.equal(mode("moss", 2, false), "multiref");
   assert.equal(mode("moss", 1, false), "img2img");

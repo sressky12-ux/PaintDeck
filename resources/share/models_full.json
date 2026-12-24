@@ -1334,5 +1334,33 @@
     "sha256": "94002cb5c354c7c9e538e64f37d593db9eceeca2e94573bae6cd3b2bd8bb1952",
     "url": "https://huggingface.co/cinnabrad/llama-joycaption-beta-one-hf-llava-mmproj-gguf/resolve/ac4397064c13d6695566ed8e01ffaefe09b0d29e/llama-joycaption-beta-one-llava-mmproj-model-f16.gguf",
     "note": null
+  },
+  {
+    "path": "snapref_moss/snapref_moss_v4_fp8.safetensors",
+    "size": 740043664,
+    "sha256": "b8ab715273184e04524ac20be11fde44883d8a54acb3a330a5953fae3584eae9",
+    "url": "https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/resolve/05ca53f158e86d431da232d251ebda0e8f11b16b/snapref_moss_v4_fp8.safetensors",
+    "note": "MOSS Base · SnapRef v4 FP8（角色／畫風／混合）"
+  },
+  {
+    "path": "diffusion_models/moss_image_base_int8_convrot.safetensors",
+    "size": 5413698958,
+    "sha256": "f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f",
+    "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/2929efe3cdd506c0a430bcfca70a9a8d805cc095/diffusion_models/moss_image_base_int8_convrot.safetensors",
+    "note": "MOSS Image Base INT8 · v4 建議底模"
+  },
+  {
+    "path": "onnx/isnetis.onnx",
+    "size": 176069933,
+    "sha256": "f15622d853e8260172812b657053460e20806f04b9e05147d49af7bed31a6e99",
+    "url": "https://huggingface.co/skytnt/anime-seg/resolve/493cb60893f47441b26ec4fb9a306bce9e342982/isnetis.onnx",
+    "note": "SnapRef Moss 自動去背（需 onnxruntime）"
+  },
+  {
+    "path": "latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors",
+    "size": 690592672,
+    "sha256": "043e5a48e161610ef6c3ea974645220354d06fa618abca15f76d084812eb55c2",
+    "url": "https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/resolve/ac1ced10fad08fc720546129b2470cbc1d9979dc/minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors",
+    "note": "H3 二次取樣與 SelfLift 共用放大權重"
   }
 ]

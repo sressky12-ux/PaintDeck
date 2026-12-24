@@ -5,6 +5,15 @@ use super::builder::model_chain;
 use super::edits::{MMIMG_OUTPAINT_HINT, OUTPAINT_HINT, SNAP_MODES, STRIP_MAX_OUT, control_list, edit_mmimage_params, edit_qwen_params, edit_uses_mmimage, hires, mask_bbox, mmimage_cond, mmimage_decode, mmimage_graph, mmimage_sample, moss_control, sample, snap_number, steppe_latent};
 
 pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Value>, Value)> {
+    build_inner(p, input_dir, seed_offset, false)
+}
+
+/// 只有立即執行的內建流程知道實際輸入；匯出時必須保留可替換圖片的完整節點鏈。
+pub(crate) fn build_for_submit(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Value>, Value)> {
+    build_inner(p, input_dir, seed_offset, true)
+}
+
+fn build_inner(p: &Value, input_dir: &Path, seed_offset: i64, fixed_input: bool) -> R<(Map<String, Value>, Value)> {
     // 內建影片 2026-10-30 起是 MiniMax H3（h3::build，經 server\api_h3.rs），LTX 的節點圖拿掉了
     if s(p.get("mode"), "") == "video" {
         return err("內建影片改用 MiniMax H3，請從「動起來」或導演台送出");
@@ -27,6 +36,7 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
     let mm = fam == crate::families::MMIMG;
     let step = if q || mm { 32 } else { 16 };
     let mut g = Graph::new(&fam);
+    g.fixed_input = fixed_input;
     g.moss_4b = s(p.get("moss_te"), "") == "4b";
     for field in ["clip_name", "clip_name2", "vae", "mm_te"] {
         if let Some(name) = p[field].as_str().filter(|v| !v.is_empty()) {
@@ -373,8 +383,23 @@ pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Va
         }
         "multiref" if g.moss() => {
             let n = p["refs"].as_array().map_or(0, |a| a.iter().filter(|r| truthy(r.get("image"))).count());
-            if !(1..=SNAPREF_MOSS_MAX).contains(&n) {
-                return err(format!("MOSS 的角色參考（SnapRef）需要 1～{SNAPREF_MOSS_MAX} 張同一個角色的參考圖"));
+            let cfg=&p["snapref"];
+            let v4=cfg["adapter"].as_str().unwrap_or("").to_lowercase().contains("snapref_moss_v4");
+            let cap=if v4 {SNAPREF_MOSS_MAX} else {4};
+            if !(1..=cap).contains(&n) || p["refs"].as_array().is_none_or(|r|r.len()!=n) {
+                return err(format!("MOSS SnapRef 需要 1～{cap} 張有效參考圖"));
+            }
+            let mut chars=0;
+            for (i,r) in p["refs"].as_array().unwrap().iter().enumerate() {
+                let file=r["image"].as_str().unwrap_or("");
+                if matches!(file,""|"none"|"."|"..") || file.contains(['/', '\\', ':']) {return err("MOSS 參考圖檔名無效");}
+                let strength=snap_number(r.get("strength"),2.0,"圖片強度")?;
+                let role=if cfg["mode"]=="mix" {r["snap_role"].as_str().unwrap_or(if i==0{"char"}else{"style"})}else{"char"};
+                if !matches!(role,"cs"|"style"|"char"){return err("MOSS 圖片用途無效");}
+                if strength>0.0 && role!="style" {chars+=1;}
+            }
+            if cfg["two_characters"]==true && (!v4 || cfg["mode"]=="style" || chars<2 || cfg["character_strength"].as_f64()==Some(0.0)) {
+                return err("分開角色需要 v4 及至少兩張有效角色圖");
             }
             let model = model_chain(&mut g, p, vec![]);
             let (w0, h0) = (snap(f(p.get("width"), 0.0), step, 256), snap(f(p.get("height"), 0.0), step, 256));

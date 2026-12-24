@@ -39,7 +39,7 @@ pub fn mark_for_export(graph: &Nodes, p: &Value) -> Value {
         .into_iter()
         .flatten()
         .filter_map(|r| str_of(r.get("image")))
-        .take(10)
+        .take(16)
         .collect();
     let (mut init_done, mut mask_done) = (false, false);
     let mut ref_done = vec![false; refs.len()];
@@ -47,7 +47,7 @@ pub fn mark_for_export(graph: &Nodes, p: &Value) -> Value {
         let cls = class(g.get(&id)).to_string();
         let keys: Vec<String> = g[&id]["inputs"].as_object().map(|i| i.keys().cloned().collect()).unwrap_or_default();
         let mut marks: Vec<String> = vec![];
-        if snapref && cls == SNAPREF_CLASS {
+        if (snapref && cls == SNAPREF_CLASS) || (mode == "multiref" && cls == "SnapRefMoss") {
             marks.push(SNAPREF.into());
         }
         for k in keys {

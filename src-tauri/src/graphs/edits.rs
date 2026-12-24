@@ -585,8 +585,13 @@ pub(super) fn mmimage_graph(g: &mut Graph, p: &Value, input_dir: &Path, mode: &s
                         img = g.scale(&img, w, h, "center", "lanczos");
                     } else {
                         // 手動多圖參考：沿用官方 4MP 對齊 32 節點鏈（並從硬碟 fallback 讀真實尺寸，避免 DB 記 0×0）
-                        img = g.add("ResizeImageMaskNode", json!({"input": img, "resize_type": "scale total pixels", "resize_type.megapixels": 4, "scale_method": "area"}));
-                        img = g.add("ResizeImageMaskNode", json!({"input": img, "resize_type": "scale to multiple", "resize_type.multiple": 32, "scale_method": "area"}));
+                        // 只信任這次提交的實檔。非方圖仍守原先的兩次取樣及裁切規則。
+                        let exact = g.fixed_input && !name.contains(['/', '\\', ':'])
+                            && image_size(&inp(&r["image"])).ok() == Some((2048, 2048));
+                        if !exact {
+                            img = g.add("ResizeImageMaskNode", json!({"input": img, "resize_type": "scale total pixels", "resize_type.megapixels": 4, "scale_method": "area"}));
+                            img = g.add("ResizeImageMaskNode", json!({"input": img, "resize_type": "scale to multiple", "resize_type.multiple": 32, "scale_method": "area"}));
+                        }
                         if auto {
                             let size = g.add("GetImageSize", json!({"image": img}));
                             cond_w = size.clone();
@@ -624,7 +629,7 @@ pub(super) const SNAP_MODES: [(&str, &str); 4] = [("mix", "Mix"), ("cs", "Charac
 
 pub fn snapref_options(node: &Value) -> Value {
     let choices = |key: &str| {
-        let spec = &node["input"]["required"][key];
+        let spec = node["input"]["required"].get(key).unwrap_or(&node["input"]["optional"][key]);
         spec[0].as_array().or_else(|| spec[1]["options"].as_array()).into_iter()
             .flatten().filter_map(Value::as_str).collect::<Vec<_>>()
     };
@@ -677,10 +682,18 @@ pub fn resolve_moss_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()
         .ok_or_else(|| GraphError(format!("沒有 SnapRef-Moss 權重：到「安裝與修復」補下載 MOSS（或手動放 {SNAPREF_MOSS_ADAPTER} 到 models\\snapref_moss）")))?;
     let cfg = p.entry("snapref").or_insert_with(|| json!({})).as_object_mut()
         .ok_or_else(|| GraphError("snapref 必須是物件".into()))?;
-    cfg.remove("mode");
-    let adapter = cfg.entry("adapter").or_insert_with(|| adapters[0].clone());
+    let adapter = cfg.entry("adapter").or_insert_with(|| adapters.iter().find(|a| a.as_str().is_some_and(|n|n.contains("_pre1"))).unwrap_or(&adapters[0]).clone());
     if !adapters.contains(adapter) {
         return err(format!("找不到指定的 SnapRef-Moss 權重：{adapter}"));
+    }
+    if adapter.as_str().unwrap_or("").to_lowercase().contains("snapref_moss_v4") {
+        if options["moss_v4"]!=true {return err("SnapRef Moss v4 需要新版節點（4.1.0），請更新節點並重開 ComfyUI");}
+        let mode=cfg.entry("mode").or_insert(json!("cs"));
+        if !options["modes"].as_array().is_some_and(|ms|ms.contains(mode)) {return err("此節點不支援選取的 MOSS 模式");}
+        for key in ["character_strength","style_strength"] {snap_number(cfg.get(key),2.0,key)?;}
+    } else {
+        cfg.remove("mode");
+        if cfg.get("two_characters")==Some(&json!(true)) {return err("分開角色需要 SnapRef Moss v4");}
     }
     Ok(())
 }

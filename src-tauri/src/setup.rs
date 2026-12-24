@@ -301,6 +301,9 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     // 執行檔從官方 GitHub 下載（tela.rs）；模型放 models/tela/（ComfyUI 不會掃到），VAE 跟 H3 包共用（in_pack）
     ("tela", "Tela 高速影片引擎（選配）", "導演台「Tela · 本機 INT4」用：官方 Tela 引擎約 0.6GB＋10Eros v1 INT4 主模型 11.8GB＋INT4 文字編碼器 14.7GB＋VAE 3.4GB（裝過 H3 影片就共用），約 30GB；要 32GB 記憶體以上，8GB 顯卡能跑。下載即表示同意 MiniMax H3 社群授權與使用限制；Tela 是 BUSL-1.1，個人或年營收 100 萬美元以下免費", "studio"),
     // 2026-10-31 使用者：「把那幾個 LoRa 就我們剛剛下載的那個組合包…加進去新的安裝包裡面 讓人們可以用」
+    ("moss_v4", "MOSS Base · SnapRef v4", "Base INT8＋v4 FP8，含共用 9B 編碼器與 VAE。選 Base 模型後在參考權重指定 v4；去背另選。", ""),
+    ("moss_cut", "MOSS 自動去背景", "isnetis 176 MB；受管 Python 補 onnxruntime，外部環境請自行安裝。透明圖不依賴自動去背。", ""),
+    ("h3_hq", "H3 二次取樣放大權重", "與 SelfLift 共用約 691 MB；節點請在環境健檢的影片選配補裝。", ""),
     ("moss_4b", "MOSS 省記憶體文字編碼器（選配）", "Qwen3.5-4B＋投影轉接器（約 4.8GB）：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體，畫面會有點不一樣", ""),
     ("moss_loras", "MOSS LoRA 合集（選配）", "gordonz 整理的 MOSS-Image LoRA 合集（約 14GB）：畫風、照片風、臉模、滑桿、加速、去色帶、動漫轉寫實。每顆在 LoRA 選單都有中文備註", "moss"),
     ("anima_loras", "Anima 常用 LoRA", "畫風、細節、光影、身材滑桿…（有些來自 Civitai，要 API key；連不上 Civitai 時大部分會改從繪匣的魔搭備份下載）", "anima"),
@@ -310,7 +313,7 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     ("mmimage_hq", "MiniMax H3 Image 高精度（選配）", "大顯卡用的 int8／bf16 主模型、int8 文字編碼器、官方 27B 提示詞擴寫器（約 106GB）。8GB 顯卡不用裝：生成頁選到哪個缺的檔會再問要不要單獨下載", "mmimage"),
 ];
 /// 「完整版」也不會自動勾的選配包（要自己勾）
-pub const OPTIONAL_PACKS: &[&str] = &["pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
+pub const OPTIONAL_PACKS: &[&str] = &["moss_v4", "moss_cut", "h3_hq", "pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
 /// 基本版：三種畫風的生圖功能都能用（models_basic.json 要跟這個一致，測試會檢查）
 pub const BASIC_PACKS: &[&str] = &["anima", "qwen", "qwen_pose", "moss", "face", "bg"];
 
@@ -328,6 +331,10 @@ pub fn pack_of(rel: &str) -> &'static str {
         "loras" if name.starts_with("anima-turbo-lora") => "anima", // Anima 的官方加速 LoRA：Turbo 選單要用
         "loras" if name.starts_with("moss/moss_speed_dmd") => "moss", // MOSS 快速（gen.js MOSS_FAST）要的加速 LoRA
         "loras" if name.starts_with("moss/moss_edit_chinoll") => "moss", // MOSS 照指令改圖預設的編輯 LoRA
+        "snapref_moss" if name.contains("snapref_moss_v4") => "moss_v4",
+        "diffusion_models" if name.starts_with("moss_image_base_") => "moss_v4",
+        "onnx" if name == "isnetis.onnx" => "moss_cut",
+        "latent_upscale_models" if name == crate::h3::UPSCALER => "h3_hq",
         "snapref_moss" => "moss", // MOSS 多圖參考的 SnapRef-Moss 權重（graphs.rs SNAPREF_MOSS_ADAPTER）
         "loras" if name.starts_with("moss/moss-color-depth-control") => "moss", // MOSS 構圖控制（graphs.rs MOSS_CONTROL_LORA）
         "loras" if name.starts_with("moss/excellent-loras/") => "moss_loras",
@@ -384,24 +391,32 @@ fn starter_file(rel: &str, pack: &str) -> bool {
         "lite_anima" => vae || rel.starts_with("model_patches/anima-lllite-")
             || matches!(rel, "diffusion_models/anima-turbo-v1.1.safetensors" | "text_encoders/qwen_3_06b_base.safetensors"
                 | "loras/anima-turbo-lora-v0.2.safetensors" | "loras/snapref_v3_fp8.safetensors"),
-        "lite_krea" | "krea2" => vae || owner == "krea2",
+        "krea2" => vae || owner == "krea2",
         "lite_qwen" => matches!(owner,"qwen"|"qwen_pose"),
-        "lite_moss4" | "lite_moss9" | "moss_4b" => {
-            let small = pack != "lite_moss9";
-            (small && owner == "moss_4b") || (owner == "moss" &&
+        "lite_moss4" | "moss_4b" => {
+            owner == "moss_4b" || (owner == "moss" &&
                 (rel.starts_with("diffusion_models/") || rel.starts_with("vae/") ||
-                 rel.starts_with("loras/moss/moss_speed_dmd") || (pack != "moss_4b" && (rel.starts_with("snapref_moss/") || rel.starts_with("loras/moss/"))) || (!small && rel.starts_with("text_encoders/"))))
+                 rel.starts_with("loras/moss/moss_speed_dmd") || (pack != "moss_4b" && (rel.starts_with("snapref_moss/") || rel.starts_with("loras/moss/")))))
         }
         "lite_h3" => owner == "h3" && !rel.starts_with("model_patches/"),
-        "lite_h3image" => in_pack(rel, "mmimage"),
         _ => false,
     }
 }
 
 /// 這個檔算不算這一包：pack_of 之外，跟別包共用的檔也算（MiniMax H3 Image 用的 nvfp4 文字編碼器歸 H3 影片包）
 pub fn in_pack(rel: &str, pack: &str) -> bool {
+    if let Some(route) = capability::recipe(pack) { return route.files.iter().any(|p|p==rel); }
+    // 相同檔案集合只維護一份；保留輕鬆模式 ID 的啟動設定與續傳語意。
+    let pack = match pack {
+        "lite_h3image" => "mmimage",
+        "lite_moss9" => "moss",
+        "lite_krea" => "krea2",
+        _ => pack,
+    };
     // 由照片抽骨架才需 SAM3，同一份檔案由 missing_in 去重。
     if pack == "anima" && rel.strip_prefix("checkpoints/")==Some(crate::graphs::SAM3_CKPT) {return true;}
+    if matches!(pack,"moss"|"lite_moss4") && rel.strip_prefix("geometry_estimation/")==Some(crate::graphs::DEPTH_MODEL) { return true; }
+    if pack=="moss_v4" && matches!(rel,"text_encoders/qwen3.5_9b_w4a8_gptq.safetensors"|"vae/flux2-vae.safetensors") { return true; }
     starter_file(rel, pack) || pack_of(rel) == pack || (pack == "mmimage" && rel.to_lowercase().ends_with(&format!("/{}", crate::h3::TE.to_lowercase())))
         || (pack == "tela" && crate::tela::VAES.iter().any(|v| rel.eq_ignore_ascii_case(&format!("vae/{v}"))))
 }
@@ -470,7 +485,7 @@ pub fn packs_from(body: &Value) -> Result<Vec<String>, String> {
                 if id == "pe_official" || id == "video" {
                     continue;
                 }
-                if !PACKS.iter().chain(STARTERS).any(|p| p.0 == id) {
+                if capability::recipe(id).is_none() && !PACKS.iter().chain(STARTERS).any(|p| p.0 == id) {
                     return Err(format!("不認得的功能包：{id}"));
                 }
                 out.push(id.to_string());
@@ -493,6 +508,7 @@ pub fn packs_from(body: &Value) -> Result<Vec<String>, String> {
     }
     let mut seen: Vec<String> = vec![];
     v.retain(|x| !seen.contains(x) && { seen.push(x.clone()); true });
+    capability::validate(&v)?;
     Ok(v)
 }
 
@@ -520,7 +536,7 @@ fn missing_in(res: &Path, models: &Path, packs: &[String], extra: &[crate::model
 }
 
 pub(crate) fn feature_missing(res: &Path, models: &Path, data: &Path, id: &str) -> Option<Value> {
-    if !PACKS.iter().chain(STARTERS).any(|p| p.0 == id) { return None; }
+    if capability::recipe(id).is_none() && !PACKS.iter().chain(STARTERS).any(|p| p.0 == id) { return None; }
     let miss = missing_in(res, models, &[id.to_owned()], &crate::model_dirs::load(data));
     Some(json!({"files":miss.iter().map(|m| json!({"rel":m.rel,"size":m.size})).collect::<Vec<_>>() }))
 }
@@ -548,9 +564,11 @@ fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &s
             s["parts"] = json!(gone.iter().filter(|m| m.url.is_some()).map(|m| (&m.rel, m.size)).collect::<Vec<_>>());
             s["tool_bytes"] = json!(if tool_ok { 0 } else { tool_bytes });
             s["bytes"] = json!(s["bytes"].as_u64().unwrap_or(0) + if tool_ok { 0 } else { tool_bytes });
-            json!({"id": id, "label": label, "desc": desc, "requires": req, "files": mine.len(),
+            let mut row = json!({"id": id, "label": label, "desc": desc, "requires": req, "files": mine.len(),
                    "total": mine.iter().map(|m| m.size).sum::<u64>() + tool_bytes,
-                   "tool": !matches!(*id, "pe" | "pe_35b" | "joy" | "studio" | "tela") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s})
+                   "tool": !matches!(*id, "pe" | "pe_35b" | "joy" | "studio" | "tela") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s});
+            if *id == "mmimage" { row["recipes"] = json!(capability::choices(&all, &miss)); }
+            row
         })
         .collect()
 }
@@ -723,6 +741,7 @@ mod download;
 pub use download::Setup;
 mod install;
 mod acceleration;
+pub(crate) mod capability;
 
 /// 僅裝在使用者指定的 ComfyUI 環境，不使用系統的 pip。
 pub(crate) fn ensure_gguf_packages(python: &std::path::Path) -> Result<(),String> {
@@ -796,7 +815,7 @@ mod export_anchor_tests {
         assert!(bundle.iter().any(|m| m.rel == "loras/moss/Excellent-Loras/SFT伪影修复/moss_image_sft_banding_fix_L37-41_bf16.safetensors"));
         // 2026-10-30 LTX 退場：影片包（10Eros v1.5、gemma、LTX 放大）整個拿掉，舊網頁送來的 video 安靜略過
         assert_eq!(pack_of("loras/snapref_v3_fp8.safetensors"), "anima");
-        assert_eq!(OPTIONAL_PACKS, ["pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
+        assert_eq!(OPTIONAL_PACKS, ["moss_v4","moss_cut","h3_hq","pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
         // MiniMax H3 Image：w4a8＋VAE 在基本包，共用的 nvfp4 文字編碼器兩包都算；H3 影片的檔不能被搶走
         let mm: Vec<&str> = full.iter().map(|m| m.rel.as_str()).filter(|r| in_pack(r, "mmimage")).collect();
         assert_eq!(mm.len(), 3, "{mm:?}");

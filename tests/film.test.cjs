@@ -486,3 +486,24 @@ test("舊案參考與種子進副本，關閉舊參考不影響原始專案",asy
  p.shots[0].legacyOff=true;assert.equal(draft(p,0,true).segments[0].refs,undefined);
  assert.deepEqual(data.segments[0].refs,["h3_abc.png"]);
 });
+
+test("H3 二次取樣需要實際節點，排除首幀及 SelfLift",async()=>{
+ const {localRequest}=await import("../ui/js/film/local.js");
+ const send=(caps,setup={},extra={})=>localRequest({segments:[{secs:5,text:"x"}],...extra},caps,"id",true,{setup:{selflift:false,two_pass:true,...setup}}).params;
+ assert.equal(send({two_pass:true}).two_pass,true);
+ assert.equal(send({two_pass:true}).selflift,undefined);
+ assert.throws(()=>send({}),/健檢/);
+ assert.throws(()=>send({two_pass:true},{selflift:true}),/SelfLift/);
+ assert.throws(()=>send({two_pass:true},{},{first:"a.png"}),/首尾幀/);
+});
+
+test("舊鏡頭的總加速開關只影響實際生效的選項，不會在轉檔後偷偷打開", async () => {
+  const { settings } = await import("../ui/js/film/recipe.js");
+  const old = { accelerate:false, speedup:true, selflift:true };
+  const cfg = settings({setup:old});
+  assert.deepEqual([cfg.selflift,cfg.speedup,"accelerate" in cfg],[false,false,false]);
+  assert.equal(old.selflift,true);
+  assert.deepEqual(settings({setup:cfg}),cfg);
+  assert.equal(settings({setup:{...old,two_pass:true}}).two_pass,true);
+  assert.equal(settings({setup:{}}).selflift,true);
+});

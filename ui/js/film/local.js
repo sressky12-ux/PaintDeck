@@ -62,6 +62,12 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
   else if (capabilities.pick) params.model = capabilities.pick;
   if (capabilities.chunk) params.ff_chunks = 8;
   if (capabilities.split_encode) params.split_encode = "on";
+  if (cfg.two_pass) {
+    if (cfg.selflift) throw Error("二次取樣與 SelfLift 只能選一種");
+    if (items.some(x=>x.use!=="ref") || shot?.motion) throw Error("二次取樣只適用文生影片或一般參考，請取消首尾幀、接續及釘圖");
+    if (!capabilities.two_pass) throw Error("請先從環境健檢補裝 H3 高畫質二次取樣節點與放大權重，重開 ComfyUI");
+    params.two_pass=true;
+  }
   if (accelerate) {
     if (capabilities.selflift && cfg.selflift) params.selflift = true;
     if (cfg.speedup) params.speedup = true;

@@ -248,6 +248,7 @@ pub fn clean_settings(v: &Value) -> Value {
     let mode = if v["mode"] == "prompt" { "prompt" } else { "tools" };
     let target = v["target"].as_str().filter(|t| GUIDES.iter().any(|g| g.0 == *t)).unwrap_or("auto");
     json!({
+        "canvas": super::fixed_size(&v["canvas"]).map(|(width, height)| json!({"width": width, "height": height})),
         "brain": brain, "rounds": int("rounds", 3, 1, 5), "count": int("count", 2, 1, 4),
         "auto": flag("auto", true), "think": think, "loras": flag("loras", true), "show": flag("show", true),
         "mode": mode, "target": target,

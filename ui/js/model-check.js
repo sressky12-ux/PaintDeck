@@ -1,10 +1,10 @@
 import { api, toast } from "./util.js";
 import { downloadListed } from "./feature-install.js";
 
-const starter = {anima:"anima",qwen:"qwen21",krea2:"krea2",moss:"moss",moss_4b:"moss",mmimage:"mmimage",h3:"h3",
+const starter = {moss_v4:"moss",moss_cut:"moss",h3_hq:"h3",anima:"anima",qwen:"qwen21",krea2:"krea2",moss:"moss",moss_4b:"moss",mmimage:"mmimage",h3:"h3",
   lite_anima:"anima",lite_krea:"krea2",lite_moss4:"moss",lite_moss9:"moss",lite_qwen:"qwen21",lite_h3image:"mmimage",lite_h3:"h3"};
 export function installedChecks(packs) {
-  return packs.filter(p=>Object.hasOwn(starter,p)).map(pack=>({family:starter[pack],pack,moss_te:["lite_moss4","moss_4b"].includes(pack)?"4b":""}));
+  return packs.filter(p=>Object.hasOwn(starter,p)||/^mmr_(w4a8|int8|bf16)_(nvfp4|int8)_(pe|plain)$/.test(p)).map(pack=>({family:starter[pack]||"mmimage",pack,moss_te:["lite_moss4","moss_4b"].includes(pack)?"4b":""}));
 }
 export function featureRequest(p,hasAdapter=false){
   const ctrl=Array.isArray(p.control)?p.control:[p.control];
@@ -12,16 +12,16 @@ export function featureRequest(p,hasAdapter=false){
   const mc=p.moss_control,pose=!!(p.pose_control?.depth||p.pose_control?.pose);
   if(pose&&p.family==="anima")for(const type of ["pose","depth"])if(p.pose_control[type])controls.push({type});
   if(p.mode==="upscale"&&!p.upscale?.refine)return {upscaler:p.upscale?.upscaler};
-  return {controls,pose,steppe:!!p.steppe?.enabled,artist_mixer:!!p.artist_mixer?.enabled,
+  return {...(/snapref_moss_v4/i.test(p.snapref?.adapter||"")?{moss_v4:true}:{}),controls,pose,steppe:!!p.steppe?.enabled,artist_mixer:!!p.artist_mixer?.enabled,
     upscaler:p.upscale?.upscaler,refine:!!p.upscale?.refine,reference:!!p.snapref&&!p.snapref.adapter&&!hasAdapter,
-    edit:!!p.moss_edit,moss_control:!!(mc?.enabled&&mc.image),
+    ...(p.mm_pe?{mm_pe:p.mm_pe}:{}),edit:!!p.moss_edit,moss_control:!!(mc?.enabled&&mc.image),
     estimate_depth:!!mc?.depth&&!mc.precomputed_depth,
     loras:[...(p.loras||[]).map(l=>l.name),p.turbo_lora].filter(n=>typeof n==="string"&&n)};
 }
 const labels={loras:"LoRA 外掛",snapref_moss:"MOSS 多圖參考",model_patches:"構圖控制",geometry_estimation:"深度估算",checkpoints:"辨識模型",text_encoders:"文字編碼器",vae:"VAE",moss_encoder_adapters:"轉接器",diffusion_models:"主模型"};
 const reasons={partial:"大小不符，請到安裝與修復檢查，原檔不會被覆寫",unloaded:"已在磁碟，請核對模型路徑並重開 ComfyUI",custom:"找不到指定檔，請重新選擇",missing:"尚未安裝"};
 export function describe(issues) {
-  return issues.map(i=>i.status==="node"&&/^(Steppe|AnimaArtist)/.test(i.node)?"尚未載入 "+i.node+"，請使用功能旁的安裝鍵裝好外掛，重開 ComfyUI 後重查":i.status==="node"?"未載入節點 "+i.node+"，請執行安裝與修復並重開 ComfyUI，不必反覆下載權重":i.status==="unknown"?"無法讀取 "+(i.node||"ComfyUI")+" 清單，請檢查連線或節點後重查":
+  return issues.map(i=>i.status==="version"?"SnapRef Moss 節點過舊，請更新至 4.1.0 並重開 ComfyUI":i.status==="matting"?"去背缺少 "+(i.rel.endsWith("model")?"isnetis.onnx":"onnxruntime")+"，請從安裝精靈補裝 MOSS 自動去背景":i.status==="h3hq"?"請到環境健檢補裝 H3 二次取樣節點":i.status==="node"&&/^(Steppe|AnimaArtist)/.test(i.node)?"尚未載入 "+i.node+"，請使用功能旁的安裝鍵裝好外掛，重開 ComfyUI 後重查":i.status==="node"?"未載入節點 "+i.node+"，請執行安裝與修復並重開 ComfyUI，不必反覆下載權重":i.status==="unknown"?"無法讀取 "+(i.node||"ComfyUI")+" 清單，請檢查連線或節點後重查":
     (labels[i.rel.split("/")[0]]||"模型")+" "+i.rel.split("/").pop()+"："+reasons[i.status]).join("；");
 }
 export async function inspectModels(requests) {

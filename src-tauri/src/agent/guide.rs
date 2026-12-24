@@ -7,7 +7,7 @@ const REPLY: &str = r#"回覆 {"action":"reply","message":"給使用者的話"}"
 pub(crate) fn prompt(target: &str, tags_only: bool) -> String {
     let mut s = format!(
         "繪匣｜只寫詞，目標為{}。可交提示詞卡或回覆。每次回傳一個 JSON 物件。\n\
-         提示詞卡 {{\"action\":\"prompt\",\"prompt\":\"提示詞\"}}，選填 negative、width、height、note。\n{REPLY}",
+         提示詞卡 {{\"action\":\"prompt\",\"prompt\":\"提示詞\"}}，選填 negative、width、height、note。圖片有指定尺寸就照指定。\n{REPLY}",
         super::guide_zh(target)
     );
     if tags_only {
@@ -19,7 +19,7 @@ pub(crate) fn prompt(target: &str, tags_only: bool) -> String {
 pub(crate) fn tools(model: &str, family: &str, refs: &str, blind: bool) -> String {
     let mut s = format!(
         "繪匣｜目前繪圖模型 {}（{family}）。每次回傳一個 JSON 物件。\n\
-         畫圖 {{\"action\":\"generate\",\"prompt\":\"提示詞\"}}，選填 width、height。\n\
+         畫圖 {{\"action\":\"generate\",\"prompt\":\"提示詞\"}}，選填 width、height，有指定尺寸就照指定，長寬各 256～2048。\n\
          工具 {{\"action\":\"call\",\"tool\":\"名稱\",\"args\":{{}}}}，每次委託最多 {MAX_CALLS} 次。id 是圖庫編號，ref 是使用者附圖編號。\n\
          {REPLY}\n交圖 {{\"action\":\"finish\",\"best\":[123],\"message\":\"說明\"}}，可選 1 到 3 張。\n可用工具與參數範例",
         if model.is_empty() { family } else { model }

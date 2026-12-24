@@ -33,6 +33,12 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1224.2
+
+- In Advanced Setup, install only the MiniMax H3 Image model, encoder and optional 27B prompt expander you select. Shared and existing files count only once. The complete offline kit remains available. Triton is optional.
+- Choose reference or redraw for one image, use SnapRef v4 with MOSS Base, control LazyCache and specify a custom assistant canvas.
+- The film workspace now has one sampler path selector for standard, SelfLift or two-pass upscaling. Existing shots retain their effective settings.
+
 ## What’s in 26.1224.1
 
 - Compare models with real examples in setup. Check for missing models, nodes and extras before generating, and install them on demand.

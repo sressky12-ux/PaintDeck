@@ -1502,3 +1502,16 @@ fn api_to_ui_non_numeric_ids_layout_and_linked_widgets() {
     assert!(api_to_ui(&api, &json!({})).is_err());
     assert!(api_to_ui(&api, &Value::Null).is_err());
 }
+
+#[test]
+fn sixteen_reference_slots() {
+    let mut g=Nodes::new();
+    let mut refs=vec![];
+    for n in 1..=16 {
+        let image=format!("r{n}.png");
+        refs.push(json!({"image":image}));
+        g.insert(n.to_string(),json!({"class_type":"LoadImage","inputs":{"image":image}}));
+    }
+    let marked=mark_for_export(&g,&json!({"refs":refs,"mode":"multiref","family":"mmimage"}));
+    for n in 1..=16 {assert_eq!(marked[n.to_string()]["_meta"]["title"],format!("{{{{ref{n}}}}}"));}
+}

@@ -1159,3 +1159,50 @@ fn steppe_upscale_and_artist_mixer_graphs() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn moss_v4_branch_roundtrip() {
+    let adapter="snapref_moss_v4_fp8.safetensors";
+    let mut p=json!({"mode":"multiref","family":"moss","model":"moss_image_base_int8_convrot.safetensors","prompt":"park","seed":1,"width":768,"height":1024,"steps":20,"cfg":3,"sampler":"euler","scheduler":"sgm_uniform","snapref":{"adapter":adapter,"mode":"cs","two_characters":true,"style_strength":0.45},"refs":[{"image":"a.png"},{"image":"b.png"}]});
+    let mut options=json!({"installed":true,"adapters":[adapter],"modes":["cs"]});
+    assert!(resolve_moss_snapref(p.as_object_mut().unwrap(),&options).is_err());
+    options["moss_v4"]=json!(true);
+    resolve_moss_snapref(p.as_object_mut().unwrap(),&options).unwrap();
+    let (g,_)=build(&p,&std::env::temp_dir(),0).unwrap();
+    let i=&by_class(&g,"SnapRefMoss")[0]["inputs"];
+    assert_eq!(i["mode"],"Character & Style");
+    assert_eq!(i["multi_character"],true);
+    assert_eq!(i["style_strength"],0.45);
+    let marked=crate::image_wf::mark_for_export(&g,&p);
+    let analysis=crate::image_wf::analyze(&marked,"multiref").unwrap();
+    assert_eq!(analysis.snapref.unwrap().slots.len(),2);
+}
+
+#[test]
+fn moss_v4_contract_is_shared() {
+    let mut n = json!({"input":{"optional":{"mode":[],"character_strength":[],"style_strength":[],
+        "multi_character":[],"mix_roles":[],"reference_8":[]}}});
+    assert!(!super::moss_v4_available(&n));
+    n["input"]["optional"]["style_share"] = json!(["FLOAT"]);
+    assert!(super::moss_v4_available(&n));
+    assert!(!super::moss_v4_available(&json!({})));
+}
+
+#[test]
+fn only_skip_identity_scale_on_live_verified_square() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let mut p = mm_case(1);
+    p["refs"][0]["width"] = json!(2048);
+    p["refs"][0]["height"] = json!(2048);
+    let count = |live: bool| {
+        let nodes = if live {build_for_submit(&p,root,0)} else {build(&p,root,0)}.unwrap().0;
+        by_class(&nodes,"ResizeImageMaskNode").len()
+    };
+    assert_eq!(count(true),2);
+    image::GrayImage::new(2048,2048).save(root.join("1.png")).unwrap();
+    assert_eq!(count(true),0);
+    assert_eq!(count(false),2);
+    image::GrayImage::new(960,528).save(root.join("1.png")).unwrap();
+    assert_eq!(count(true),2);
+}

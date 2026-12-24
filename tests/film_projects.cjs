@@ -41,6 +41,15 @@ const path = require("node:path");
     await p.goto(origin+"/film.html");
     try {
       await ready();
+      await p.locator('#recipe').evaluate(n=>n.open=true);
+      for(const mode of ["hq","direct","lift"]){
+        await p.selectOption('#samplePath',mode,{force:true});
+        await p.waitForTimeout(180);
+        assert.equal(await p.inputValue('#samplePath'),mode);
+        await p.reload();await ready();
+        assert.equal(await p.inputValue('#samplePath'),mode);
+      }
+      console.log("PASS route + reload");
       await action("第一部作品","rename","雲海");
       await p.waitForFunction(()=>document.querySelector("#projectName").textContent==="雲海");
       await action("雲海","copy","雲海副本");
@@ -113,18 +122,23 @@ const path = require("node:path");
         const c=document.createElement("canvas");c.width=256;c.height=144;
         const g=c.getContext("2d");
         for(const [i,name] of ["海岬來信","月台的燈光","日落歸航"].entries()){
-          const stream=c.captureStream(24),rec=new MediaRecorder(stream),chunks=[];
+          const stream=c.captureStream(0),rec=new MediaRecorder(stream),chunks=[];
           const finish=new Promise(resolve=>rec.onstop=()=>resolve(new Blob(chunks,{type:rec.mimeType})));
-          rec.ondataavailable=e=>chunks.push(e.data);rec.start();
-          for(let n=0;n<6;n++){
+          rec.ondataavailable=e=>chunks.push(e.data);rec.start(100);
+          // 等編碼器產出第一批畫格，避免忙碌時只錄到 WebM 標頭。
+          const track=stream.getVideoTracks()[0];
+          for(let n=0;n<90;n++){
             const sky=g.createLinearGradient(0,0,0,144);
             sky.addColorStop(0,["#255276","#191835","#8e3847"][i]);
             sky.addColorStop(.66,["#ffcf83","#9379b2","#ffad53"][i]);sky.addColorStop(1,"#324463");
             g.fillStyle=sky;g.fillRect(0,0,256,144);g.fillStyle="#ffecc9";g.beginPath();g.arc(90+i*26+n,68,20,0,7);g.fill();
             g.fillStyle="#1d283c";g.beginPath();g.moveTo(0,70);g.lineTo(70,98);g.lineTo(186,103);g.lineTo(256,73);g.lineTo(256,144);g.lineTo(0,144);g.fill();
+            track.requestFrame();
             await new Promise(r=>setTimeout(r,55));
+            if(n>=5 && chunks.some(x=>x.size>256)) break;
           }
           rec.stop();const blob=await finish;stream.getTracks().forEach(t=>t.stop());
+          if(blob.size<=256)throw Error("沒有錄到測試畫格："+name);
           const p=create(name);p.shots[0].asset=p.id;p.shots[0].assets=[{id:p.id,length:120}];p.clips[0].out=72+i*24;
           await db.write(p,0,new Map([[p.id,blob]]));
         }

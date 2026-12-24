@@ -116,7 +116,7 @@ pub(super) fn speed_push(samples: &mut std::collections::VecDeque<(Instant, u64)
     }
 }
 
-pub(super) enum InstallJob { Engine, Studio, Packs(Vec<String>) }
+pub(super) enum InstallJob { Engine, Studio, Packs(Vec<String>, bool) }
 
 pub struct Setup {
     pub(super) activity: std::sync::OnceLock<Arc<crate::cache::Control>>,

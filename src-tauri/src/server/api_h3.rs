@@ -577,6 +577,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
     };
     let online = app.comfy.live().online;
     let names = |v: Vec<Value>| v.into_iter().filter_map(|x| x.as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let local_hq = online && app.comfy.options("MinimaxH3LatentUpscaler3D","model_name").await.is_ok_and(|v|has_h3_upscaler(&v));
     let (local_nodes, local_models, local_loras, local_h3_loras, local_selflift) = if online {
         let nodes = local_nodes(&app).await;
         let models = local_models(&app).await;
@@ -605,7 +606,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         "cloud_models": cloud_models,
         "cloud_loras": cloud_loras,
         "cloud_selflift": cloud_selflift,
-        "local": {"online": online, "nodes": local_nodes, "models": local_models, "loras": local_loras, "h3_loras": local_h3_loras, "selflift": local_selflift,
+        "local": {"online": online, "nodes": local_nodes, "models": local_models, "loras": local_loras, "h3_loras": local_h3_loras, "selflift": local_selflift, "two_pass":local_hq,
                   "motion_native": motion, "motion_end": motion, "motion_frames": if motion { h3::CONTINUE_FRAMES } else { 0 }, "ref_latents": ref_latents,
                   "chunk": local_chunk, "split_encode": local_split, "pick": local_pick},
         "defaults": {"model": h3::MODEL, "official_ref2va": h3::OFFICIAL_REF2VA, "steps": 8, "sampler": "res_multistep", "scheduler": "simple",

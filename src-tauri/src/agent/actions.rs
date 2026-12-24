@@ -371,7 +371,7 @@ pub(super) fn parse_generate(m: &Map<String, Value>, check: Vec<String>, c: &Che
     let (dw, dh) = default_size(c.family);
     let w = m.get("width").and_then(int_of).unwrap_or(dw);
     let h = m.get("height").and_then(int_of).unwrap_or(dh);
-    let (w, h) = snap_size(w, h);
+    let (w, h) = snap_size_for(c.family, w, h);
     // LoRA：名字要對得到目錄；強度夾在範圍裡；跟使用者固定的加起來最多 MAX_LORAS 個
     let mut loras: Vec<Value> = vec![];
     if c.allow_loras {

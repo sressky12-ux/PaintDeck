@@ -183,7 +183,7 @@ pub(crate) fn prompt_fields(m: &Map<String, Value>, family: &str, guide_name: &s
         let (dw, dh) = default_size(family);
         let w = m.get("width").and_then(int_of).unwrap_or(dw);
         let h = m.get("height").and_then(int_of).unwrap_or(dh);
-        let (w, h) = snap_size(w, h);
+        let (w, h) = snap_size_for(prompt_family(guide_name, family), w, h);
         out.insert("width".into(), json!(w));
         out.insert("height".into(), json!(h));
     }

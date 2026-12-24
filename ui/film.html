@@ -122,10 +122,10 @@
             <div id="comfyFields">
               <label>生成畫質<select id="genQuality"><option value="fast">快速 · 0.40 MP</option><option value="standard">標準 · 0.60 MP</option><option value="high">細緻 · 0.98 MP</option></select></label>
               <label>取樣器<select id="sampler"><option>res_multistep</option><option>euler</option><option>lcm</option></select></label>
-              <label><input id="selflift" type="checkbox" />SelfLift 兩段取樣（Euler）</label>
+              <label>取樣路線<select id="samplePath"><option value="direct">一般取樣</option><option value="lift">優先 SelfLift（缺件用一般）</option><option value="hq">高畫質二次放大（文生／一般參考）</option></select></label>
               <label><input id="speedup" type="checkbox" />INT8 與稀疏注意力</label>
             </div>
-            <label>取樣步數<input id="sampleSteps" type="number" min="4" max="16" /></label>
+            <label>取樣步數（二次放大時為首段）<input id="sampleSteps" type="number" min="4" max="16" /></label>
             <div id="loraBox">
               <div class="row"><label for="loraPick" style="margin:0">影片 LoRA</label><span class="space"></span><button id="loraRefresh" type="button">重新整理</button></div>
               <input type="search" id="filmLoraSearch" placeholder="搜尋影片 LoRA · 顯示前 120 筆" aria-label="搜尋影片 LoRA" />
@@ -185,9 +185,7 @@
           </details>
           <input type="file" id="picture" accept="image/png,image/jpeg,image/webp" hidden /><label for="seconds"
             >拍攝長度（秒）</label
-          ><input id="seconds" type="number" min="5" max="15" /><label
-            ><input id="accelerate" type="checkbox" checked />單鏡加速 · SelfLift ＋ 稀疏注意力</label
-          >
+          ><input id="seconds" type="number" min="5" max="15" />
         </div>
         <div id="editor">
           <label>來源範圍（幀，終點不含）</label>

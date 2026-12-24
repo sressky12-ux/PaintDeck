@@ -198,3 +198,12 @@ async fn clean_install_and_repair() {
     assert_eq!(inspect(&app).await[0]["status"], "partial");
     server.abort();
 }
+
+#[test]
+fn mini_recipe_does_not_request_unselected_defaults() {
+    let r = needs(&json!({"family":"mmimage","pack":"mmr_bf16_int8_pe"}));
+    assert_eq!(r.len(),4);
+    assert!(r.iter().any(|n|n.3.ends_with("pruned_bf16.safetensors")));
+    assert!(r.iter().any(|n|n.3==setup::capability::PE));
+    assert!(!r.iter().any(|n|n.3.contains("nvfp4") || n.3.ends_with("pruned_w4a8.safetensors")));
+}

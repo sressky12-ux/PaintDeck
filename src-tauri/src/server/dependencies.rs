@@ -14,6 +14,18 @@ fn needs(q: &Value) -> Vec<Need> {
             .unwrap_or(d)
             .to_owned()
     };
+    if let Some(route) = q["pack"].as_str().and_then(setup::capability::recipe) {
+        return route.files.iter().filter_map(|path| {
+            let (kind, file) = path.split_once('/')?;
+            let (node, field, dir) = match kind {
+                "diffusion_models" => ("UNETLoader", "unet_name", "diffusion_models"),
+                "text_encoders" => ("CLIPLoader", "clip_name", "text_encoders"),
+                "vae" => ("VAELoader", "vae_name", "vae"),
+                _ => return None,
+            };
+            Some((node, field, dir, file.to_owned()))
+        }).collect();
+    }
     let mut needs = Vec::new();
     if let Some(name) = q["upscaler"].as_str().filter(|s| !s.is_empty()) {
         if let Some(kind) = name.strip_prefix("steppe:") {
@@ -55,7 +67,12 @@ fn needs(q: &Value) -> Vec<Need> {
             ("", MOSS_VAE)
         }
         "moss" => (MOSS_TE, MOSS_VAE),
-        "mmimage" => (h3::TE, MMIMG_VAE),
+        "mmimage" => {
+            if let Some(pe) = q["mm_pe"].as_str().filter(|p| !p.is_empty()) {
+                needs.push(("CLIPLoader", "clip_name", "text_encoders", pe.to_owned()));
+            }
+            (h3::TE, MMIMG_VAE)
+        },
         "h3" => {
             needs.push(("VAELoader", "vae_name", "vae", h3::AVAE.to_owned()));
             (h3::TE, h3::VAE)
@@ -235,6 +252,7 @@ pub async fn check(State(app): State<Shared>, Body(q): Body) -> ApiResult {
             "lite_anima"
                 | "lite_krea"
                 | "lite_qwen"
+                | "moss_v4" | "moss_cut" | "h3_hq"
                 | "lite_moss4"
                 | "lite_moss9"
                 | "lite_h3"
@@ -262,6 +280,26 @@ pub async fn check(State(app): State<Shared>, Body(q): Body) -> ApiResult {
     }
     let mut rows = vec![];
     let mut node_issues = vec![];
+    if q["moss_v4"]==true || q["pack"]=="moss_v4" {
+        let node=app.comfy.object_info("SnapRefMoss").await;
+        let status=match node {
+            Ok(v) if crate::graphs::moss_v4_available(&v) => None,
+            Ok(_)=>Some("version"),
+            Err(_)=>Some("node"),
+        };
+        if let Some(status)=status {node_issues.push(json!({"rel":"nodes/SnapRefMoss","node":"SnapRefMoss","status":status}));}
+    }
+    if q["pack"]=="moss_cut" {
+        let status=app.comfy.get("/snapref_moss/status").await.unwrap_or(Value::Null);
+        for key in ["onnxruntime","model"] {
+            if status["matting"][key]!=true {
+                node_issues.push(json!({"rel":format!("matting/{key}"),"status":if status["matting"][key].is_boolean(){"matting"}else{"unknown"}}));
+            }
+        }
+    }
+    if q["pack"]=="h3_hq" && app.comfy.object_info("MinimaxH3LatentUpscaler3D").await.is_err() {
+        node_issues.push(json!({"rel":"nodes/MinimaxH3LatentUpscaler3D","status":"h3hq"}));
+    }
     for node in required_nodes {
         if app.comfy.object_info(node).await.is_err() {
             node_issues.push(json!({"rel":format!("nodes/{node}"),"status":"node","node":node}));

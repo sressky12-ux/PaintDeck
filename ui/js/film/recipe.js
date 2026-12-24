@@ -2,7 +2,7 @@ import { compose } from "./beats.js";
 import { checkRefs, enabledRefs, motionCount, resolveMentions } from "./continuity.js";
 
 export const sizes = ["864x480","960x544","1344x768","1920x1088","352x608","448x800","608x352","800x448","640x480","480x640","512x512"];
-export const defaults = { engine:"comfy", size:"960x544", quality:"fast", steps:8, spark:true, budget:5500, sampler:"res_multistep", selflift:true, speedup:true, loras:[] };
+export const defaults = { engine:"comfy", size:"960x544", quality:"fast", steps:8, spark:true, budget:5500, sampler:"res_multistep", two_pass:false, selflift:true, speedup:true, loras:[] };
 export function normalizeLoras(list) {
   if (list == null) return [];
   if (!Array.isArray(list) || list.length > 8) throw Error("影片 LoRA 最多 8 顆");
@@ -20,11 +20,14 @@ export function normalizeLoras(list) {
 }
 export function settings(s) {
   const p = {...defaults,...s.setup};
+  // 舊版的總加速鍵關閉時，兩個子選項即使勾著也沒有生效。
+  if (p.accelerate === false) { p.selflift=false; p.speedup=false; }
+  delete p.accelerate;
   p.loras = normalizeLoras(p.loras);
   if (!["comfy","tela"].includes(p.engine) || !sizes.includes(p.size) ||
       !["fast","standard","high"].includes(p.quality) || !["res_multistep","euler","lcm"].includes(p.sampler) ||
       !Number.isInteger(p.steps) || p.steps<4 || p.steps>16 || !Number.isInteger(p.budget) || p.budget<3000 || p.budget>24000 ||
-      [p.selflift,p.speedup,p.spark].some(x=>typeof x!=="boolean")) throw Error("鏡頭設定無效，請檢查引擎、步數及顯存");
+      [p.selflift,p.two_pass,p.speedup,p.spark].some(x=>typeof x!=="boolean")) throw Error("鏡頭設定無效，請檢查引擎、步數及顯存");
   return p;
 }
 export function telaLength(total,motion) {

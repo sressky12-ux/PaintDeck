@@ -1268,15 +1268,14 @@ async fn mixdesk_page_served() {
 
 #[tokio::test]
 async fn mixdesk_inspect_and_apply_roundtrip() {
-    // 要真的 mixdesk（這台電腦才有）；沒有就跳過
-    let dir = std::path::PathBuf::from(r"D:\AI\tools\mixdesk");
-    if !dir.join(".venv").join("Scripts").join("mixdesk.exe").is_file() {
-        return;
-    }
-    let songs = dir.join("songs").join("_route_test");
-    let _ = std::fs::remove_dir_all(&songs);
-    std::fs::create_dir_all(&songs).unwrap();
-    let song = songs.join("小克 測試.yaml");
+    // 僅針對明確指定的混音台測試副本；不清除共用的 songs/_route_test。
+    let Some(test_root) = std::env::var_os("PAINTDECK_TEST_MIXDESK") else { return };
+    let dir = std::path::PathBuf::from(test_root);
+    assert!(dir.is_absolute() && dir.join(".venv/Scripts/mixdesk.exe").is_file());
+    let root = dir.join("songs");
+    std::fs::create_dir_all(&root).unwrap();
+    let tmp = tempfile::Builder::new().prefix("route_test_").tempdir_in(&root).unwrap();
+    let song = tmp.path().join("小克 測試.yaml");
     std::fs::copy(dir.join("examples").join("tiny.yaml"), &song).unwrap();
     let base = mixdesk_station("mixdesk_roundtrip", &dir).await;
     let q = format!("/api/mixdesk/song?path={}", urlenc(song.to_str().unwrap()));
@@ -1293,7 +1292,6 @@ async fn mixdesk_inspect_and_apply_roundtrip() {
     assert!(r["error"].as_str().unwrap().contains("被改過"), "{r}");
     let (_, list) = get_json(&base, "/api/mixdesk/songs").await;
     assert!(list["songs"].as_array().unwrap().iter().any(|s| s["name"] == "小克 測試"), "{list}");
-    let _ = std::fs::remove_dir_all(&songs);
 }
 
 fn urlenc(s: &str) -> String {

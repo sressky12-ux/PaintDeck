@@ -127,6 +127,7 @@
       <div id="turboRow"><span class="sub">加速 LoRA（只有非 turbo 模型需要）</span><select id="turboLora"><option value="">不使用（30 步、品質優先）</option></select></div>
       <label class="check" id="mossFastRow" hidden><input type="checkbox" id="mossFast"> MOSS 快速：自動掛加速 LoRA 0.35、步數改 10（一張約 16 秒，原本約 40 秒）</label>
       <label class="check" id="mossDebandRow" hidden title="MOSS-Image SFT 在天空、漸層、霧、大片單色的地方容易出現直條色帶；勾了自動掛去色帶修正（把第 37～41 層換回 Base 的權重，強度 1.0）"><input type="checkbox" id="mossDeband"> MOSS 去色帶：天空、漸層不出直條紋（SFT 模型用）</label>
+      <label class="check" id="mossCacheRow" hidden title="僅支援的取樣路線會啟用。關閉可比較細節，速度可能較慢。"><input type="checkbox" id="mossCache" checked>LazyCache 快取（可能改變細節）</label>
       <div id="mossTeRow" hidden title="MOSS 用來讀提示詞的語言模型。4B 是社群做的省記憶體版（Qwen3.5-4B＋轉接器），記憶體少的電腦用；同一個種子畫出來會跟 9B 有點不一樣"><span class="sub">MOSS 文字編碼器</span><select id="mossTe"><option value="9b">9B（原版，最準）</option><option value="4b">4B（省記憶體）</option></select></div>
       <label class="check" id="mossEditRow" hidden title="提示詞寫要怎麼改（例如「把外套改成紅色，其他不變」）。要掛 MOSS 編輯 LoRA：預設的 chinoll Moss-Image-Edit 會自動掛上，Civitai 的編輯 LoRA 也能用"><input type="checkbox" id="mossEdit"> 照指令改圖：輸入圖當參考，照提示詞改（MOSS 編輯 LoRA，重繪固定 1）</label>
       <details class="studio-info sm"><summary>模型建議與限制</summary><div class="muted sm" id="modelHint"></div></details>
@@ -154,9 +155,9 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p><strong>安裝與補件</strong>：看作品挑模型，生圖前檢查缺少的元件，再按需補裝。</p>
-        <p><strong>ComfyUI 版本管理</strong>：可下載官方新版試用、切回舊版，並檢查選用的加速工具。</p>
-        <p><strong>顯存管理</strong>：可在系統面板釋放未使用的顯示記憶體。</p>
+        <p><strong>安裝與補件</strong>：MiniMax 圖片按主模型和編碼器選擇，已有及共用檔只計一次。Triton 改為選配。</p>
+        <p><strong>圖片生成</strong>：一張圖就能選參考或重繪。支援 SnapRef v4、MOSS 快取切換和助手自訂尺寸。</p>
+        <p><strong>影音工作台</strong>：取樣路線整合為單一選單，支援高畫質二次放大。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -196,7 +197,7 @@
       </div>
       <div class="ref-method">
         <label for="refMethod">單張</label>
-        <select id="refMethod"><option value="auto">重繪原圖</option><option value="snap">參考特徵</option></select>
+        <select id="refMethod"><option value="auto">重繪原圖</option><option value="snap">參考特徵（SnapRef）</option></select>
         <span id="refEngine"></span>
       </div>
       <div id="refModeHint" class="muted sm" role="status"></div>
@@ -214,19 +215,23 @@
           <button class="chip" data-snap="char" type="button">只要角色</button>
           <button class="chip" data-snap="style" type="button">只要畫風</button>
         </div>
-        <label id="snapDuoRow" hidden><input type="checkbox" id="snapDuo">雙角色 · 每人一張角色圖</label>
+        <label id="snapDuoRow" hidden><input type="checkbox" id="snapDuo"><span id="snapDuoLabel">雙角色 · 每人一張角色圖</span></label>
+        <div id="mossBranch" hidden>
+          <label>角色強度<input id="mossCharacter" type="range" min="0" max="2" step="0.05"><output id="mossCharacterOut"></output></label>
+          <label>畫風強度<input id="mossStyle" type="range" min="0" max="2" step="0.05"><output id="mossStyleOut"></output></label>
+        </div>
         <label id="snapMossRow" hidden>整體強度<input type="range" min="0" max="2" step="0.05" id="snapMossStrength"><output id="snapMossOut"></output></label>
         <label>細節保留 <input id="snapFidelity" type="range" min="0" max="1" step="0.05" value="1"><output id="snapFidelityOut">1</output></label>
         <p class="muted sm">1 照參考圖的細節；越低越照提示詞自由發揮。提示詞只寫場景和動作，角色長相交給參考圖。</p>
       </div>
       <div id="refMultiExtra">
-        <div class="muted sm">1 張圖走單圖改圖；放 2 張以上自動切換成多圖參考（輸出尺寸照第 1 張，選「底圖」會排到第 1 張）。點圖上的 <code id="refTagHint">&lt;image1&gt;</code> 可插進提示詞；拖曳卡片可換順序。也可以直接 Ctrl+V 貼上。</div>
+        <div class="muted sm">單張可選重繪或參考（工作流需支援對應模式）；兩種模式都有時，放 2 張以上自動切換成多圖參考（輸出尺寸照第 1 張，選「底圖」會排到第 1 張）。點圖上的 <code id="refTagHint">&lt;image1&gt;</code> 可插進提示詞；拖曳卡片可換順序。也可以直接 Ctrl+V 貼上。</div>
         <span class="sub">多圖範本（會設好角色並寫好提示詞）</span>
         <div class="chips" id="refTemplates"></div>
         <div class="row gap wrap">
           <button class="akey sm" id="refCompose" type="button" title="照每張圖選的角色，寫出一段指令到提示詞">依角色自動寫提示詞</button>
           <span class="sub inline">參考圖清晰度</span>
-          <select id="refPixels" class="sm" title="第 2 張以後的參考圖縮到多大；越大越清楚、越慢">
+          <select id="refPixels" class="sm" title="Qwen 參考圖的解析度。自動尺寸從第 2 張起生效，固定尺寸也套用第 1 張。">
             <option value="262144">低（最快）</option><option value="524288" selected>中</option><option value="1048576">高（較慢）</option>
           </select>
         </div>
@@ -533,6 +538,11 @@
         <div id="ctrlMossRow" hidden><label class="check inline"><input type="checkbox" id="ctrlMossDepth" checked> 照深度（姿勢、前後位置）</label>
           <label class="check inline"><input type="checkbox" id="ctrlMossColor" checked> 照色塊（每個東西放哪裡）</label>
           <div class="muted sm">MOSS 照參考圖的姿勢和構圖從頭畫，內容照提示詞。照片類參考圖結束點用 1；3D 人偶這種合成圖用 0.5 比較不會畫成人偶</div></div>
+        <div id="ctrlStack" hidden>
+          <button class="akey sm" type="button" id="ctrlKeep">＋ 疊加目前這一路</button>
+          <div class="muted sm">先設定控制圖與強度，加入後可換下一張。取消構圖控制可整組暫停。</div>
+          <div id="ctrlSaved"></div>
+        </div>
         <div class="drop small" id="ctrlDrop"><img id="ctrlImg" alt=""><div class="drop-hint">控制圖：拖曳或<button class="link" id="ctrlPick" type="button">選擇檔案</button>、<button class="link" id="ctrlSketch" type="button">自己畫草圖</button>（留空＝用輸入圖）</div></div>
       </details>
       <details class="fold sw" id="detailBox">
@@ -1383,6 +1393,14 @@
         <section class="box">
           <label>生圖設定</label>
           <div class="muted sm" id="agBaseInfo">還沒設定</div>
+          <div class="ag-base" id="agCanvas">
+            <label class="check"><input type="checkbox" id="agFixed" style="flex:none;width:16px;min-width:16px;height:16px"> 固定生圖尺寸</label>
+            <div class="ag-base-row" id="agDimensions" hidden>
+              <label>寬<input id="agWidth" type="number" min="256" max="2048" step="1" value="1024"></label>
+              <label>高<input id="agHeight" type="number" min="256" max="2048" step="1" value="1024"></label>
+            </div>
+            <small class="muted" id="agSizeNote" role="status"></small>
+          </div>
           <div class="ag-positive">
             <div class="ag-pos-head"><label for="agPositive">正面提示詞</label><span id="agSaved" class="muted sm" role="status"></span>
               <select class="sm" id="agPosMode" aria-label="手寫詞使用方式">

@@ -75,11 +75,50 @@ fn guide_lists_real_tools_without_losing_earlier_requests() {
 
 #[test]
 fn sizes_snap() {
-    assert_eq!(snap_size(832, 1248), (832, 1248));
-    assert_eq!(snap_size(1000, 1000), (992, 992));
-    assert_eq!(snap_size(100, 5000), (512, 1664));
-    let (w, h) = snap_size(1664, 1664);
-    assert!(w * h <= 1024 * 1536 + 1 && w % 32 == 0 && h % 32 == 0);
+    assert_eq!(snap_size_for(ANIMA, 1280, 720), (1280, 720));
+    assert_eq!(snap_size_for(MOSS, 1920, 1080), (1920, 1088));
+    assert_eq!(snap_size_for(QWEN21, 832, 1248), (832, 1248));
+    assert_eq!(snap_size_for(MMIMG, 100, 5000), (256, 2048));
+    assert_eq!(snap_size_for(ANIMA, 2048, 2048), (2048, 2048));
+}
+
+#[test]
+fn canvas_override_and_auto() {
+    let auto = clean_settings(&json!({}));
+    let fixed = clean_settings(&json!({"canvas":{"width":1536,"height":1536}}));
+    let initial = || json!({"width":832,"height":1216}).as_object().unwrap().clone();
+    let mut a = initial();
+    apply_canvas(&mut a, &auto, ANIMA, "原圖 1024x1024，尺寸 1280×720");
+    assert_eq!((&a["width"], &a["height"]), (&json!(1280), &json!(720)));
+    assert_eq!(a["fixed_canvas"], true);
+    apply_canvas(&mut a, &fixed, ANIMA, "尺寸 768x768");
+    assert_eq!(a["width"], 1536);
+    assert_eq!(a["height"], 1536);
+    let mut a = initial();
+    apply_canvas(&mut a, &auto, MOSS, "原圖 640x640，改背景");
+    assert_eq!(a, initial());
+    assert!(clean_settings(&json!({"canvas":{"width":1024}}))["canvas"].is_null());
+    let mut v = Map::new();
+    apply_canvas(&mut v, &fixed, MOSS, "");
+    assert!(v.is_empty());
+}
+
+#[test]
+fn canvas_from_generate_and_prompt_card() {
+    let c = Check { family: ANIMA, refs_mode: "one", ask: "尺寸 1280×720", ..check(&[], None, &[], false, 1) };
+    let raw = r#"{"action":"generate","prompt":"An orange cat in a garden","width":832,"height":1216}"#;
+    let mut a = parse_action_for(raw, &c, true).unwrap();
+    apply_canvas(&mut a, &clean_settings(&json!({})), c.family, c.ask);
+    a.insert("model".into(), json!("anima-turbo-v1.1.safetensors"));
+    a.insert("family".into(), json!(ANIMA));
+    a.insert("mode".into(), json!("txt2img"));
+    let (_, meta) = crate::graphs::build(&Value::Object(a), std::path::Path::new("."), 0).unwrap();
+    assert_eq!((meta["width"].as_i64(), meta["height"].as_i64()), (Some(1280), Some(720)));
+    let card = r#"{"action":"prompt","prompt":"An orange cat in a garden","width":1536,"height":1536}"#;
+    let mut p = parse_prompt_for(card, MOSS, "moss", true).unwrap();
+    assert_eq!(p["width"], 1536);
+    apply_canvas(&mut p, &json!({"canvas":{"width":1280,"height":720}}), QWEN21, "");
+    assert_eq!((p["width"].as_i64(), p["height"].as_i64()), (Some(1280), Some(704)));
 }
 
 #[test]

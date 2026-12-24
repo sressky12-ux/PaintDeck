@@ -17,6 +17,13 @@ use crate::pyrandom::PyRandom;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
+/// 生成頁、外掛偵測與安裝提示必須同意目前節點可接收哪些 v4 參數。
+pub(crate) fn moss_v4_available(node: &Value) -> bool {
+    let opts = &node["input"]["optional"];
+    ["mode", "character_strength", "style_strength", "style_share", "multi_character",
+     "mix_roles", "reference_8"].iter().all(|key| opts[*key].is_array())
+}
+
 pub const CLIP: &str = "qwen_3_06b_base.safetensors";
 pub const VAE: &str = "qwen_image_vae.safetensors";
 pub const TURBO_LORA: &str = "anima-turbo-lora-v0.2.safetensors";
@@ -423,6 +430,7 @@ pub use edits::{BG_MODEL, DETECT_MAX, HEAD_PROMPT, MOSS_CONTROL_LORA, POSE_CONTR
 pub(crate) use edits::image_size;
 mod build;
 pub use build::build;
+pub(crate) use build::build_for_submit;
 
 #[cfg(test)]
 mod tests;

@@ -17,6 +17,7 @@ pub struct Graph {
     pub(super) moss_4b: bool,
     /// MiniMax H3 Image 指定文字編碼器（params.mm_te，空白用 crate::h3::TE）
     pub(super) mm_te: Option<String>,
+    pub(super) fixed_input: bool,
     /// 生成頁選的模型的家族（switch_family 不會改它）：使用者指定的 VAE、shift 只套在這個家族上，
     /// 一鍵脫衣這種中途換家族的流程，換過去的那段照各家族預設
     pub(super) home: String,
@@ -35,6 +36,7 @@ impl Graph {
             vae: None,
             moss_4b: false,
             mm_te: None,
+            fixed_input: false,
             home: family.into(),
             vae_name: None,
         }
@@ -236,7 +238,7 @@ pub(super) type Lllite = (&'static str, Ref, Option<Ref>, f64, f64, f64);
 /// MOSS 角色參考轉接器 SnapRef-Moss PRE1（社群 Apache-2.0，繪匣附帶節點 resources\extras\ComfyUI-SnapRef-Moss；
 /// 2026-12-08 實測 MOSS Base int8 也能用）。走多圖參考模式，跟 Anima 的 SnapRefSimple 共用 refs／snapref 欄位
 pub const SNAPREF_MOSS_ADAPTER: &str = "snapref_moss_v1_pre1_fp8.safetensors";
-pub const SNAPREF_MOSS_MAX: usize = 4;
+pub const SNAPREF_MOSS_MAX: usize = 8;
 
 /// 多圖參考＋MOSS：refs 前 4 張（strength＝各張權重 0～2）、snapref.fidelity（0～1）、snapref.adapter；
 /// 不是這種情況或沒圖＝None
@@ -254,6 +256,17 @@ pub(super) fn moss_snapref(p: &Value) -> Option<Value> {
     let cfg = &p["snapref"];
     let mut kw = json!({"adapter": s(cfg.get("adapter"), SNAPREF_MOSS_ADAPTER), "strength": f(cfg.get("strength"), 1.0).clamp(0.0, 2.0),
                         "fidelity": f(cfg.get("fidelity"), 1.0).clamp(0.0, 1.0)});
+    if kw["adapter"].as_str().unwrap_or("").to_lowercase().contains("snapref_moss_v4") {
+        let mode=cfg["mode"].as_str().unwrap_or("cs");
+        kw["mode"]=json!(match mode {"char"=>"Character","style"=>"Style","mix"=>"Mix",_=>"Character & Style"});
+        kw["style_share"]=json!(-1.0);
+        for key in ["character_strength","style_strength"] {kw[key]=json!(f(cfg.get(key),1.0));}
+        kw["multi_character"]=json!(cfg["two_characters"]==true);
+        if mode=="mix" {
+            let roles:Vec<_>=p["refs"].as_array()?.iter().enumerate().map(|(i,r)|r["snap_role"].as_str().unwrap_or(if i==0{"char"}else{"style"})).collect();
+            kw["mix_roles"]=json!(roles.join(","));
+        }
+    }
     for (i, (img, w)) in refs.into_iter().enumerate() {
         kw[format!("reference_{}", i + 1)] = json!(img);
         kw[format!("weight_{}", i + 1)] = json!(w);

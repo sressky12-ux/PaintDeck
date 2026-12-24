@@ -880,6 +880,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             match parsed {
                 Ok(mut action) => {
                     if action.get("action").is_some_and(|v| v == "prompt") {
+                        ag::apply_canvas(&mut action, &st, ag::prompt_family(guide, family), &ask);
                         let text = action.get("prompt").map(tx).unwrap_or_default();
                         let refs: Vec<_> = fixed.iter().collect();
                         let final_text = ag::prompt::compose(&st, &text, &refs);
@@ -956,7 +957,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
             ask: &ask,
             calls_left: at::MAX_CALLS - ag::calls_used(&events),
         };
-        let action = match ag::parse_action_for(&content, &check, brief) {
+        let mut action = match ag::parse_action_for(&content, &check, brief) {
             Ok(a) => {
                 if cfg!(debug_assertions) {
                     eprintln!("生圖助手 {id} 原文：{}", content.chars().take(800).collect::<String>());
@@ -995,6 +996,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
         match kind.as_str() {
             "generate" | "call" if review_only => return Err("看圖模式不會執行生圖或工具，請重新要求評圖".into()),
             "generate" => {
+                ag::apply_canvas(&mut action, &st, family, &ask);
                 let round = events.iter().filter(|e| ag::ev_kind(e) == "result").count() as i64 + 1;
                 // 實際送去畫的提示詞和模型回覆分開存，供介面比對。
                 let chosen: Vec<LoraInfo> = action["loras"]
@@ -1048,12 +1050,13 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                     .flatten()
                     .filter_map(|n| uall.iter().find(|i| i["n"] == *n).cloned())
                     .collect();
+                let fixed_canvas = action.get("fixed_canvas").and_then(Value::as_bool).unwrap_or(false);
                 if !chosen_refs.is_empty() {
                     if refs_mode == "one" {
                         q.insert("mode".into(), json!("img2img"));
                         q.insert("init_image".into(), chosen_refs[0]["name"].clone());
                         q.insert("denoise".into(), action["denoise"].clone());
-                        q.insert("size_mode".into(), json!("auto"));
+                        q.insert("size_mode".into(), json!(if fixed_canvas { "fixed" } else { "auto" }));
                     } else {
                         let list: Vec<Value> = chosen_refs
                             .iter()
@@ -1063,7 +1066,7 @@ async fn run(app: &Shared, id: &str, token: &CancellationToken) -> Step {
                         q.insert("mode".into(), json!("multiref"));
                         q.insert("refs".into(), json!(list));
                         // 改一張圖：跟著原圖比例（不然正方形會把構圖裁掉）；合成多張：照它給的長寬
-                        q.insert("size_mode".into(), json!(if list.len() == 1 { "auto" } else { "fixed" }));
+                        q.insert("size_mode".into(), json!(if list.len() == 1 && !fixed_canvas { "auto" } else { "fixed" }));
                         q.insert("pixels".into(), json!(1024 * 1024));
                     }
                 }

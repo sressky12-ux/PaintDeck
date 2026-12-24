@@ -111,6 +111,12 @@ pub async fn status(
         None
     };
     let online = app.comfy.live().online;
+    let matting=if online && audit.is_some(){
+        app.comfy.get("/snapref_moss/status").await.ok().map(|v|{
+            let m=&v["matting"];
+            json!({"onnxruntime":m["onnxruntime"].as_bool(),"model":m["model"].as_bool()})
+        })
+    } else {None};
     let (steppe, artist_mixer) = tokio::join!(
         one_status(&app, &STEPPE, online),
         one_status(&app, &ARTIST_MIXER, online),
@@ -118,7 +124,7 @@ pub async fn status(
     ok(json!({
         "online": online,
         "remote": app.comfy.is_remote(),
-        "audit":audit,
+        "audit":audit,"matting":matting,
         "steppe": steppe,
         "artist_mixer": artist_mixer,
     }))
@@ -238,6 +244,7 @@ fn feature_status(info: &Value) -> Value {
         "core":all(&["UNETLoader","CLIPLoader","VAELoader","KSampler","SaveImage"]),
         "anima":all(&["AnimaLLLiteApply","ModelPatchLoader","SnapRefSimple"]),
         "moss":all(&["MOSSImageControl","TextEncodeMOSSImageEdit","SnapRefMoss"]),
+        "moss_v4":crate::graphs::moss_v4_available(&info["SnapRefMoss"]),
         "moss4":all(&["AnimaMOSS4BCLIPLoader"]),
         "qwen":all(&["TextEncodeQwenImage21","ZImageFunControlnet"]),
         "pose":all(&["SDPoseKeypointExtractor","SDPoseDrawKeypoints","SAM3_Detect"]),
@@ -269,7 +276,8 @@ mod tests {
         );
         assert_eq!(r["moss"], false);
         assert_eq!(r["h3image"], true);
-        assert_eq!(r.as_object().unwrap().len(), 18);
+        assert_eq!(r.as_object().unwrap().len(), 19);
+        assert_eq!(r["moss_v4"],false);
         assert_eq!(r["h3weight"], false);
         let r = feature_status(
             &json!({"MinimaxH3LatentUpscaler3D":{"input":{"required":{"model_name":["COMBO",{"options":[crate::h3::UPSCALER]}]}}}}),

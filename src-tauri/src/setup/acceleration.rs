@@ -4,7 +4,12 @@ use std::process::{Command, Stdio};
 const SCRIPT: &str = include_str!("../../../resources/extras/paintdeck_accel.py");
 
 pub(super) fn ensure(layout: &ComfyLayout, cuda: bool) -> Result<Vec<String>, String> {
+    ensure_options(layout,cuda,false)
+}
+
+pub(super) fn ensure_options(layout:&ComfyLayout,cuda:bool,matting:bool)->Result<Vec<String>,String> {
     let mut cmd = Command::new(&layout.python);
+    if matting { cmd.env("PAINTDECK_ONNX","1"); } else { cmd.env_remove("PAINTDECK_ONNX"); }
     cmd.args(["-s", "-c", SCRIPT])
         .current_dir(&layout.cwd)
         .env("PYTHONUTF8", "1")

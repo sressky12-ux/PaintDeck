@@ -608,11 +608,18 @@ fn bundled_nodes_install_in_empty_root(){
 fn starter_manifests() {
     let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
     let files = manifest(&res, "full");
-    for (id, count) in [("lite_anima",11), ("lite_krea",3), ("lite_qwen",4), ("lite_moss4",8), ("lite_moss9",7), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
+    for (id, count) in [("lite_anima",11), ("lite_krea",3), ("lite_qwen",4), ("lite_moss4",9), ("lite_moss9",8), ("moss_v4",4), ("moss_cut",1), ("h3_hq",1), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
         assert_eq!(packs_from(&json!({"packs":[id]})).unwrap(), [id]);
         let picked: Vec<_> = files.iter().filter(|m| in_pack(&m.rel,id)).collect();
         assert_eq!(picked.len(), count, "{id}");
         assert!(picked.iter().all(|m| m.url.is_some() && m.sha256.is_some()), "{id}");
+    }
+    for pack in ["moss","lite_moss4","lite_moss9"] {
+        assert!(in_pack("geometry_estimation/depth_anything_3_mono_large.safetensors",pack));
+        assert!(!in_pack("snapref_moss/snapref_moss_v4_fp8.safetensors",pack));
+    }
+    for rel in ["snapref_moss/snapref_moss_v4_fp8.safetensors","diffusion_models/moss_image_base_int8_convrot.safetensors","vae/flux2-vae.safetensors","text_encoders/qwen3.5_9b_w4a8_gptq.safetensors"] {
+        assert!(in_pack(rel,"moss_v4"));
     }
     assert!(!in_pack("text_encoders/qwen3.5_9b_w4a8_gptq.safetensors","lite_moss4"));
 }

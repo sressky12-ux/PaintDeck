@@ -425,8 +425,8 @@ pub(super) fn analyze_snapref(graph: &Value, m: &Nodes, ids: &[String]) -> R<Opt
     let marked: Vec<_> = ids.iter().filter(|id| title(m.get(*id)).contains(SNAPREF)).collect();
     let has_ref_marks = ids.iter().any(|id| !ref_marks(title(m.get(id))).is_empty());
     for id in &marked {
-        if class(m.get(*id)) != SNAPREF_CLASS {
-            return Err(format!("節點 #{}「{}」標了 {SNAPREF}，這個標記只能用在 SnapRefSimple", id, label(m.get(*id))));
+        if !matches!(class(m.get(*id)), SNAPREF_CLASS | "SnapRefMoss") {
+            return Err(format!("節點 #{}「{}」標了 {SNAPREF}，這個標記只能用在 SnapRefSimple 或 SnapRefMoss", id, label(m.get(*id))));
         }
     }
     let id = match marked.as_slice() {
@@ -443,11 +443,12 @@ pub(super) fn analyze_snapref(graph: &Value, m: &Nodes, ids: &[String]) -> R<Opt
         _ => return Err(format!("有多個節點標了 {SNAPREF}（#{}），只能標一顆 SnapRefSimple", marked.iter().map(|id| id.as_str()).collect::<Vec<_>>().join("、#"))),
     };
 
+    let moss = class(m.get(id)) == "SnapRefMoss";
     let mut slots = vec![];
     for n in 1..=SNAPREF_MAX_SLOTS {
-        let suffix = if n == 1 { String::new() } else { format!("_{n}") };
+        let suffix = if n == 1 && !moss { String::new() } else { format!("_{n}") };
         let reference = format!("reference{suffix}");
-        let strength = format!("strength{suffix}");
+        let strength = if moss { format!("weight_{n}") } else { format!("strength{suffix}") };
         let check = |key: &str, valid: fn(&Value) -> bool, kind: &str| -> R<()> {
             if let Some(v) = input(m, id, key) {
                 if is_link(v) {

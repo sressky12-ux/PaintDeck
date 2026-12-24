@@ -516,12 +516,70 @@ function renderCheck() {
 
 // ---------------------------------------------------------------- 3. 模型（功能包打勾自選；每一包的內容在 setup.rs 的 PACKS）
 // 已經齊全的包固定打勾、不能取消（取消也不會刪檔）。勾了要「先有」別包的，那包跟著勾；取消一包，靠它的也跟著取消
-const packDone = (p) => !p.missing.missing && p.tool;
+const packDone = (p) => p.id !== "moss_cut" && !p.missing.missing && p.tool;
 const wanted = (p) => packDone(p) || pick.packs.has(p.id);
+
+
+// Only the server owns model paths. The wizard persists one whitelisted recipe ID.
+function miniRecipes(check) {
+  return check.packs.find(p => p.id==="mmimage")?.recipes || [];
+}
+function planPacks(check) {
+  return check.packs.concat(miniRecipes(check));
+}
+function isMini(id) {
+  return ["lite_h3image","mmimage","mmimage_hq"].includes(id) || id.startsWith("mmr_");
+}
+function chooseMini(picked, id) {
+  for (const k of picked) if (isMini(k)) picked.delete(k);
+  if (id==="mmimage_hq") picked.add("mmimage");
+  if (id) picked.add(id);
+}
+function miniPanel(check, picked, lite, reviewing) {
+  const root=F("miniPanel"), recipes=miniRecipes(check);
+  if (!root) return;
+  root.hidden=lite || reviewing || !recipes.length;
+  if (root.hidden) return;
+  const basic=check.packs.find(p=>p.id==="mmimage"), hq=check.packs.find(p=>p.id==="mmimage_hq");
+  const current=recipes.find(r=>picked.has(r.id));
+  const active=!!current || [...picked].some(isMini);
+  const mode=!active?"":picked.has("mmimage_hq")?"offline":picked.has("lite_h3image")?"lite":"custom";
+  const route=current || recipes[0], opt=route.recipe;
+  const select=(id, choices, value)=>'<select id="'+id+'">'+choices.map(([key,text])=>'<option value="'+esc(key)+'"'+(key===value?' selected':'')+'>'+esc(text)+'</option>').join("")+'</select>';
+  const options=[["","不安裝"],["custom","依配方補件"],["offline","完整離線套組"]];
+  if(mode==="lite") options.push(["lite","沿用輕鬆模式選擇"]);
+  const cost=ids=>{
+    const all=new Set([...picked].filter(k=>!isMini(k)));
+    const sum=set=>selectedPacks(check,set).reduce((n,x)=>n+x.missing.bytes,0);
+    return sum(new Set([...all,...ids]))-sum(all);
+  };
+  const full=cost([basic.id,hq.id]), extra=cost(mode==="offline"?[basic.id,hq.id]:[route.id]);
+  const choices=(k)=>[...new Set(recipes.map(r=>r.recipe[k]))].map(v=>[v,v.toUpperCase()]);
+  const files=mode==="offline"?[basic,hq]:[route];
+  const parts=files.flatMap(p=>p.missing.parts||[]);
+  const saved=full-extra;
+  root.innerHTML=`<div class="miniHead"><b>MiniMax H3 Image · 圖片生成</b><label>安裝方式 ${select("miniMode",options,mode)}</label></div>
+    ${mode==="custom"?`<div class="miniChoices">
+      <label>主模型 ${select("miniModel",choices("model"),opt.model)}</label>
+      <label>文字編碼器 ${select("miniEncoder",choices("encoder"),opt.encoder)}</label>
+      <label class="opt"><input type="checkbox" id="miniPe" ${opt.pe?"checked":""}>27B 提示詞擴寫器</label></div>`:""}
+    <div class="sm" aria-live="polite">${active?`<b>${extra?"再下載 "+gb(extra):"不需額外下載"}</b>${saved>0?" · 比整套少 "+gb(saved):""}。`:"只裝會用到的精度，之後可以再補。"}
+    </div><div class="muted sm">${mode==="offline"?"含各精度主模型、兩種編碼器與擴寫器。":mode==="custom"?"W4A8 與 NVFP4 較省空間。高精度需要更多記憶體。":""}</div>
+    ${active&&parts.length?`<details class="sm"><summary>查看所需檔案（共用檔只計一次）</summary>${parts.map(([name,n])=>'<div translate="no">'+esc(name)+' · '+gb(n)+'</div>').join("")}</details>`:""}`;
+  root.onchange=e=>{
+    const mode=F("miniMode").value;
+    const selected=e.target.id==="miniMode"?route:recipes.find(r=>r.recipe.model===F("miniModel").value&&r.recipe.encoder===F("miniEncoder").value&&r.recipe.pe===F("miniPe").checked);
+    chooseMini(picked,mode==="offline"?hq.id:mode==="lite"?"lite_h3image":mode?selected.id:"");
+    renderModels();
+    F(e.target.id)?.focus({preventScroll:true});
+  };
+}
 
 function packLine(p) {
   // 模型檔齊了不代表能畫：ComfyUI 的程式沒有 MOSS 支援時（setup.rs moss_support），卡片上直接講（2026-10-30 有人因此一直重下模型）
-  const moss = p.id === "moss" && chk.comfy.moss_problem ? `<div class="st-err sm">⚠ ${esc(chk.comfy.moss_problem)}</div>` : "";
+  if (p.id==="moss_cut" && !p.missing.missing) return '<span class="sm">去背權重已在，仍可勾選檢查或補裝受管 Python 的 onnxruntime。</span>';
+  if (p.id==="h3_hq" && packDone(p)) return '<span class="sm">放大權重已在，請到環境健檢確認二次取樣節點。</span>';
+  const moss = ["moss","moss_v4"].includes(p.id) && chk.comfy.moss_problem ? `<div class="st-err sm">⚠ ${esc(chk.comfy.moss_problem)}</div>` : "";
   if (packDone(p)) return moss ? `<span class="st-ok">✓ 模型檔已經有了</span>${moss}` : `<span class="st-ok">✓ 已經有了</span>`;
   return packMissing(p) + moss;
 }
@@ -556,7 +614,7 @@ function renderModels() {
   // 只在首次進入時預選；改路徑、返回上頁或切換介面都沿用原選擇。
   const reuse = !!chk.data.valid;
   if (!pick.packs) {
-    const target = packs.find(p => p.id === requestedPack);
+    const target = [...packs,...miniRecipes(chk)].find(p => p.id === requestedPack);
     pick.lite = guided && !target;
     pick.packs = new Set(target ? [target.id, target.requires].filter(Boolean) : pick.lite&&!cpu ? ["lite_anima"] : []);
   }
@@ -585,7 +643,7 @@ function renderModels() {
       button.onclick=()=>{
         if(p.id.startsWith("lite_moss"))for(const id of pick.packs)if(id.startsWith("lite_moss"))pick.packs.delete(id);
         if(p.id.startsWith("lite_moss"))pick.small=p.id==="lite_moss4";
-        pick.packs.add(p.id);
+        if (isMini(p.id)) chooseMini(pick.packs,p.id); else pick.packs.add(p.id);
         renderModels();
       };
       line.append(button);
@@ -593,6 +651,12 @@ function renderModels() {
     }
   }
   renderStudio(cpu);
+  miniPanel(chk,pick.packs,pick.lite,review);
+  const accelOk = !isLinux() && chk.variant==="nvidia" && !chk.gpu.legacy && !pick.external && !pick.python;
+  if(!accelOk) pick.triton=false;
+  F("accelRow").hidden = !accelOk || (pick.lite && !pick.triton);
+  F("wantTriton").checked = !!pick.triton;
+  F("wantTriton").onchange=e=>{pick.triton=e.target.checked;renderModels();};
   F("modelOpts").hidden = !!pick.lite;
   const label = Object.fromEntries(packs.map((p) => [p.id, p.label]));
   const detail = (p) => {
@@ -606,7 +670,7 @@ function renderModels() {
   F("modelOpts").innerHTML = (cpu ? `<div class="warnbox">這台電腦沒有能用的顯示卡（ComfyUI 會用 CPU 跑）：生圖模型預設全不選，免得白下載好幾十 GB。想試試 CPU 畫圖可以自己勾，畫一張要好幾分鐘。</div>` : "") +
     ltxNote() + nineNote() +
     `<div class="lbl">基本版：三種畫風的生圖功能</div>` + packs.filter((p) => basic.includes(p.id)).map(row).join("") +
-    `<div class="lbl" style="margin-top:6px">其他功能與選配</div>` + packs.filter((p) => !basic.includes(p.id)).map(row).join("");
+    `<div class="lbl" style="margin-top:6px">其他功能與選配</div>` + packs.filter((p) => !basic.includes(p.id) && (!miniRecipes(chk).length || !isMini(p.id))).map(row).join("");
   if (F("ltxDel")) F("ltxDel").onclick = removeLtx;
   if (F("nineDel")) F("nineDel").onclick = removeNine;
   $$("#modelOpts input[data-pack]").forEach((c) => (c.onchange = () => {
@@ -625,7 +689,7 @@ function renderModels() {
   const ids = packs.filter((p) => !packDone(p)).map((p) => p.id);
   const now = ids.filter((id) => pick.packs.has(id)).sort().join();
   const sets = { basic: ids.filter((id) => basic.includes(id)), full: ids.filter(id => !packs.find(p => p.id === id).optional), none: [], anima: ids.filter((id) => id === "anima") };
-  const lit = pick.lite ? "lite" : [...pick.packs].some(k=>k.startsWith("lite_"))?"custom":ids.length ? ["basic", "full", "none", "anima"].find((k) => sets[k].sort().join() === now) : null;
+  const lit = pick.lite ? "lite" : [...pick.packs].some(k=>k.startsWith("lite_")||k.startsWith("mmr_"))?"custom":ids.length ? ["basic", "full", "none", "anima"].find((k) => sets[k].sort().join() === now) : null;
   $$("#packQuick [data-set]").forEach((b) => { const on = b.dataset.set === (lit || "custom"); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
   // 「全不選的話…」只在什麼都沒勾時顯示；Civitai 那句只跟自訂清單的 LoRA 有關，量身精簡不顯示
   F("packNote").hidden = !!pick.lite;
@@ -638,7 +702,7 @@ function renderModels() {
 function renderStudio(cpu){
   const small=pick.small??(!!scan.lite?.lite||!scan.lite?.vram_mb);
   const chosen=pick.packs;
-  const selected=chk.packs.filter(p=>chosen.has(p.id));
+  const selected=planPacks(chk).filter(p=>chosen.has(p.id));
   const cards=F("studioGallery"),summary=F("studioReview");
   F("advancedTools").hidden=guided||review;
   cards.hidden=!guided||review;
@@ -673,7 +737,8 @@ function renderStudio(cpu){
         pick.small=t.checked;
         chosen.delete(t.checked?"lite_moss9":"lite_moss4");
         chosen.add(t.checked?"lite_moss4":"lite_moss9");
-      }else if(t.checked)chosen.add(t.value);
+      }else if(t.checked&&isMini(t.value))chooseMini(chosen,t.value);
+      else if(t.checked)chosen.add(t.value);
       else chosen.delete(t.value);
       renderModels();
       cards.querySelector(t.id?"#mossChoice":'input[value="'+t.value+'"]')?.focus({preventScroll:true});
@@ -682,8 +747,9 @@ function renderStudio(cpu){
   if(review){
     const plan=buildPlan(chk,chosen);
     summary.innerHTML=`<div class="receipt"><h3>這次選擇</h3>${selected.map(p=>`<div class="cost"><b>${esc(p.label)}</b><span>${packDone(p)?"已備齊":gb(plan.install.find(x=>x.id===p.id)?.bytes||0)}</span></div>`).join("")||"<p>只安裝環境，不含繪圖模型。</p>"}
+    ${pick.triton?"<p>選配：檢查並補裝 Triton（容量另計）</p>":""}
     <h3>安裝位置</h3><p>圖庫與設定　${esc(chk.data.path)}</p><p>繪圖引擎　${esc(chk.comfy.path)}</p>
-    ${chk.comfy.upgrade_to?oldNote(chk):selected.some(p=>["lite_h3image","mmimage","mmimage_hq"].includes(p.id))&&chk.comfy.ok&&/^0\.(?:[0-9]|[1-3][0-9]|4[0-4])\./.test(chk.comfy.version||"")?'<div class="warnbox">這份舊版 ComfyUI 可能缺少 MiniMax H3 圖片功能。請用原本的更新工具升級，或變更位置並選自動下載。已裝模型不用重抓。</div>':""}
+    ${chk.comfy.upgrade_to?oldNote(chk):selected.some(p=>isMini(p.id))&&chk.comfy.ok&&/^0\.(?:[0-9]|[1-3][0-9]|4[0-4])\./.test(chk.comfy.version||"")?'<div class="warnbox">這份舊版 ComfyUI 可能缺少 MiniMax H3 圖片功能。請用原本的更新工具升級，或變更位置並選自動下載。已裝模型不用重抓。</div>':""}
     <button type="button" id="editPath" class="akey sm">變更位置</button>
     <h3>可用空間</h3>${plan.disk.checks.map(([label,need,free])=>`<p>${esc(label)}　需 ${gb(need)} ／ 可用 ${gb(free)}</p><meter min="0" max="${Math.max(1,free||need)}" value="${need}"></meter>`).join("")}
     <p>共用檔案只計一次，已有的會略過。安裝後會先驗檔，再進入主畫面確認引擎能讀取。</p></div>`;
@@ -711,7 +777,7 @@ function updateActions(){
 // 每個實體檔與工具只計一次，與後端 missing_in 一致。
 function selectedPacks(chk, picked) {
   const seen = new Set();
-  return chk.packs.filter(p => picked.has(p.id) && !packDone(p)).map(p => {
+  return planPacks(chk).filter(p => picked.has(p.id) && !packDone(p)).map(p => {
     if (!p.missing.parts) return p;
     const parts = [...p.missing.parts, [p.id === "studio" ? ":studio" : ":llama", p.missing.tool_bytes]];
     let bytes = 0;
@@ -766,6 +832,7 @@ $$("#packQuick [data-set]").forEach((b) => (b.onclick = () => {
   const s = b.dataset.set;
   if(s==="custom"||s==="lite"){route(s==="lite");pick.lite=guided;renderModels();return}
   pick.lite = false;
+  pick.triton = false;
   pick.packs = new Set(s === "full" ? ids : s === "basic" ? chk.basic_packs : s === "anima" ? ["anima"] : []);
   renderModels();
 }));
@@ -902,7 +969,7 @@ function buildPlan(chk, picked) {
   const on = selectedPacks(chk, picked);
   const lite = [...picked].some(id => id.startsWith("lite_"));
   const install = on.map((p) => ({ id: p.id, label: p.label, bytes: p.missing.bytes }));
-  const visible = chk.packs.filter(p => lite ? picked.has(p.id) : !p.id.startsWith("lite_"));
+  const visible = planPacks(chk).filter(p => lite ? picked.has(p.id) : !p.id.startsWith("lite_") && (picked.has(p.id) || (!p.recipe && !(isMini(p.id) && [...picked].some(isMini)))));
   const skip = visible.filter((p) => packDone(p)).map((p) => ({ id: p.id, label: p.label }));
   const notInstalled = visible.filter((p) => !packDone(p) && !picked.has(p.id)).map((p) => ({ id: p.id, label: p.label }));
   const extras = [];
@@ -958,12 +1025,12 @@ async function retryPlan(reviewOnly=false){
       result=await api("/api/setup/check",{json:request});
     }
     if(seq!==runSeq)return;
-    Object.assign(pick,restorePlan(request));
+    Object.assign(pick,restorePlan(request),{triton:request.triton===true});
     if(!result.comfy.ok)pick.comfy="new";
     route(!!r.guided);
     chk=result;
     if(!placesReady()){go(1);return}
-    const unknown=request.packs.filter(k=>!result.packs.some(p=>p.id===k));
+    const unknown=request.packs.filter(k=>!planPacks(result).some(p=>p.id===k));
     if(unknown.length){
       for(const k of unknown)pick.packs.delete(k);
       go(2);F("navHint").textContent="部分功能已改版，請重新確認選擇。";return;
@@ -997,7 +1064,7 @@ async function startRun(resume=false) {
   if (scan && !resume) {
     try {
       const key = F("wizCivitaiKey").value.trim();
-      const plan={...chosen(),packs:[...pick.packs],guided};
+      const plan={...chosen(),packs:[...pick.packs],guided,triton:!!pick.triton};
       record=plan;
       await api("/api/setup/run", { json: { ...plan, ...(key ? {civitai_key:key} : {}) },timeout:0 });
       store.set("installPending",plan);
@@ -1133,7 +1200,7 @@ async function refresh() {
     F("cancelBtn").disabled = false;
     usable=st.can_enter??!st.problems.some(p=>/暫時不能開始使用/.test(p));
     const results=st.checked_packs||[];
-    const label=id=>chk?.packs?.find(p=>p.id===id)?.label||({lite_anima:"動漫與插畫",lite_krea:"美感與攝影",lite_moss4:"MOSS 全能創作 · 4B",lite_moss9:"MOSS 全能創作 · 9B",lite_qwen:"千問改圖",lite_h3image:"進階圖片編輯",lite_h3:"有聲短片",pe:"AI 創作助手",joy:"看圖寫描述"})[id]||id;
+    const label=id=>(chk && planPacks(chk).find(p=>p.id===id)?.label)||({lite_anima:"動漫與插畫",lite_krea:"美感與攝影",lite_moss4:"MOSS 全能創作 · 4B",lite_moss9:"MOSS 全能創作 · 9B",lite_qwen:"千問改圖",lite_h3image:"進階圖片編輯",lite_h3:"有聲短片",pe:"AI 創作助手",joy:"看圖寫描述"})[id]||id;
     F("packResults").innerHTML=results.map(p=>`<div class="cost"><b>${esc(label(p.id))}</b><span>${p.missing.length?"尚缺 "+p.missing.length+" 個檔案":"檔案已備齊"}</span></div>`).join("");
     // 有失敗或被停止：標題、按鈕、說明都講「還沒完成」，主按鈕是「重試」（直接用剛才的選擇再跑一次）
     failedRun = !usable || !!st.cancelled || st.problems.length > 0 || results.some(p=>p.missing.length);
@@ -1171,6 +1238,9 @@ async function finish() {
       const x = await fetch("/api/state", { cache: "no-store" });
       if (x.ok) {
         const id=packs.find(k=>k.startsWith("lite_"));
+        const recipe=chk && miniRecipes(chk).find(x=>packs.includes(x.id));
+        if(!failedRun && recipe && !id && !store.get("form",{}).model)
+          store.set("miniStarter",recipe.assets.map(([path])=>path.split("/").pop()));
         if (!failedRun && (id || (pick.packs?.has("moss_4b") && !pick.packs.has("moss")))) store.set("starter", id || "lite_moss4");
         location.href = "/"; return;
       }

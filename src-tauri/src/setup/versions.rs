@@ -191,7 +191,7 @@ pub(crate) fn install(l: &ComfyLayout, r: &Release, archive: &Path) -> Result<()
         super::ensure_gguf_packages(&x.python)?;
     }
     // 每個並存版本有各自的 Python，不沿用原版的套件。
-    let result=super::acceleration::ensure(&x,crate::gpu::torch_kind(&x.python)==Some("cuda") && !crate::gpu::prefs().cpu);
+    let result=super::acceleration::ensure(&x,false);
     eprintln!("[版本影像套件] {result:?}");
     super::install::run_pip(
         &x.python,

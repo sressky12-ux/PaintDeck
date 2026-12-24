@@ -10,7 +10,14 @@ let checking, repairing, last;
 const ai = p => ["joy","pe","pe_35b"].includes(p.id);
 const size = n => n >= 1e9 ? (n/1e9).toFixed(2)+" GB" : Math.ceil(n/1e6)+" MB";
 export function summary(r) {
-  const packs = r.packs.filter(p=>!p.id.startsWith("lite_"));
+  const packs = r.packs.filter(p=>!p.id.startsWith("lite_")).map(p=>{
+    if(p.id!=="mmimage" || !p.recipes?.length) return p;
+    // An installed INT8/BF16 route must not be reported as an incomplete W4A8 kit.
+    const usable=p.recipes.filter(x=>!x.missing.missing);
+    if(!usable.length) return p;
+    const count=usable.filter(x=>!x.recipe.pe).length;
+    return {...usable[0],id:p.id,label:"MiniMax H3 Image · "+count+" 種主模型與編碼器組合"+(usable.some(x=>x.recipe.pe)?" · 27B PE":"")};
+  });
   const ready = packs.filter(p=>p.tool && !p.missing.missing);
   const affected = packs.filter(p=>ai(p) && p.files > 0 && !p.missing.missing && !r.llama);
   const partial = packs.filter(p=>p.missing.missing && p.missing.missing < p.files && !p.optional);
@@ -273,7 +280,7 @@ export function checkupText(v,healthState,plugins){
   if(plugins?.online)lines.push("選配節點　Steppe "+flag(plugins.steppe?.loaded)+"　Artist Mixer "+flag(plugins.artist_mixer?.loaded));
   if(plugins?.online&&plugins.audit){
     const groups=[
-      ["繪圖核心",{core:"基礎取樣",gguf:"GGUF 讀取",anima:"Anima 控制與參考",moss:"MOSS 編輯與參考",moss4:"MOSS 4B",qwen:"千問改圖及姿勢",h3image:"H3 圖片"}],
+      ["繪圖核心",{core:"基礎取樣",gguf:"GGUF 讀取",anima:"Anima 控制與參考",moss:"MOSS 編輯與參考",moss_v4:"SnapRef Moss v4 欄位",moss4:"MOSS 4B",qwen:"千問改圖及姿勢",h3image:"H3 圖片"}],
       ["輔助功能",{pose:"照片抓姿勢",depth:"深度辨識",comic:"漫畫修整",prompt:"提示詞改寫"}],
       ["影片選配",{h3refs:"多圖參考",h3chain:"長片接續",h3chunk:"顯存切塊",h3hq:"二次取樣",refmod:"RefMod 鎖臉",selflift:"SelfLift"}]
     ];
@@ -281,6 +288,11 @@ export function checkupText(v,healthState,plugins){
       const missing=Object.entries(group).filter(([id])=>plugins.audit[id]===false).map(([,label])=>label);
       lines.push(title+"節點　"+(missing.length?"未備齊："+missing.join("、"):"已載入"));
     }
+    if(plugins.audit.moss_v4===false)lines.push("SnapRef Moss v4　請從安裝與修復更新節點，重開 ComfyUI 再偵測。");
+    const mat=plugins.matting;
+    if(mat?.model===false||mat?.onnxruntime===false)lines.push("MOSS 去背缺件　"+[mat.onnxruntime===false?"onnxruntime":"",mat.model===false?"isnetis.onnx":""].filter(Boolean).join("、")+"。安裝與修復 → MOSS 自動去背景。");
+    else if(mat?.model && mat?.onnxruntime)lines.push("MOSS 去背　套件和權重皆可見");
+    else lines.push("MOSS 去背　未取得節點狀態");
     if(plugins.audit.h3image===false)lines.push("MiniMax H3 圖片　請用安裝與修復更新 ComfyUI；外部整合包請用原更新器更新，不需重抓圖片模型。");
     if(plugins.audit.h3chain===false)lines.push("長片接續　第一次在本機拍長片時會安裝，重開 ComfyUI 後生效。");
     if(plugins.audit.h3weight===false)lines.push("H3 放大權重　目前沒有節點列出相容權重");

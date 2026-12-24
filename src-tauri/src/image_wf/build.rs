@@ -309,6 +309,20 @@ pub fn build(p: &Value, set_: &Value, mode: &str, input_dir: &Path, seed_offset:
         }
         ("multiref", Some(snap)) => {
             input_size = fill_snapref(&mut g, snap, &p["refs"], input_dir)?;
+            if class(g.get(&snap.node)) == SNAPREF_CLASS {
+                let cfg=&p["snapref"];
+                if let Some(label)=match cfg["mode"].as_str() {
+                    Some("char")=>Some("Character"), Some("style")=>Some("Style"),
+                    Some("cs")=>Some("Character & Style"), _=>None
+                } {
+                    if input(&g,&snap.node,"mode").is_some_and(Value::is_string) {
+                        set(&mut g,&snap.node,"mode",json!(label));
+                    }
+                }
+                if let Some(v)=cfg["fidelity"].as_f64().filter(|v|(0.0..=1.0).contains(v)) {
+                    if super::analyze::is_num(&g,&snap.node,"fidelity") {set(&mut g,&snap.node,"fidelity",json!(v));}
+                }
+            }
         }
         ("multiref", None) => {
             let refs: Vec<&str> = p
@@ -317,10 +331,12 @@ pub fn build(p: &Value, set_: &Value, mode: &str, input_dir: &Path, seed_offset:
                 .into_iter()
                 .flatten()
                 .filter_map(|r| str_of(r.get("image")))
-                .take(10)
                 .collect();
             if refs.is_empty() {
                 return Err(GraphError("請先加入至少一張參考圖".into()));
+            }
+            if (1..=refs.len()).any(|i| !a.refs.iter().any(|(n,_)| *n==i)) {
+                return Err(GraphError("工作流缺少對應的 refN 槽位，請減少參考圖或補齊標記".into()));
             }
             for (n, id) in &a.refs {
                 if let Some(name) = refs.get(n - 1) {

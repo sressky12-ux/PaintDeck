@@ -428,6 +428,13 @@ function xyInfo() {
 
 export function openXY() {
   xyDlg ||= buildXY();
+  for(const axis of ["X","Y"]){
+    const opt=document.querySelector("#xy"+axis+"Type option[value=steps]");
+    if(opt) {
+      opt.disabled=!!$("#steps")?.disabled;
+      opt.textContent=opt.disabled?"步數（目前排程固定）":"步數";
+    }
+  }
   xyInfo();
   xyDlg.open();
 }
@@ -441,6 +448,7 @@ async function startXY() {
   if (["upscale", "strip", "sheet"].includes(base.mode)) return toast("這個模式不能做對照表：換成文生圖、圖生圖／改圖、局部重繪或擴圖", "err");
   if (base.mode === "multiref" ? !base.refs?.length : base.mode !== "txt2img" && !base.init_image) return toast("請先放入圖片", "err");
   for (const ax of [x, y].filter(Boolean)) {
+    if (ax.type==="steps" && $("#steps")?.disabled) return toast("本次步數由排程或工作流固定，請改比其他參數","err");
     if (ax.type === "denoise" && base.denoise == null) return toast("重繪強度只有圖生圖、局部重繪能比", "err");
     if (ax.type === "sr" && !base.prompt.includes(ax.vals[0])) return toast(`提示詞裡找不到「${ax.vals[0]}」`, "err");
   }
