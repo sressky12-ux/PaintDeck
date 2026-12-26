@@ -1,6 +1,6 @@
 #page-modelcenter.on {grid-template: minmax(0,1fr) / minmax(0,1fr)}
 #modelCenter {display:flex;flex-direction:column;min-width:0;min-height:0;gap:12px;padding:18px;overflow:auto;color:var(--label)}
-#modelCenter [disabled],.mc-confirm [disabled] {opacity:.5;cursor:default}
+:where(#modelCenter) [disabled]:not(.go,.warn),.mc-confirm [disabled] {opacity:.5;cursor:default}
 .mc-head,.mc-tools,.mc-bar,.mc-tabs,.mc-bar label,.mc-confirm label {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mc-head h2,.mc-bar>span {margin:0 auto 0 0}
 .mc-head h2 {font-size:1.23rem}

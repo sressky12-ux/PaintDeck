@@ -1,0 +1,56 @@
+{
+ "cv2": {
+  "frames": [
+   7,
+   16,
+   32,
+   39,
+   55,
+   59,
+   71,
+   80,
+   92
+  ],
+  "poses": "4ec24b653df02bc5",
+  "identity": "f009d00e266ac2d6",
+  "decisions": [
+   "keep",
+   "keep",
+   "keep",
+   "keep",
+   "color",
+   "color",
+   "structure",
+   "structure",
+   "structure"
+  ],
+  "batch": "4d702c96bc7ec5e9"
+ },
+ "cvlite": {
+  "frames": [
+   7,
+   16,
+   32,
+   39,
+   55,
+   59,
+   71,
+   80,
+   92
+  ],
+  "poses": "4ec24b653df02bc5",
+  "identity": "2386b4224d30e7b9",
+  "decisions": [
+   "keep",
+   "keep",
+   "keep",
+   "keep",
+   "color",
+   "color",
+   "structure",
+   "structure",
+   "structure"
+  ],
+  "batch": "8fcb474ae893d135"
+ }
+}

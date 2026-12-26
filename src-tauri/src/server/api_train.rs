@@ -206,6 +206,60 @@ pub(super) fn vram_gb() -> f64 {
     gpus.iter().filter(|g| g["vendor"] == "nvidia").filter_map(|g| g["vram_mb"].as_f64()).fold(0.0, f64::max) / 1024.0
 }
 
+/// 整理本機顯卡給訓練頁判斷：區分可用 NVIDIA、驅動未就緒、AMD、Intel、無獨顯與偵測失敗。
+pub(super) fn local_gpu_info(gpus: &[Value], detected: bool) -> Value {
+    let round1 = |mb: f64| ((mb / 1024.0) * 10.0).round() / 10.0;
+    let pick = |vendor: &str| {
+        gpus.iter()
+            .filter(|g| g["vendor"].as_str() == Some(vendor))
+            .max_by_key(|g| g["vram_mb"].as_u64().unwrap_or(0))
+    };
+    if let Some(nv) = gpus
+        .iter()
+        .filter(|g| g["vendor"].as_str() == Some("nvidia") && g["driver_missing"] != true)
+        .max_by_key(|g| g["vram_mb"].as_u64().unwrap_or(0))
+    {
+        return json!({
+            "vendor": "nvidia",
+            "name": tx(&nv["name"]),
+            "vram_gb": round1(nv["vram_mb"].as_f64().unwrap_or(0.0)),
+            "supported": true,
+        });
+    }
+    if let Some(nv) = pick("nvidia") {
+        return json!({
+            "vendor": "nvidia",
+            "name": tx(&nv["name"]),
+            "vram_gb": round1(nv["vram_mb"].as_f64().unwrap_or(0.0)),
+            "driver_missing": true,
+            "supported": false,
+        });
+    }
+    if let Some(amd) = pick("amd") {
+        return json!({
+            "vendor": "amd",
+            "name": tx(&amd["name"]),
+            "vram_gb": round1(amd["vram_mb"].as_f64().unwrap_or(0.0)),
+            "gfx": tx(&amd["gfx"]),
+            "windows": cfg!(windows),
+            "supported": false,
+        });
+    }
+    if let Some(intel) = pick("intel") {
+        return json!({
+            "vendor": "intel",
+            "name": tx(&intel["name"]),
+            "vram_gb": round1(intel["vram_mb"].as_f64().unwrap_or(0.0)),
+            "supported": false,
+        });
+    }
+    if detected {
+        json!({"vendor": "none", "supported": false})
+    } else {
+        json!({"vendor": "unknown", "supported": true})
+    }
+}
+
 pub(super) fn kohaku_gpu() -> (String, f64) {
     let (cards, _) = crate::gpu::detect(false);
     cards
@@ -218,12 +272,19 @@ pub(super) fn kohaku_gpu() -> (String, f64) {
 
 pub async fn list(State(app): State<Shared>) -> ApiResult {
     let dir = root(&app);
-    let (projects, vram) = blocking(move || (train::list(&dir), vram_gb())).await;
+    let (projects, vram, local_gpu) = blocking(move || {
+        let (gpus, ok) = crate::gpu::detect(false);
+        let vram = gpus.iter().filter(|g| g["vendor"] == "nvidia").filter_map(|g| g["vram_mb"].as_f64()).fold(0.0, f64::max) / 1024.0;
+        let info = local_gpu_info(&gpus, ok);
+        (train::list(&dir), vram, info)
+    })
+    .await;
     ok(json!({
         "projects": projects.iter().map(summary).collect::<Vec<_>>(),
         "families": train::FAMS.iter().map(fam_view).collect::<Vec<_>>(),
         "trainer": super::train_run::trainer_view(&app),
         "vram_gb": (vram * 10.0).round() / 10.0,
+        "local_gpu": local_gpu,
         "training": training_id(),
     }))
 }
@@ -1054,5 +1115,31 @@ mod tests {
         assert_eq!(auto["saves"], 1);
         merge_kohaku_params(&mut auto, &json!({"saves": 2})).unwrap();
         assert_eq!(auto["saves"], 2);
+    }
+
+    #[test]
+    fn local_gpu_info_classifies_amd_nvidia_and_missing_driver() {
+        let amd = local_gpu_info(&[json!({"vendor":"amd","name":"AMD Radeon RX 9070","vram_mb":16384,"gfx":"gfx1201"})], true);
+        assert_eq!(amd["vendor"], "amd");
+        assert_eq!(amd["supported"], false);
+        assert_eq!(amd["vram_gb"], 16.0);
+        assert_eq!(amd["gfx"], "gfx1201");
+
+        let nv = local_gpu_info(&[json!({"vendor":"nvidia","name":"RTX 4070 SUPER","vram_mb":12288})], true);
+        assert_eq!(nv["vendor"], "nvidia");
+        assert_eq!(nv["supported"], true);
+        assert_eq!(nv["vram_gb"], 12.0);
+
+        let missing = local_gpu_info(&[json!({"vendor":"nvidia","name":"RTX 4070","vram_mb":12288,"driver_missing":true})], true);
+        assert_eq!(missing["supported"], false);
+        assert_eq!(missing["driver_missing"], true);
+
+        let none = local_gpu_info(&[], true);
+        assert_eq!(none["vendor"], "none");
+        assert_eq!(none["supported"], false);
+
+        let unknown = local_gpu_info(&[], false);
+        assert_eq!(unknown["vendor"], "unknown");
+        assert_eq!(unknown["supported"], true);
     }
 }

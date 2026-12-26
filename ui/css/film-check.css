@@ -1,0 +1,131 @@
+.fc-dialog {
+  width: min(900px, 95vw);
+  max-height: 92vh;
+  overflow: auto;
+}
+.fc-dialog h3,
+.fc-dialog p {
+  margin: 0;
+}
+.fc-dialog:focus {
+  outline: none;
+}
+.fc-body {
+  display: grid;
+  gap: 12px;
+}
+.fc-status {
+  min-height: 1.5em;
+  overflow-wrap: anywhere;
+}
+.fc-progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--amber, #e07129);
+}
+.fc-totals {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.fc-total {
+  padding: 8px 10px;
+  background: var(--paper, #fffdf5);
+  border: 1px solid var(--line, #b0a690);
+  border-radius: 6px;
+}
+.fc-total b {
+  display: block;
+  font-size: 18px;
+}
+.fc-total[data-hit="true"] b {
+  color: var(--amber, #973c17);
+}
+.fc-dialog .fc-curve {
+  height: 130px;
+  cursor: crosshair;
+  background: var(--well, #242522);
+  border: 1px solid var(--line, #44443c);
+}
+.fc-legend,
+.fc-note {
+  font-size: 12px;
+  color: var(--muted, #635b4e);
+}
+.fc-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.fc-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 2px;
+  background: var(--fc-tint);
+}
+.fc-list {
+  display: grid;
+}
+.fc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 84px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line, #c8bea7);
+}
+.fc-row p {
+  overflow-wrap: anywhere;
+}
+.fc-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.fc-dialog .fc-pair canvas {
+  height: 72px;
+  object-fit: contain;
+  background: #151714;
+}
+@media (max-width: 680px) {
+  .fc-totals {
+    grid-template-columns: 1fr 1fr;
+  }
+  .fc-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .fc-pair {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+}
+.fc-enlarge {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #b0a690);
+  border-radius: 6px;
+}
+.fc-enlarge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.fc-enlarge label {
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fc-enlarge input {
+  width: 76px;
+}
+.fc-enlarge-size {
+  flex: 1;
+  min-width: 170px;
+}

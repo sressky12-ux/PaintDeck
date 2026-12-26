@@ -265,7 +265,35 @@ const BUNDLED_NODES: &[(&str,&str,&str)] = &[
     ("comic_nodes","漫畫角色修整節點",COMIC_NODES),
     ("snap_nodes","Anima 角色與畫風參考", "snapref"),
     ("snap_moss_nodes","MOSS 多圖參考",SNAPREF_MOSS_NODES),
+    ("tela_nodes","Tela 影片節點",TELA_NODES),
+    ("tela_paintdeck","Tela 繪匣轉接節點",TELA_PAINTDECK),
 ];
+/// Tela 官方 ComfyUI 節點（原封不動，BSL 1.1，見 resources\extras\tela-comfyui.txt）
+pub const TELA_NODES: &str = "tela-comfyui";
+/// 繪匣的 Tela 轉接節點（本機服務、選格、動作 LoRA）：resources\extras\paintdeck_tela
+pub const TELA_PAINTDECK: &str = "paintdeck_tela";
+/// 合併進 paintdeck_tela 的舊節點（Codex 4070 版，代號一樣，留著會重複登記）：新的放好後舊的搬到 待刪除
+pub const RETIRED_NODES: &[&str] = &["paintdeck_tela4070", "paintdeck_keyframes"];
+/// 新的 paintdeck_tela 已經在 custom_nodes 才搬舊的（搬到 backup\custom_nodes\<名字>，不刪）；回傳搬了哪些
+pub(crate) fn retire_nodes(custom_nodes: &Path, backup: &Path) -> Vec<String> {
+    if !custom_nodes.join(TELA_PAINTDECK).join("__init__.py").is_file() {
+        return vec![];
+    }
+    let mut out = vec![];
+    for name in RETIRED_NODES {
+        let old = custom_nodes.join(name);
+        if !old.is_dir() {
+            continue;
+        }
+        let dst = backup.join("custom_nodes").join(name);
+        let moved = dst.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::rename(&old, &dst));
+        match moved {
+            Ok(()) => out.push(name.to_string()),
+            Err(e) => eprintln!("[更新元件] 舊節點 {name} 搬不走（{e}），跟新的 paintdeck_tela 代號重複，請自己移開"),
+        }
+    }
+    out
+}
 /// 繪匣附帶的 H3 小節點（參考圖送進 DiT，長片接續段用）：resources\extras\anima_h3_nodes
 pub const H3_NODES: &str = "anima_h3_nodes";
 /// 繪匣附帶的漫畫小節點（照資產修角色：裁頭、貼回）：resources\extras\anima_comic_nodes
@@ -301,7 +329,7 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     // 執行檔從官方 GitHub 下載（tela.rs）；模型放 models/tela/（ComfyUI 不會掃到），VAE 跟 H3 包共用（in_pack）
     ("tela", "Tela 高速影片引擎（選配）", "導演台「Tela · 本機 INT4」用：官方 Tela 引擎約 0.6GB＋10Eros v1 INT4 主模型 11.8GB＋INT4 文字編碼器 14.7GB＋VAE 3.4GB（裝過 H3 影片就共用），約 30GB；要 32GB 記憶體以上，8GB 顯卡能跑。下載即表示同意 MiniMax H3 社群授權與使用限制；Tela 是 BUSL-1.1，個人或年營收 100 萬美元以下免費", "studio"),
     // 2026-10-31 使用者：「把那幾個 LoRa 就我們剛剛下載的那個組合包…加進去新的安裝包裡面 讓人們可以用」
-    ("moss_v4", "MOSS Base · SnapRef v4", "Base INT8＋v4 FP8，含共用 9B 編碼器與 VAE。選 Base 模型後在參考權重指定 v4；去背另選。", ""),
+    ("moss_v4", "MOSS Base · SnapRef v4", "Base INT8＋v4 FP8，含共用 9B 編碼器與 VAE。選 Base 模型就會自動使用；去背另選。", ""),
     ("moss_cut", "MOSS 自動去背景", "isnetis 176 MB；受管 Python 補 onnxruntime，外部環境請自行安裝。透明圖不依賴自動去背。", ""),
     ("h3_hq", "H3 二次取樣放大權重", "與 SelfLift 共用約 691 MB；節點請在環境健檢的影片選配補裝。", ""),
     ("moss_4b", "MOSS 省記憶體文字編碼器（選配）", "Qwen3.5-4B＋投影轉接器（約 4.8GB）：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體，畫面會有點不一樣", ""),

@@ -173,11 +173,17 @@ export function engineCard(p, view, locked, controls) {
     finally { checking = false; }
   }
   refresh();
+  const switchLabel = controls.nonNvidia
+    ? "改用舊引擎（ai-toolkit，同樣僅支援 NVIDIA / 16GB）"
+    : "改用舊引擎（ai-toolkit，需要 16GB）";
+  const switchConfirm = controls.nonNvidia
+    ? "改用 ai-toolkit？Windows 原生本機訓練同樣只支援 NVIDIA 顯卡（AMD 顯卡建議改用下方 WSL2 教學或雲端顯卡）。確定要切換嗎？"
+    : "改用 ai-toolkit 在本機訓練？MOSS 需要約 16GB 顯存。";
   return box("KohakuMoss 引擎（作者 KBlueLeaf）",el("div",{class:"toolbar"},link("原專案 ↗",repo),link("授權說明 ↗",repo+"/blob/main/LICENSE")),
     list,button("重新健檢",refresh),progress,installProgress(view),
     el("div",{class:"toolbar"},option(true,"等畫完自動開始"),option(false,"現在就開始"),go),reason,
-    button("改用舊引擎（ai-toolkit，需要 16GB）",async () => {
-      if (confirm("改用 ai-toolkit 在本機訓練？MOSS 需要約 16GB 顯存。")) await controls.switchEngine();
+    button(switchLabel,async () => {
+      if (confirm(switchConfirm)) await controls.switchEngine();
     },locked));
 }
 

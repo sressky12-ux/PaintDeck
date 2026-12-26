@@ -16,7 +16,7 @@ test("API 包裝與停用權重不混入啟用數",async()=>{
  assert.equal(v.loras.length,3);assert.deepEqual(v.loras.filter(x=>x.on).map(x=>x.name),["on"]);assert.throws(()=>inspect({x:1}));
 });
 test("新版直式尺寸及舊專案預設",async()=>{
- const {settings}=await import("../ui/js/film/recipe.js");assert.equal(settings({}).size,"960x544");
+ const {settings}=await import("../ui/js/film/recipe.js");assert.equal(settings({}).size,"704x1280");
  for(const size of ["352x608","448x800","640x480"])assert.equal(settings({setup:{size}}).size,size);
 });
 

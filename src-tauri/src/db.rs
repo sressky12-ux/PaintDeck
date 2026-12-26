@@ -552,9 +552,23 @@ impl Db {
             .collect())
     }
 
+    pub fn job_image_count(&self, pid: &str) -> DbResult<i64> {
+        Ok(self
+            .q1("SELECT COUNT(*) AS n FROM images WHERE job=?", [pid])?
+            .and_then(|r| r.get("n").and_then(Value::as_i64))
+            .unwrap_or(0))
+    }
+
     /// 最近的任務（任務面板用），附上摘要和產生的圖
     pub fn jobs(&self, limit: i64) -> DbResult<Vec<Row>> {
-        let mut rows = self.q("SELECT * FROM jobs ORDER BY created DESC LIMIT ?", [limit])?;
+        self.job_rows(limit, None)
+    }
+
+    pub fn job_rows(&self, limit: i64, id: Option<&str>) -> DbResult<Vec<Row>> {
+        let mut rows = match id {
+            Some(id) => self.q("SELECT * FROM jobs WHERE id = ?", [id])?,
+            None => self.q("SELECT * FROM jobs ORDER BY created DESC LIMIT ?", [limit])?,
+        };
         if rows.is_empty() {
             return Ok(rows);
         }

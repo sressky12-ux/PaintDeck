@@ -687,6 +687,114 @@ async fn h3_routes_without_comfy_or_cloud() {
     assert_eq!(code, 400);
 }
 
+/// 片場預覽節點圖：尺寸、覆寫、略過照填的，列得出節點名稱；路徑逃逸擋在這裡
+#[tokio::test]
+async fn h3_preview_graph_with_overrides() {
+    let base = station("h3preview").await;
+    let go = |extra: Value| {
+        let mut p = json!({"h3_mode": "board", "prompt": "paper boat", "items": [], "seconds": 20, "size": "544x960", "speedup": true});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let base = base.clone();
+        async move { post(&base, "/api/h3/preview-graph", json!({"params": p})).await }
+    };
+    let (code, v) = go(json!({"overrides": [{"class": "BasicScheduler", "inputs": {"denoise": 0.9}}], "disable": ["BlockSparseAttention"]})).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!((v["info"]["width"].as_i64(), v["info"]["frames"].as_i64(), v["info"]["warnings"].is_array()), (Some(544), Some(481), true));
+    let nodes = v["stages"][0].as_object().unwrap();
+    assert!(nodes.values().any(|n| n["class_type"] == "BasicScheduler" && n["inputs"]["denoise"] == 0.9));
+    assert!(!nodes.values().any(|n| n["class_type"] == "BlockSparseAttention"));
+    let rows = v["nodes"][0].as_object().unwrap();
+    assert!(rows.len() == nodes.len() && rows.values().any(|r| r["class"] == "VAELoader" && r["title"] == "聲音 VAE"));
+    for bad in [json!({"overrides": [{"class": "SaveVideo", "inputs": {"filename_prefix": "../../x"}}]}), json!({"overrides": [{"class": "LoadImage", "inputs": {"image": "secret.png"}}]}),
+                json!({"disable": ["VAEDecode"]}), json!({"size": "100x100"}), json!({"items": [{"kind": "video", "name": "../h3_x.mp4", "use": "ref"}]})] {
+        let (code, e) = go(bad.clone()).await;
+        assert_eq!(code, 400, "{bad} {e}");
+    }
+}
+
+/// 本機送出（假的 ComfyUI）：兩段式＋負面提示詞存兩份條件檔、只在第二段才有的節點也能覆寫；取樣器照那台的清單核對
+#[tokio::test]
+async fn h3_local_generate_uses_free_settings() {
+    use axum::{extract::{Path, State}, routing::{get, post as on_post}, Json, Router};
+    use std::sync::{Arc, Mutex};
+    type Sent = Arc<Mutex<Vec<Value>>>;
+    async fn node_info(Path(node): Path<String>) -> Json<Value> {
+        let combo = |f: &str, v: &[&str]| json!({"input": {"required": {f: [v, {}]}}});
+        Json(json!({&node: match node.as_str() {
+            "UNETLoader" => combo("unet_name", &["my_h3.safetensors"]),
+            "CLIPLoader" => combo("clip_name", &["my_te.safetensors"]),
+            "VAELoader" => combo("vae_name", &["v.safetensors", "a.safetensors"]),
+            "KSamplerSelect" => combo("sampler_name", &["euler", "brand_new"]),
+            "BasicScheduler" => combo("scheduler", &["simple"]),
+            "MiniMaxH3ReferenceToVideo" => combo("ref_image_size", &["match", "max"]),
+            _ => json!({"input": {"required": {}}}),
+        }}))
+    }
+    async fn prompt(State(s): State<Sent>, Json(b): Json<Value>) -> Json<Value> {
+        let mut sent = s.lock().unwrap();
+        sent.push(b["prompt"].clone());
+        Json(json!({"prompt_id": format!("p{}", sent.len()), "node_errors": {}}))
+    }
+    async fn history(Path(id): Path<String>) -> Json<Value> {
+        Json(json!({id: {"status": {"status_str": "success"}, "outputs": {}}}))
+    }
+    let sent: Sent = Default::default();
+    // 繪匣靠 websocket 判斷 ComfyUI 在不在線：接起來掛著就好
+    let ws = |up: axum::extract::ws::WebSocketUpgrade| async { up.on_upgrade(|mut s| async move { while s.recv().await.is_some() {} }) };
+    let fake = Router::new().route("/ws", get(ws)).route("/object_info/{node}", get(node_info)).route("/prompt", on_post(prompt)).route("/history/{id}", get(history))
+        .route("/view", get(|| async { "cond" })).route("/free", on_post(|| async { Json(json!({})) })).with_state(sent.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await });
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("anima_route_test").join("h3free"));
+    let app = station_app("h3free", &url).await;
+    let base = serve_station(app.clone()).await;
+    let mut p = json!({"h3_mode": "board", "prompt": "paper boat", "items": [], "seconds": 3.5, "size": "640x384", "model": "my_h3.safetensors", "te": "my_te.safetensors",
+        "vae": "v.safetensors", "audio_vae": "a.safetensors", "sampler": "brand_new", "cfg": 3, "negative": "blurry", "split_encode": "on",
+        "overrides": [{"class": "EmptyMiniMaxH3LatentAV", "inputs": {"length": 90}}]});
+    for _ in 0..100 {
+        if app.comfy.live().online {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let send = |p: Value| {
+        let base = base.clone();
+        async move { post(&base, "/api/h3/generate", json!({"where": "local", "params": p})).await }
+    };
+    let (code, v) = send(p.clone()).await;
+    assert_eq!(code, 200, "{v}");
+    for _ in 0..100 {
+        if sent.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let got = sent.lock().unwrap().clone();
+    assert_eq!(got.len(), 2, "編碼一張、生片一張");
+    let find = |g: &Value, c: &str| g.as_object().unwrap().values().filter(|n| n["class_type"] == c).map(|n| n["inputs"].clone()).collect::<Vec<_>>();
+    assert_eq!(find(&got[0], "SaveConditioning").len(), 2);
+    let emb = std::env::temp_dir().join("anima_route_test").join("h3free").join("comfy").join("models").join("embeddings");
+    let loads = find(&got[1], "ConditioningLoader");
+    assert_eq!(loads.len(), 2);
+    for l in loads {
+        assert_eq!(std::fs::read(emb.join(l["conditioning_name"].as_str().unwrap())).unwrap(), b"cond");
+    }
+    assert_eq!(find(&got[1], "EmptyMiniMaxH3LatentAV")[0]["length"], 90);
+    assert_eq!((find(&got[1], "CFGGuider")[0]["cfg"].as_f64(), find(&got[1], "KSamplerSelect")[0]["sampler_name"].as_str()), (Some(3.0), Some("brand_new")));
+    // 清單上沒有的取樣器、VAE：送出前就講，不排進 ComfyUI
+    p["sampler"] = json!("typo");
+    let (code, e) = send(p.clone()).await;
+    assert!(code == 400 && e["error"].as_str().unwrap().contains("brand_new"), "{e}");
+    p["sampler"] = json!("euler");
+    p["vae"] = json!("nope.safetensors");
+    let (code, e) = send(p.clone()).await;
+    assert!(code == 400 && e["error"].as_str().unwrap().contains("nope.safetensors"), "{e}");
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
 /// H3 長片：存、讀、清單、雲端沒開不能拍（不會偷開機）、檔名擋路徑、刪除是搬到待刪除
 #[tokio::test]
 async fn h3_chain_routes() {
@@ -695,8 +803,8 @@ async fn h3_chain_routes() {
     let (code, c) = post(&base, "/api/h3/chain/save", json!({"chain": chain})).await;
     assert_eq!(code, 200, "{c}");
     let id = c["id"].as_str().unwrap().to_string();
-    assert_eq!(c["segments"][0]["secs"], 15.0);
-    assert_eq!(c["est"], 25.0 * 25.0, "15 秒＋10 秒，每秒 25 秒");
+    assert_eq!(c["segments"][0]["secs"], 30.0);
+    assert_eq!(c["est"], 40.0 * 25.0, "30 秒＋10 秒，每秒 25 秒");
     // 網頁送來的「拍好了」不算：結果以存檔為準
     let mut fake = c.clone();
     fake["segments"][0]["status"] = json!("done");
@@ -1485,4 +1593,21 @@ async fn lora_group_cloud_roundtrip() {
     assert_eq!(item["data"],data);
     let items = lib_all(&base).await;
     assert!(items.iter().any(|row| row["id"] == item["id"] && row["kind"] == "lora_group" && row["data"] == data));
+}
+
+#[tokio::test]
+async fn pending_job_outside_recent_page_is_still_queryable() {
+    let app = station_app("health_job_page", "http://127.0.0.1:9").await;
+    for i in 0..301 {
+        app.db.add_job(&format!("page-{i}"), &json!({}), &json!({})).unwrap();
+    }
+    let url = serve_station(app).await;
+    let list: Value = reqwest::get(format!("{url}/api/jobs?limit=300")).await.unwrap().json().await.unwrap();
+    let rows = list["jobs"].as_array().unwrap();
+    assert_eq!(rows.len(), 300);
+    let missing = (0..301).map(|i| format!("page-{i}")).find(|id| !rows.iter().any(|r| r["id"] == *id)).unwrap();
+    let one: Value = reqwest::get(format!("{url}/api/jobs?id={missing}")).await.unwrap().json().await.unwrap();
+    assert_eq!(one["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(one["jobs"][0]["id"], missing);
+    assert_eq!(one["jobs"][0]["status"], "queued");
 }

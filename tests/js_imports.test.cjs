@@ -8,13 +8,7 @@ const { spawnSync } = require("node:child_process");
 const ROOT = path.resolve(__dirname, "..");
 const FILM_DIR = path.join(ROOT, "ui", "js", "film");
 
-const SPLIT_FILES = [
-  "main.js",
-  "shoot.js",
-  "track-view.js",
-  "track-math.js",
-  "track-media.js",
-];
+const SPLIT_FILES = fs.readdirSync(FILM_DIR).filter((name) => name.endsWith(".js"));
 
 function stripCommentsAndStrings(src) {
   return src
@@ -78,7 +72,7 @@ test("導演工作台拆分模組所有 named import 對應真實 export 且零�
           new RegExp(`\\bexport\\s+(?:async\\s+)?(?:function|const|let|var|class)\\s+${escOrig}(?![\\w$])`).test(targetSrc) ||
           new RegExp(`\\bexport\\s*\\{[^}]*(?<![\\w$])${escOrig}(?![\\w$])`).test(targetSrc);
         assert.ok(hasExport, `film/${name} 匯入的 ${orig} 不存在於 ${imp.rel}`);
-        const used = new RegExp(`(?<![.\\w$])${escLocal}(?![\\w$])`).test(cleanBody);
+        const used = new RegExp(`(?<!(?<!\\.\\.)\\.)(?<![\\w$])${escLocal}(?![\\w$])`).test(cleanBody);
         assert.ok(used, `film/${name} 殘留未使用的 import：${local}`);
       }
     }

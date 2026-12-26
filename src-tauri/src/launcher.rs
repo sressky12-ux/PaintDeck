@@ -602,6 +602,16 @@ fn adopt_orphan(comfy_dir: &Path, log_dir: &Path, port: u16) -> bool {
     n > 0
 }
 
+/// 繪匣開的 ComfyUI 帶上 Tela 的位置（附帶的 paintdeck_tela 節點用它找 tela.exe）；log_dir＝<資料>\logs。
+/// 使用者自己設了 PAINTDECK_TELA_ROOT 就照他的（子行程本來就會繼承）
+fn tela_env(log_dir: &Path) -> Env {
+    if std::env::var_os("PAINTDECK_TELA_ROOT").is_some_and(|v| !v.is_empty()) {
+        return vec![];
+    }
+    let data = log_dir.parent().unwrap_or(log_dir);
+    vec![("PAINTDECK_TELA_ROOT".into(), crate::tela::root(data).to_string_lossy().into_owned())]
+}
+
 impl ComfyProc {
     /// comfy_dir＝設定檔記的 ComfyUI 位置（免安裝版或自己 clone 的，見 setup::comfy_layout）。ComfyUI 已經開著回傳 None
     pub fn start_if_needed(
@@ -656,6 +666,7 @@ impl ComfyProc {
         let extra = Some(crate::model_dirs::yaml_path(&layout.root)).filter(|y| y.is_file());
         let zluda = crate::gpu::zluda_exe(&layout);
         let mut l = launch_node(&layout, port, &prefs, backend, zluda.as_deref(), extra.as_deref(), desktop_yaml.as_deref(), node)?;
+        l.env.extend(tela_env(log_dir));
         if isolated {
             l.args.extend([OsString::from("--base-directory"),layout.root.clone().into()]);
             let yaml=layout.root.join("extra_model_paths.yaml");
@@ -782,6 +793,14 @@ impl ComfyProc {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comfy_gets_tela_root() {
+        if std::env::var_os("PAINTDECK_TELA_ROOT").is_some() {
+            return;
+        }
+        let e = super::tela_env(std::path::Path::new("D:/x/data/logs"));
+        assert_eq!(e, vec![("PAINTDECK_TELA_ROOT".to_string(), std::path::Path::new("D:/x/data").join("tela").to_string_lossy().into_owned())]);
+    }
     use super::*;
 
     #[test]

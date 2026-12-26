@@ -1086,7 +1086,24 @@ async fn submit_one(
         app.db.add_job(&pid, &params, &info)?;
         app.pool.sync_job(&pid).await;
         *app.last_family.lock().unwrap_or_else(|e| e.into_inner()) = fam.to_string();
-        Ok(if node == crate::nodes::MAIN { json!({"job": pid, "seed": info["seed"]}) } else { json!({"job": pid, "seed": info["seed"], "node": node}) })
+        let mut out = json!({"job": pid, "seed": info["seed"]});
+        if node != crate::nodes::MAIN {
+            out["node"] = json!(node);
+        }
+        if let Ok(Some(row)) = app.db.job(&pid) {
+            if let Some(status) = row.get("status").and_then(Value::as_str) {
+                if matches!(status, "done" | "error" | "cancelled" | "lost") {
+                    out["status"] = json!(status);
+                    if let Some(err) = row.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        out["error"] = json!(err);
+                    }
+                    if status == "done" && app.db.job_image_count(&pid).unwrap_or(0) == 0 {
+                        out["cached_empty"] = json!(true);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -1162,7 +1179,10 @@ pub async fn jobs_list(
     }
     .clamp(1, 300);
     let db = &app.db;
-    let mut rows = db.jobs(limit)?;
+    let mut rows = match q.get("id") {
+        Some(id) => db.job_rows(1, Some(id))?,
+        None => db.jobs(limit)?,
+    };
     let mut avg: HashMap<(String, String), Value> = HashMap::new();
     for r in rows.iter_mut() {
         if !matches!(r["status"].as_str(), Some("queued" | "running")) {

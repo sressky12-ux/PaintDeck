@@ -41,6 +41,7 @@ mod api_film;
 mod api_tela;
 pub(crate) use api_tela::jobs::cool as cool_tela;
 mod api_film_assets;
+mod film_presets;
 mod api_studio;
 mod api_video;
 mod api_video_review;
@@ -935,8 +936,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/voices/{id}", delete(api_voice::remove))
         // 影音工作台（剪輯台＝FableCut、拆幀台）
         .route("/api/film/dependencies", post(api_film_assets::inspect))
+        .route("/api/film/presets", get(film_presets::get).put(film_presets::put).layer(DefaultBodyLimit::max(film_presets::MAX_BYTES)))
         .route("/api/film/capabilities",get(api_tela::jobs::capabilities))
         .route("/api/film/jobs",post(api_tela::jobs::submit))
+        .route("/api/film/upscale",post(api_tela::jobs::enlarge).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
         .route("/api/film/jobs/{id}",get(api_tela::jobs::progress).delete(api_tela::jobs::cancel))
         .route("/api/film/jobs/{id}/draft",get(api_tela::jobs::draft))
         .route("/api/film/jobs/{id}/resume",post(api_tela::jobs::resume))
@@ -1026,6 +1029,7 @@ pub async fn update_gate(State(app): State<Shared>, req: Request, next: Next) ->
 /// 除了生圖佇列，也涵蓋兩段生圖之間的助手／漫畫／影片背景工作，以及各種下載。
 pub async fn update_idle(app: &Shared) -> Result<(), String> {
     if app.frames_lock.try_lock().is_err() { return Err("拆幀台正在處理，請稍後再試".into()); }
+    if let Some(why) = api_tela::busy_reason() { return Err(why.into()); }
     let live = app.comfy.live();
     let pe = app.pe.status();
     let civitai = app.civitai.downloads.lock().unwrap_or_else(|e| e.into_inner())

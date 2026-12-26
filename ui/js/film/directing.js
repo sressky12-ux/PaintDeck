@@ -41,6 +41,7 @@ export function reviewShots(p, caps, tela) {
         " · " +
         enabledRefs(s).length +
         " 張參考 · " +
+        (s.poses?.length ? s.poses.filter((x) => !x.off).length + " 張姿勢 · " : "") +
         cfg.steps +
         " 步";
       row.ready = true;

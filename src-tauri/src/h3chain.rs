@@ -6,15 +6,16 @@
 //! h3chain/<id>/seg<段號 2 位>_cut_00001_.mp4（切掉重疊的頭和定住的尾，接片用）、…_end_00001_.mp4（只切頭，最後一段和預覽用）。
 //! 本機：<資料>\data\h3_chains\<id>\chain.json＋同名的檔
 use crate::director::{new_id, tx, valid_id, write_atomic};
-use crate::h3;
+use crate::h3::{self, patch::{Hits, Patch, Titles}};
 use crate::py::now;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// 一條最多幾段
-pub const MAX_SEGS: usize = 30;
-pub const MIN_SECS: f64 = 5.0;
-pub const MAX_SECS: f64 = 15.0;
+/// 一條最多幾段：段的檔名是兩位數（seg01～seg99）
+pub const MAX_SEGS: usize = 99;
+/// 一段的秒數：接續節點（H3ContinuousContinueV14）只收 2～150 秒
+pub const MIN_SECS: f64 = 2.0;
+pub const MAX_SECS: f64 = 150.0;
 pub const DEFAULT_SECS: f64 = 10.0;
 /// 每 1 秒影片在雲端大約要算幾秒（2026-10-23 L40S、640×960、8 步實測 23～25 秒）
 pub const SECS_PER_SEC: f64 = 25.0;
@@ -32,6 +33,8 @@ pub const REF_NODE: &str = "AnimaH3AddRefLatents";
 /// 每段拍完才有的欄位（網頁存檔不能改，重拍時清掉）
 /// 拍攝單的多張參考圖：最多 8 張（第 1 段首幀佔 <Picture 1>，合起來不超過 qwen_reference 的 9 張）
 pub const MAX_REFS: usize = 8;
+/// 長片的進階設定（tune），序列化後的上限
+const MAX_TUNE_BYTES: usize = 256 * 1024;
 /// 長片裡存的拍攝單，序列化後的上限
 const MAX_SHEET_BYTES: usize = 200 * 1024;
 
@@ -64,7 +67,37 @@ fn pick<'a>(v: &Value, list: &[&'a str], default: &'a str) -> &'a str {
     list.iter().copied().find(|x| v.as_str() == Some(*x)).unwrap_or(default)
 }
 
-/// 網頁送來的長片整理成固定格式：補預設值、秒數夾到 5～15、段數 1～30、檔名只能是 input 裡的素材
+/// 比例：常用的幾種，或任何「寬:高」
+fn aspect_of(v: &Value) -> String {
+    let t = v.as_str().unwrap_or("").trim();
+    let side = |x: &str| x.parse::<u32>().is_ok_and(|n| (1..=10000).contains(&n));
+    let custom = t.split_once(':').is_some_and(|(w, h)| side(w) && side(h));
+    if custom { t.to_string() } else { pick(v, ASPECTS, "9:16").to_string() }
+}
+
+/// 長片的進階設定：欄位跟單鏡的請求同名（size、megapixels、steps、sampler、scheduler、cfg、shift_*、model、te、vae、audio_vae、
+/// loras、speedup、attention_backend、sparse_attention、ff_chunks、overrides、disable）。先試著讀一次，填錯在存檔時就講
+fn tune_of(v: &Value) -> Result<Option<Value>, String> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Object(m) if m.is_empty() => Ok(None),
+        Value::Object(_) if v.to_string().len() > MAX_TUNE_BYTES => Err("進階設定太大（超過 256 KB）".into()),
+        Value::Object(_) => {
+            h3::size_param(v)?;
+            Patch::from(v)?;
+            h3::te_name(&v["te"])?;
+            h3::file_or(v, "vae", h3::VAE)?;
+            h3::file_or(v, "audio_vae", h3::AVAE)?;
+            if !v["negative"].as_str().unwrap_or("").trim().is_empty() {
+                return Err("長片的接續節點只吃一份提示詞：負面提示詞請用單鏡拍，長片的 cfg 會拿空白當負面".into());
+            }
+            Ok(Some(v.clone()))
+        }
+        _ => Err("進階設定（tune）格式不對".into()),
+    }
+}
+
+/// 網頁送來的長片整理成固定格式：補預設值、秒數夾到接續節點收的範圍、檔名只能是 input 裡的素材
 pub fn normalize(v: &Value) -> Result<Value, String> {
     let s = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
     let id = s("id");
@@ -72,7 +105,10 @@ pub fn normalize(v: &Value) -> Result<Value, String> {
         return Err("長片編號不對".into());
     }
     let mut segs = vec![];
-    for (i, g) in v["segments"].as_array().into_iter().flatten().take(MAX_SEGS).enumerate() {
+    if v["segments"].as_array().is_some_and(|a| a.len() > MAX_SEGS) {
+        return Err(format!("一條長片最多 {MAX_SEGS} 段，請分成幾條再合片"));
+    }
+    for (i, g) in v["segments"].as_array().into_iter().flatten().enumerate() {
         let secs = g["secs"].as_f64().unwrap_or(DEFAULT_SECS).clamp(MIN_SECS, MAX_SECS);
         let lines: Vec<Value> = g["lines"]
             .as_array()
@@ -120,17 +156,22 @@ pub fn normalize(v: &Value) -> Result<Value, String> {
         _ => Value::Null,
     };
     let size = v["size"].as_array().filter(|a| a.len() == 2 && a.iter().all(|x| x.as_i64().is_some_and(|n| n > 0))).map(|a| json!(a)).unwrap_or(Value::Null);
-    Ok(json!({
+    let tune = tune_of(&v["tune"])?;
+    let mut out = json!({
         "id": id, "title": if s("title").is_empty() { "未命名長片".to_string() } else { s("title") },
         "created": v["created"].as_f64().unwrap_or_else(now), "updated": v["updated"].as_f64().unwrap_or_else(now),
-        "aspect": pick(&v["aspect"], ASPECTS, "9:16"), "quality": pick(&v["quality"], QUALITIES, "std"), "size": size,
+        "aspect": aspect_of(&v["aspect"]), "quality": pick(&v["quality"], QUALITIES, "std"), "size": size,
         "look": s("look"), "scene": s("scene"), "style": s("style"), "voice": s("voice"), "sound": s("sound"),
         "ref": opt_file(&v["ref"], "角色參考圖")?, "first": opt_file(&v["first"], "第 1 段首幀")?,
         "te": h3::te_name(&v["te"])?, "refs": refs, "sheet": sheet, "review": v["review"].as_bool().unwrap_or(false), "where": pick(&v["where"], WHERES, "runpod"),
         // 接續段把參考圖（沒有就用第 1 段首幀）也送進 DiT：預設開，舊存檔沒有這欄也算開
         "ref_dit": v["ref_dit"].as_bool().unwrap_or(true),
         "segments": segs, "final": v.get("final").cloned().unwrap_or(Value::Null),
-    }))
+    });
+    if let Some(t) = tune {
+        out["tune"] = t;
+    }
+    Ok(out)
 }
 
 pub fn size_locked(c: &Value) -> bool {
@@ -152,7 +193,8 @@ pub fn check_edit(old: &Value, new: &Value) -> Result<(), String> {
             }
         }
     }
-    if size_locked(old) && (old["aspect"] != new["aspect"] || old["quality"] != new["quality"]) {
+    let shape = |c: &Value| [c["aspect"].clone(), c["quality"].clone(), c["tune"]["size"].clone(), c["tune"]["megapixels"].clone()];
+    if size_locked(old) && shape(old) != shape(new) {
         return Err("長片已有畫面尺寸或拍攝版本；要改比例或畫質，請另存新的長片".into());
     }
     if size_locked(old) && old["where"].as_str().unwrap_or("runpod") != new["where"].as_str().unwrap_or("runpod") {
@@ -278,7 +320,7 @@ pub fn dit_refs(c: &Value, i: usize) -> Vec<String> {
 /// RunningHub 版第 i 段送給 h3::build 的參數（素材板模式）：
 /// 第 1 段＝參考圖（＋首幀釘在第 0 秒）；第 2 段起＝上一段的影片當「接著拍」（帶聲音）＋參考圖。
 /// 開頭那 CONTINUE_FRAMES 格是上一段尾巴的重疊，先加回去，拍完再切掉。
-/// H3 的總格數只能是 17k＋5：照「這段自己的格數＋重疊」找最近的一格（最多 15 秒的 362 格）。
+/// H3 的總格數只能是 17k＋5：照「這段自己的格數＋重疊」找最近的一格（15 秒以內的段最多 362 格）。
 /// 2026-11-13 以前是秒數直接加 22/24 再往上對齊，10 秒一段切掉重疊後變 255 格（10.6 秒），每段都多半秒；
 /// 現在 238 格（9.9 秒）。15 秒的段被 362 格的上限卡住，切掉重疊後只有 340 格（14.2 秒）
 pub fn rh_params(c: &Value, i: usize, prev: Option<&str>, seed: i64) -> Value {
@@ -288,8 +330,8 @@ pub fn rh_params(c: &Value, i: usize, prev: Option<&str>, seed: i64) -> Value {
     match prev {
         Some(v) if i > 0 => {
             items.insert(0, json!({"kind": "video", "name": v, "use": "continue", "audio": true}));
-            let want = h3::frames(secs) + h3::CONTINUE_FRAMES;
-            let total = (17 * (((want - 5) as f64 / 17.0).round() as i64) + 5).min(h3::frames(15.0));
+            let want = h3::length_of(secs) + h3::CONTINUE_FRAMES;
+            let total = (17 * (((want - 5) as f64 / 17.0).round() as i64) + 5).min(h3::length_of(secs.max(15.0)));
             secs = total as f64 / h3::FPS as f64;
         }
         _ => {
@@ -307,14 +349,25 @@ pub fn rh_params(c: &Value, i: usize, prev: Option<&str>, seed: i64) -> Value {
     if let Some(sz) = c["size"].as_array() {
         p["src_wh"] = json!(sz);
     }
+    for (k, v) in c["tune"].as_object().into_iter().flatten() {
+        p[k] = v.clone();
+    }
     p
+}
+
+/// 第一段開拍時定的畫面尺寸：指定寬高最優先，再來照首幀比例、比例設定
+pub fn plan_size(c: &Value, first: Option<(i64, i64)>) -> (i64, i64) {
+    if let Ok(Some(size)) = h3::size_param(&c["tune"]) {
+        return size;
+    }
+    h3::canvas_mp(&tx(&c["aspect"]), &tx(&c["quality"]), c["tune"]["megapixels"].as_f64(), first)
 }
 
 /// 畫面尺寸：第一段拍了就固定（存在 size），還沒拍照比例、畫質算
 pub fn size_of(c: &Value) -> (i64, i64) {
     match c["size"].as_array().map(|a| (a[0].as_i64(), a[1].as_i64())) {
         Some((Some(w), Some(h))) => (w, h),
-        _ => h3::canvas(&tx(&c["aspect"]), &tx(&c["quality"]), None),
+        _ => plan_size(c, None),
     }
 }
 
@@ -356,21 +409,20 @@ pub fn seg_graph_with(c: &Value, i: usize, seed: i64, o: &GraphOpts) -> Result<M
         g.insert(k.clone(), json!({"class_type": cls, "inputs": inputs}));
         k
     };
-    let mut unet = if o.model.to_lowercase().ends_with(".gguf") {
-        add("UnetLoaderGGUF", json!({"unet_name": o.model}))
-    } else {
-        add("UNETLoader", json!({"unet_name": o.model, "weight_dtype": "default"}))
-    };
-    if o.turbo_lora {
-        unet = add("LoraLoaderModelOnly", json!({"model": [unet, 0], "lora_name": h3::TURBO_REF2VA, "strength_model": 1.0}));
+    let tune = &c["tune"];
+    let steps = tune["steps"].as_i64().filter(|n| *n >= 1).unwrap_or(STEPS);
+    let word = |k: &str, default: &str| tune[k].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default).to_string();
+    let mut loras = h3::loras_of(tune);
+    if o.turbo_lora && steps <= 10 && !crate::py::truthy(tune.get("no_turbo")) && !loras.iter().any(|(n, _)| n.rsplit(['/', '\\']).next() == Some(h3::TURBO_REF2VA)) {
+        loras.insert(0, (h3::TURBO_REF2VA.to_string(), 1.0));
     }
-    if let Some(n) = o.chunks.filter(|n| (2..=64).contains(n)) {
-        unet = add("MiniMaxChunkFeedForward", json!({"model": [unet, 0], "chunks": n, "seq_threshold": 4096}));
-    }
+    let chunks = tune["ff_chunks"].as_i64().or(o.chunks);
+    let unet = h3::model_chain(&mut |cls, inputs| json!([add(cls, inputs), 0]), tune, &o.model, &loras, chunks);
     let dit: Vec<String> = if o.ref_node { dit_refs(c, i) } else { vec![] };
-    let clip = add("CLIPLoader", json!({"clip_name": o.te, "type": "minimax", "device": "default"}));
-    let vae = add("VAELoader", json!({"vae_name": h3::VAE}));
-    let avae = add("VAELoader", json!({"vae_name": h3::AVAE}));
+    let (clip_cls, clip_in) = h3::clip_loader(&o.te);
+    let clip = add(clip_cls, clip_in);
+    let vae = add("VAELoader", json!({"vae_name": h3::file_or(tune, "vae", h3::VAE)?}));
+    let avae = add("VAELoader", json!({"vae_name": h3::file_or(tune, "audio_vae", h3::AVAE)?}));
     let mut cond_in = json!({"clip": [clip, 0], "vae": [vae, 0], "prompt": seg_prompt_with(c, i, dit.len()), "width": w, "height": h, "duration": secs, "ref_image_size": "match"});
     // 同時送進 DiT 的參考圖：LoadImage 的節點編號留著，後面接 REF_NODE
     let mut dit_imgs: Vec<String> = vec![];
@@ -431,9 +483,15 @@ pub fn seg_graph_with(c: &Value, i: usize, seed: i64, o: &GraphOpts) -> Result<M
         let mods = add("MiniMaxH3RefModsLoader", crate::refmod::loader_inputs(&refmods));
         json!([add("MiniMaxH3RefModApply", crate::refmod::apply_inputs(cond_out, json!([mods, 0]))), 0])
     };
-    let guider = add("BasicGuider", json!({"model": [unet, 0], "conditioning": positive}));
-    let sampler = add("KSamplerSelect", json!({"sampler_name": "res_multistep"}));
-    let sig = add("BasicScheduler", json!({"model": [unet, 0], "scheduler": "simple", "steps": STEPS, "denoise": 1.0}));
+    let guider = match tune["cfg"].as_f64().filter(|x| *x != 1.0) {
+        None => add("BasicGuider", json!({"model": unet, "conditioning": positive})),
+        Some(cfg) => {
+            let zero = add("ConditioningZeroOut", json!({"conditioning": positive}));
+            add("CFGGuider", json!({"model": unet, "positive": positive, "negative": [zero, 0], "cfg": cfg}))
+        }
+    };
+    let sampler = add("KSamplerSelect", json!({"sampler_name": word("sampler", "res_multistep")}));
+    let sig = add("BasicScheduler", json!({"model": unet, "scheduler": word("scheduler", "simple"), "steps": steps, "denoise": 1.0}));
     let noise = add("RandomNoise", json!({"noise_seed": seed}));
     let s = add("SamplerCustomAdvanced", json!({"noise": [noise, 0], "guider": [guider, 0], "sampler": [sampler, 0], "sigmas": [sig, 0], "latent_image": [cond, 1]}));
     let img = add("VAEDecode", json!({"samples": [s, 0], "vae": [vae, 0]}));
@@ -463,6 +521,15 @@ pub fn seg_graph_with(c: &Value, i: usize, seed: i64, o: &GraphOpts) -> Result<M
         let cv = add("CreateVideo", json!({"images": [so, 0], "fps": h3::FPS as f64, "audio": [so, 1]}));
         add("SaveVideo", json!({"video": [cv, 0], "filename_prefix": format!("{sub}/seg{:02}_{tag}", i + 1), "format": "auto", "format.codec": "auto"}));
     }
+    let patch = Patch::from(tune)?;
+    // 段的影片照固定檔名收回來接片
+    if patch.touches("SaveVideo", "filename_prefix") {
+        return Err("長片每段的存檔位置由繪匣管理，不能改 SaveVideo.filename_prefix".into());
+    }
+    let titles = Titles::from([(vae, "影片 VAE".to_string()), (avae, "聲音 VAE".to_string())]);
+    let mut hits = Hits::default();
+    patch.apply(&mut g, &titles, &mut hits)?;
+    patch.finish(&hits)?;
     Ok(g)
 }
 
@@ -552,6 +619,71 @@ mod tests {
             assert_eq!(src, if i == 0 { "H3ContinuousStartV14" } else { "H3ContinuousContinueV14" });
             assert_eq!(classes(&g, "MiniMaxH3RefModsLoader")[0]["inputs"]["mod_1"], "paintdeck/pd_char_7");
         }
+    }
+
+    /// 舊存檔（沒有 tune）換機器、換模型、接續、參考圖的組合，整理後的存檔和節點圖都要跟放寬前逐字相同
+    #[test]
+    fn old_chain_variants_unchanged() {
+        let base = json!({"id": "abc", "title": "t", "created": 1.0, "updated": 1.0, "first": "first_1.png", "ref": "ref_1.png",
+            "segments": [{"secs": 5, "text": "a"}, {"secs": 12.5, "text": "b", "last": "end.png"}, {"secs": 15, "text": "c", "refs": ["r1.png", "r2.png"]}, {"secs": 9, "text": "d"}]});
+        let mut out = vec![];
+        for (k, extra) in [json!({}), json!({"where": "local", "aspect": "16:9", "quality": "fast", "size": [864, 480], "first": null}), json!({"te": "mine.safetensors", "refs": ["r1.png", "r2.png"], "ref_dit": false, "quality": "high"})].iter().enumerate() {
+            let mut v = base.clone();
+            for (key, x) in extra.as_object().unwrap() {
+                v[key] = x.clone();
+            }
+            let c = normalize(&v).unwrap();
+            let opts = [GraphOpts::default(), GraphOpts { model: "x.gguf".into(), chunks: Some(8), ref_node: true, latent_in: Some("h3chain/abc/prev_1.safetensors".into()), ..Default::default() },
+                        GraphOpts { model: h3::OFFICIAL_REF2VA.into(), turbo_lora: true, ref_node: true, ..Default::default() }];
+            out.push(json!([k, "chain", c]).to_string());
+            for i in 0..4 {
+                for (j, o) in opts.iter().enumerate() {
+                    out.push(json!([k, i, j, seg_graph_with(&c, i, 9, o).unwrap()]).to_string());
+                }
+                out.push(json!([k, i, "rh", rh_params(&c, i, (i > 0).then_some("h3_prev.mp4"), 9)]).to_string());
+            }
+        }
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden").join("h3_chain_graphs_v1.jsonl");
+        if std::env::var_os("ANIMA_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, out.join("\n") + "\n").unwrap();
+        }
+        assert!(std::fs::read_to_string(&golden).unwrap().lines().eq(out.iter().map(String::as_str)), "舊長片的存檔或節點圖變了");
+    }
+
+    /// 進階設定（tune）：尺寸、步數、取樣、模型、LoRA、覆寫都照填的；填錯在存檔時就講
+    #[test]
+    fn tune_controls_every_segment() {
+        let base = json!({"id": "abc", "aspect": "2:3", "segments": [{"text": "a", "secs": 2.5}, {"text": "b", "secs": 40}],
+            "tune": {"size": "544x960", "steps": 20, "sampler": "euler", "scheduler": "beta", "cfg": 2.5, "shift_video": 6, "vae": "v.safetensors", "loras": [{"name": "m.safetensors", "strength": 0.5}],
+                     "sparse_attention": true, "overrides": [{"class": "H3ContinuousAnalyzeHandoverV14", "inputs": {"analysis_window": 48}}], "disable": ["PreviewAny"]}});
+        let c = normalize(&base).unwrap();
+        assert_eq!((c["aspect"].as_str(), c["segments"][0]["secs"].as_f64(), c["segments"][1]["secs"].as_f64()), (Some("2:3"), Some(2.5), Some(40.0)));
+        let g = seg_graph(&c, 1, 7).unwrap();
+        let one = |k: &str| classes(&g, k)[0]["inputs"].clone();
+        assert_eq!((one("H3ContinuousContinueV14")["width"].as_i64(), one("H3ContinuousContinueV14")["height"].as_i64()), (Some(544), Some(960)));
+        assert_eq!((one("BasicScheduler")["steps"].as_i64(), one("KSamplerSelect")["sampler_name"].as_str()), (Some(20), Some("euler")));
+        assert_eq!((one("CFGGuider")["cfg"].as_f64(), one("MiniMaxH3SigmaShift")["shift_video"].as_f64()), (Some(2.5), Some(6.0)));
+        assert_eq!((one("LoraLoaderModelOnly")["strength_model"].as_f64(), classes(&g, "BlockSparseAttention").len()), (Some(0.5), 1));
+        assert_eq!(one("H3ContinuousAnalyzeHandoverV14")["analysis_window"], 48);
+        assert!(classes(&g, "PreviewAny").is_empty());
+        for bad in [json!({"size": "100x100"}), json!({"vae": "../v"}), json!({"negative": "x"}), json!({"overrides": [{"class": "H3ContinuousSaveLatent", "inputs": {"filename_prefix": "x"}}]}), json!("x")] {
+            let mut v = base.clone();
+            v["tune"] = bad.clone();
+            assert!(normalize(&v).is_err(), "{bad}");
+        }
+        let mut v = base.clone();
+        v["tune"] = json!({"overrides": [{"class": "SaveVideo", "inputs": {"filename_prefix": "x"}}]});
+        assert!(seg_graph(&normalize(&v).unwrap(), 0, 7).is_err(), "段的檔名要固定，才收得回來接片");
+        // 拍了以後不能改尺寸，其他設定可以
+        let mut shot = c.clone();
+        shot["size"] = json!([544, 960]);
+        let mut next = shot.clone();
+        next["tune"]["steps"] = json!(8);
+        assert!(check_edit(&shot, &next).is_ok());
+        next["tune"]["size"] = json!("960x544");
+        assert!(check_edit(&shot, &next).is_err());
+        // RunningHub 走單鏡的組圖，設定一起帶過去
+        assert_eq!(rh_params(&c, 0, None, 1)["size"], "544x960");
     }
 
     /// 舊長片（沒有 refs、sheet）的節點圖，存在 tests\golden\chain_graph_v1.json；ANIMA_UPDATE_GOLDEN=1 時重寫
@@ -854,13 +986,16 @@ mod tests {
 
     #[test]
     fn normalize_clamps() {
-        let c = chain(json!([{"secs": 30, "text": "a", "lines": [{"at": 99, "text": "x"}]}, {"secs": 3, "text": "b"}]));
-        assert_eq!(c["segments"][0]["secs"], 15.0);
-        assert_eq!(c["segments"][0]["lines"][0]["at"], 15.0);
-        assert_eq!(c["segments"][1]["secs"], 5.0);
+        let c = chain(json!([{"secs": 300, "text": "a", "lines": [{"at": 999, "text": "x"}]}, {"secs": 1, "text": "b"}]));
+        assert_eq!(c["segments"][0]["secs"], 150.0);
+        assert_eq!(c["segments"][0]["lines"][0]["at"], 150.0);
+        assert_eq!(c["segments"][1]["secs"], 2.0);
         assert_eq!(c["segments"][1]["status"], "todo");
-        let many: Vec<Value> = (0..40).map(|_| json!({"text": "x"})).collect();
+        // 段數到檔名的兩位數為止；超過要講，不能默默丟掉後面的段
+        let many: Vec<Value> = (0..MAX_SEGS).map(|_| json!({"text": "x"})).collect();
         assert_eq!(chain(json!(many))["segments"].as_array().unwrap().len(), MAX_SEGS);
+        let over: Vec<Value> = (0..=MAX_SEGS).map(|_| json!({"text": "x"})).collect();
+        assert!(normalize(&json!({"segments": over})).is_err());
         assert!(normalize(&json!({"ref": "../x.png", "segments": [{}]})).is_err());
         assert!(normalize(&json!({"segments": [{"last": "a/b.png"}]})).is_err());
         assert_eq!(normalize(&json!({"segments": []})).unwrap()["segments"].as_array().unwrap().len(), 1);

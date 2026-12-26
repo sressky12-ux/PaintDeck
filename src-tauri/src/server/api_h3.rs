@@ -2,7 +2,7 @@
 //! 節點圖在 h3.rs；雲端的上傳素材、送圖收成品在 api_cloud.rs（upload_input、run_graph）。
 //!
 //! - GET  /api/h3/info：玩法範本、雲端／本機能不能跑、有哪些模型
-//! - POST /api/h3/media：素材（圖庫的圖或影片、上傳的檔）放進 input，影片轉 24fps、截到 15 秒
+//! - POST /api/h3/media：素材（圖庫的圖或影片、上傳的檔）放進 input，影片轉 24fps、預設截到 15 秒（max_secs 可改，0＝整支）
 //! - POST /api/h3/generate：背景送出（雲端或本機），進度從 websocket 收 type=h3
 //! - POST /api/h3/stop：停掉某個工作
 //! - POST /api/h3/write：用改寫腦袋把中文想法寫成 H3 官方格式的提示詞
@@ -22,9 +22,11 @@ use tokio_util::sync::CancellationToken;
 const TEMPLATES: &str = include_str!("../../../resources/h3/templates.json");
 /// 要雲端勾「H3 進階包」才有的玩法
 pub const ADVANCED: &[&str] = &["swap", "vfx", "style", "live", "control"];
-/// 一次最多出幾支
+/// 生成頁一次最多出幾支
 const MAX_COUNT: i64 = 4;
-/// 參考素材最長幾秒（H3 每段參考 2～15 秒）
+/// 影片台、片場自己指定支數：只防手滑多打一個零
+const MAX_RUNS: i64 = 100;
+/// 參考素材預設截到幾秒（官方建議每段參考 2～15 秒）；拍長片要用更長的原片、控制影片時由 max_secs 指定
 const MAX_SECS: f64 = 15.0;
 
 #[derive(Default)]
@@ -137,19 +139,21 @@ fn part_path(dst: &Path) -> PathBuf {
     dst.with_file_name(format!("{stem}.{:x}.part.{ext}", super::api_director::random_seed()))
 }
 
-/// ffmpeg 正規化素材的參數：影片轉 24fps（H3 只認 24）、截到 15 秒、H.264＋AAC；聲音截到 15 秒、轉成 wav
-pub fn ffmpeg_args(src: &Path, dst: &Path, kind: Kind) -> Vec<String> {
+/// ffmpeg 正規化素材的參數：影片轉 24fps（H3 只認 24）、H.264＋AAC；聲音轉成 wav。max_secs＝截到幾秒，0＝不截
+pub fn ffmpeg_args(src: &Path, dst: &Path, kind: Kind, max_secs: f64) -> Vec<String> {
     // 只准讀本機檔（素材是使用者給的檔，不讓它帶 ffmpeg 去連別的網址）
     let mut a: Vec<String> =
         ["-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-i"].map(String::from).into_iter().chain([src.display().to_string()]).collect();
-    let secs = format!("{MAX_SECS}");
+    if max_secs > 0.0 && kind != Kind::Image {
+        a.extend(["-t".to_string(), format!("{max_secs}")]);
+    }
     match kind {
         Kind::Video => a.extend(
-            ["-t", &secs, "-map", "0:v:0", "-map", "0:a:0?", "-r", "24", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            ["-map", "0:v:0", "-map", "0:a:0?", "-r", "24", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
              "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
                 .map(String::from),
         ),
-        Kind::Audio => a.extend(["-t", &secs, "-vn", "-ac", "2", "-ar", "48000"].map(String::from)),
+        Kind::Audio => a.extend(["-vn", "-ac", "2", "-ar", "48000"].map(String::from)),
         Kind::Image => {}
     }
     a.push(dst.display().to_string());
@@ -187,7 +191,22 @@ fn probe(ffprobe: &Path, f: &Path) -> Result<(i64, i64, f64, bool), String> {
     Ok((w, h, secs, audio))
 }
 
-/// {gallery_id} 或 {file_name, data_b64}：素材放進 input（h3_<雜湊>.<副檔名>），回 {name, kind, w, h, secs, audio}
+/// 素材截到幾秒、檔名要加的尾巴。預設 15 秒的檔名不變；不同長度要分開存，不然會拿到別的長度的快取
+fn media_cut(v: &Value) -> Result<(f64, String), String> {
+    let Some(secs) = (match v {
+        Value::Null => Some(MAX_SECS),
+        _ => v.as_f64().filter(|x| x.is_finite() && (0.0..=86400.0).contains(x)),
+    }) else {
+        return Err("素材長度（max_secs）要是秒數，0＝整支".into());
+    };
+    Ok(match secs {
+        x if x == MAX_SECS => (x, String::new()),
+        x if x == 0.0 => (x, "_full".into()),
+        x => (x, format!("_t{:.0}", x * 1000.0)),
+    })
+}
+
+/// {gallery_id} 或 {file_name, data_b64}，選填 max_secs：素材放進 input（h3_<雜湊>.<副檔名>），回 {name, kind, w, h, secs, audio}
 pub async fn media(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let (bytes, orig) = if let Some(id) = b.get("gallery_id").and_then(crate::py::int) {
         let r = app.db.image(id)?.ok_or_else(|| super::not_found("找不到這個圖庫項目"))?;
@@ -206,6 +225,7 @@ pub async fn media(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let kind = kind_of(&orig).ok_or_else(|| bad(format!("不認得這種檔案：{orig}（圖：png、jpg、webp；影片：mp4、webm、mov；聲音：wav、mp3、flac、m4a）")))?;
     let hash = Sha256::digest(&bytes).iter().take(6).map(|b| format!("{b:02x}")).collect::<String>();
     let ext = Path::new(&orig).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
+    let (max_secs, tail) = media_cut(&b["max_secs"]).map_err(bad)?;
     let input = app.paths.input.clone();
     let tools = crate::studio::tools(&app.paths.data);
     let r = blocking(move || -> Result<Value, String> {
@@ -221,14 +241,14 @@ pub async fn media(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         }
         let ffmpeg = tools.ffmpeg.clone().ok_or("找不到 ffmpeg：到剪輯台按「下載剪輯工具」，或打開「安裝與修復」再按一次開始安裝")?;
         let ffprobe = tools.ffprobe.clone().ok_or("找不到 ffprobe")?;
-        let (name, k) = if kind == Kind::Video { (format!("h3_{hash}.mp4"), "video") } else { (format!("h3_{hash}.wav"), "audio") };
+        let (name, k) = if kind == Kind::Video { (format!("h3_{hash}{tail}.mp4"), "video") } else { (format!("h3_{hash}{tail}.wav"), "audio") };
         let dst = input.join(&name);
         if !dst.exists() {
             // 原檔、轉出來的檔都用各自的暫存名：同一個檔同時放兩格也不會互蓋；轉成功才改成正式檔名（失敗不留半截檔）
             let part = part_path(&dst);
             let src = part.with_extension(format!("src.{ext}"));
             std::fs::write(&src, &bytes).map_err(|e| format!("存素材失敗：{e}"))?;
-            let res = run_tool(&ffmpeg, &ffmpeg_args(&src, &part, kind)).and_then(|_| std::fs::rename(&part, &dst).map_err(|e| e.to_string()));
+            let res = run_tool(&ffmpeg, &ffmpeg_args(&src, &part, kind, max_secs)).and_then(|_| std::fs::rename(&part, &dst).map_err(|e| e.to_string()));
             let _ = std::fs::remove_file(&src);
             if let Err(e) = res {
                 let _ = std::fs::remove_file(&part);
@@ -236,8 +256,9 @@ pub async fn media(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             }
         }
         let (w, h, secs, audio) = probe(&ffprobe, &dst)?;
-        if secs < 2.0 && kind == Kind::Video {
-            return Err(format!("參考影片太短（{secs:.1} 秒）：H3 要 2～15 秒"));
+        // MiniMaxH3ReferenceToVideo 少於 5 格直接報錯
+        if secs * h3::FPS as f64 + 0.01 < 5.0 && kind == Kind::Video {
+            return Err(format!("參考影片太短（{secs:.2} 秒）：H3 至少要 5 格（約 0.21 秒）"));
         }
         Ok(json!({"name": name, "kind": k, "w": w, "h": h, "secs": secs, "audio": audio || kind == Kind::Audio}))
     })
@@ -269,6 +290,12 @@ pub fn media_names(p: &Value) -> Vec<String> {
     }
     for it in p["items"].as_array().into_iter().flatten() {
         add(&it["name"]);
+    }
+    // 節點覆寫換上的素材：一樣要檢查檔名、上傳到雲端
+    if let Ok(patch) = h3::patch::Patch::from(p) {
+        for n in patch.media() {
+            add(&json!(n));
+        }
     }
     out
 }
@@ -304,9 +331,9 @@ pub(super) fn pick_local_model(models: &[String]) -> Option<String> {
 }
 
 // SelfLift 即使沒有 H3 放大權重也會列出 none 及其他家族的模型。
-fn has_h3_upscaler(values:&[Value])->bool{
+fn has_h3_upscaler(values:&[Value],want:&str)->bool{
     let files:Vec<_>=values.iter().filter_map(Value::as_str).map(String::from).collect();
-    files.iter().any(|v|v==h3::UPSCALER)||crate::comfy::match_listed(h3::UPSCALER,&files).is_some()
+    files.iter().any(|v|v==want)||crate::comfy::match_listed(want,&files).is_some()
 }
 /// 低顯存切塊的節點（ComfyUI-KJNodes 的 MiniMaxChunkFeedForward）在不在
 pub(super) async fn local_chunk_node(app: &Shared) -> bool {
@@ -393,9 +420,28 @@ pub(super) struct LocalFiles {
     pub vaes: Vec<String>,
 }
 
-/// H3 本機要的檔缺哪些（主模型、文字編碼器、影像 VAE、聲音 VAE）：空的＝都有
-pub(super) fn local_missing(have: &LocalFiles, model: &str, te: &str) -> Vec<String> {
-    let need = [(&have.unets, model), (&have.clips, te), (&have.vaes, h3::VAE), (&have.vaes, h3::AVAE)];
+/// 這次要用到的檔（主模型、文字編碼器、影像 VAE、聲音 VAE），沒指定的用預設
+pub(super) struct Needs {
+    pub model: String,
+    pub te: String,
+    pub vae: String,
+    pub avae: String,
+}
+
+impl Needs {
+    pub fn of(p: &Value, model: &str) -> Result<Needs, String> {
+        Ok(Needs {
+            model: model.to_string(),
+            te: h3::te_name(&p["te"])?.unwrap_or(h3::TE).to_string(),
+            vae: h3::file_or(p, "vae", h3::VAE)?.to_string(),
+            avae: h3::file_or(p, "audio_vae", h3::AVAE)?.to_string(),
+        })
+    }
+}
+
+/// H3 本機要的檔缺哪些：空的＝都有
+pub(super) fn local_missing(have: &LocalFiles, want: &Needs) -> Vec<String> {
+    let need = [(&have.unets, want.model.as_str()), (&have.clips, &want.te), (&have.vaes, &want.vae), (&have.vaes, &want.avae)];
     need.into_iter().filter(|(v,n)| {
         !v.iter().any(|x|x==n) && crate::comfy::match_listed(n,v).is_none()
             && !matches!(crate::comfy::pick_alternative(n,v),Ok(Some(_)))
@@ -407,12 +453,14 @@ pub(super) async fn local_files(app: &Shared) -> LocalFiles {
     let opt = |n: &'static str, f: &'static str| async move { names(app.comfy.options(n, f).await.unwrap_or_default()) };
     let mut unets = opt("UNETLoader", "unet_name").await;
     unets.extend(opt("UnetLoaderGGUF", "unet_name").await);
-    LocalFiles { unets, clips: opt("CLIPLoader", "clip_name").await, vaes: opt("VAELoader", "vae_name").await }
+    let mut clips = opt("CLIPLoader", "clip_name").await;
+    clips.extend(opt("CLIPLoaderGGUF", "clip_name").await);
+    LocalFiles { unets, clips, vaes: opt("VAELoader", "vae_name").await }
 }
 
 /// 送到本機前先查檔：缺了就直接講缺哪個、去哪補，不要送出去才拿到 ComfyUI 的「Value not in list」
-pub(super) async fn check_local_files(app: &Shared, model: &str, te: &str) -> Result<(), String> {
-    let miss = local_missing(&local_files(app).await, model, te);
+pub(super) async fn check_local_files(app: &Shared, want: &Needs) -> Result<(), String> {
+    let miss = local_missing(&local_files(app).await, want);
     if miss.is_empty() {
         return Ok(());
     }
@@ -420,6 +468,23 @@ pub(super) async fn check_local_files(app: &Shared, model: &str, te: &str) -> Re
         "本機缺 H3 影片要用的檔：{}。到「設定 → 安裝與修復」的安裝精靈勾「H3 影片（本機，選配）」下載，或改用雲端",
         miss.join("、")
     ))
+}
+
+/// 取樣器、排程器照這台 ComfyUI 的清單核對：兩段式要等第一段編碼跑完才輪到取樣，填錯名字先講才不會白等
+pub(super) async fn check_choices(app: &Shared, p: &Value) -> Result<(), String> {
+    for (key, what, node, field) in [("sampler", "取樣器", "KSamplerSelect", "sampler_name"), ("scheduler", "排程器", "BasicScheduler", "scheduler")] {
+        let want = tx(&p[key]);
+        if want.trim().is_empty() {
+            continue;
+        }
+        // 讀不到清單就不擋，讓 ComfyUI 自己驗
+        let have = app.comfy.options(node, field).await.unwrap_or_default();
+        if !have.is_empty() && !have.iter().any(|v| v == want.trim()) {
+            let names: Vec<&str> = have.iter().filter_map(Value::as_str).collect();
+            return Err(format!("本機 ComfyUI 沒有{what}「{}」。可用的：{}", want.trim(), names.join("、")));
+        }
+    }
+    Ok(())
 }
 
 /// 生成頁的比例 → H3 的比例選項（挑最接近的）
@@ -546,7 +611,7 @@ pub async fn submit_from_gen(app: &Shared, p: &Map<String, Value>, count: i64) -
         fit_chunks(o, local_chunk_node(app).await).map_err(bad)?;
     }
     let m = h["model"].as_str().unwrap_or("").to_string();
-    check_local_files(app, &m, h["te"].as_str().unwrap_or(h3::TE)).await.map_err(bad)?;
+    check_local_files(app, &Needs::of(&h, &m).map_err(bad)?).await.map_err(bad)?;
     {
         let (hh, input) = (h.clone(), app.paths.input.clone());
         blocking(move || h3::build(&hh, &input, 0)).await.map_err(|e| bad(e.0))?;
@@ -577,14 +642,14 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
     };
     let online = app.comfy.live().online;
     let names = |v: Vec<Value>| v.into_iter().filter_map(|x| x.as_str().map(str::to_owned)).collect::<Vec<_>>();
-    let local_hq = online && app.comfy.options("MinimaxH3LatentUpscaler3D","model_name").await.is_ok_and(|v|has_h3_upscaler(&v));
+    let local_hq = online && app.comfy.options("MinimaxH3LatentUpscaler3D","model_name").await.is_ok_and(|v|has_h3_upscaler(&v,h3::UPSCALER));
     let (local_nodes, local_models, local_loras, local_h3_loras, local_selflift) = if online {
         let nodes = local_nodes(&app).await;
         let models = local_models(&app).await;
         let loras = names(app.comfy.options("LoraLoaderModelOnly", "lora_name").await.unwrap_or_default());
         let h3_loras = local_h3_loras(&app, &loras).await;
         // 「SelfLift 兩段取樣」要裝 SelfLiftH3Sampler 自訂節點
-        let selflift = app.comfy.options("SelfLiftH3Sampler", "upscaler_model").await.is_ok_and(|v|has_h3_upscaler(&v));
+        let selflift = app.comfy.options("SelfLiftH3Sampler", "upscaler_model").await.is_ok_and(|v|has_h3_upscaler(&v,h3::UPSCALER));
         (nodes, models, loras, h3_loras, selflift)
     } else {
         (false, vec![], vec![], vec![], false)
@@ -597,6 +662,7 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         && app.comfy.object_info("ImageFromBatch").await.is_ok()
         && app.comfy.object_info("MiniMaxH3AddGuide").await.is_ok();
     let ref_latents = online && local_ref_latents_node(&app).await;
+    let choices = if online { local_choices(&app).await } else { json!({}) };
     ok(json!({
         "templates": templates,
         "modes": h3::MODES,
@@ -608,10 +674,33 @@ pub async fn info(State(app): State<Shared>) -> ApiResult {
         "cloud_selflift": cloud_selflift,
         "local": {"online": online, "nodes": local_nodes, "models": local_models, "loras": local_loras, "h3_loras": local_h3_loras, "selflift": local_selflift, "two_pass":local_hq,
                   "motion_native": motion, "motion_end": motion, "motion_frames": if motion { h3::CONTINUE_FRAMES } else { 0 }, "ref_latents": ref_latents,
-                  "chunk": local_chunk, "split_encode": local_split, "pick": local_pick},
+                  "chunk": local_chunk, "split_encode": local_split, "pick": local_pick, "choices": choices},
         "defaults": {"model": h3::MODEL, "official_ref2va": h3::OFFICIAL_REF2VA, "steps": 8, "sampler": "res_multistep", "scheduler": "simple",
                      "seconds": 5, "quality": "std", "aspect": "16:9", "mode_loras": h3::MODE_LORAS.iter().map(|(m, f, t)| json!({"mode": m, "file": f, "trigger": t})).collect::<Vec<_>>()},
     }))
+}
+
+/// 本機 ComfyUI 現在能選的東西（全部讀 /object_info，不寫死）和節點自己的上限，給畫面做選單
+async fn local_choices(app: &Shared) -> Value {
+    let list = |node: &'static str, field: &'static str| async move { app.comfy.options(node, field).await.unwrap_or_default() };
+    let mut encoders = list("CLIPLoader", "clip_name").await;
+    encoders.extend(list("CLIPLoaderGGUF", "clip_name").await.into_iter().filter(|v| v.as_str().is_some_and(|n| n.to_lowercase().ends_with(".gguf"))));
+    let mut upscalers = list("SelfLiftH3Sampler", "upscaler_model").await;
+    for v in list("MinimaxH3LatentUpscaler3D", "model_name").await {
+        if !upscalers.contains(&v) {
+            upscalers.push(v);
+        }
+    }
+    let attention = list("ModelAttentionBackend", "attention").await;
+    let sparse = app.comfy.object_info("BlockSparseAttention").await.is_ok();
+    let length = app.comfy.object_info("MiniMaxH3ImageToVideo").await.map(|v| v["input"]["required"]["length"][1]["max"].clone()).unwrap_or(Value::Null);
+    json!({
+        "samplers": list("KSamplerSelect", "sampler_name").await, "schedulers": list("BasicScheduler", "scheduler").await,
+        "vaes": list("VAELoader", "vae_name").await, "text_encoders": encoders, "upscalers": upscalers,
+        "attention_backends": attention, "sparse_attention": sparse,
+        "limits": {"size_step": 32, "size_min": 32, "size_max": 16384, "frame_step": 17, "frame_base": 5, "frames_max": length, "trained_frames": h3::TRAINED_FRAMES,
+                   "fps": h3::FPS, "images": h3::MAX_IMAGES, "videos": h3::MAX_VIDEOS, "audios": h3::MAX_AUDIOS},
+    })
 }
 
 // ---------------------------------------------------------------- 送出
@@ -640,16 +729,13 @@ pub(super) fn params_of(b: &Value, local_models: &[String]) -> Result<Map<String
 pub async fn preview_graph(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let input = app.paths.input.clone();
     let mut p = b["params"].clone();
-    if p["h3_mode"] != "board" || p["prompt"].as_str().is_none_or(|v| v.len() > 24000) {
+    if p["h3_mode"] != "board" || p["prompt"].as_str().is_none_or(|v| v.len() > 200_000) {
         return Err(bad("僅支援工作台單鏡拍攝單"));
     }
     let items = p["items"].as_array().ok_or_else(|| bad("缺少素材清單"))?;
-    if items.len() > 40 || items.iter().any(|item| {
-        let n = item["name"].as_str().unwrap_or("");
-        item["kind"] != "image" || !media_name_ok(n) || kind_of(n) != Some(Kind::Image)
-            || !n.bytes().all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-' | b'.'))
-    }) {
-        return Err(bad("素材必須是已匯入的 H3 圖片"));
+    if items.len() > 512 || media_names(&p).iter().any(|n| !media_name_ok(n) || !crate::h3chain::file_ok(n))
+        || items.iter().any(|item| item["kind"] == "image" && kind_of(item["name"].as_str().unwrap_or("")) != Some(Kind::Image)) {
+        return Err(bad("素材必須是已匯入的 H3 素材"));
     }
     if p["seed"].as_i64().is_none_or(|seed| seed < 0) {
         p["seed"] = json!(0);
@@ -659,10 +745,12 @@ pub async fn preview_graph(State(app): State<Shared>, Body(b): Body) -> ApiResul
     let graph = blocking(move || -> Result<Value, String> {
         if split {
             let g = h3::build_split(&p, &input, 0, "preview", refs).map_err(|e| e.0)?;
-            Ok(json!({"stages":[g.encode_nodes,g.sample_nodes],"info":g.info}))
+            let names = [h3::patch::describe(&g.encode_nodes, &g.encode_titles), h3::patch::describe(&g.sample_nodes, &g.sample_titles)];
+            Ok(json!({"stages":[g.encode_nodes,g.sample_nodes],"info":g.info,"nodes":names}))
         } else {
-            let (nodes, info) = h3::build(&p, &input, 0).map_err(|e| e.0)?;
-            Ok(json!({"stages":[nodes],"info":info}))
+            let g = h3::build_titled(&p, &input, 0).map_err(|e| e.0)?;
+            let names = h3::patch::describe(&g.nodes, &g.titles);
+            Ok(json!({"stages":[g.nodes],"info":g.info,"nodes":[names]}))
         }
     }).await.map_err(bad)?;
     ok(graph)
@@ -680,7 +768,7 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         let input = app.paths.input.clone();
         p = blocking(move || adopt_first(&input, &mut p).map(|_| p)).await.map_err(bad)?;
     }
-    let count = b.get("count").and_then(crate::py::int).unwrap_or(1).clamp(1, MAX_COUNT);
+    let count = b.get("count").and_then(crate::py::int).unwrap_or(1).clamp(1, if b.get("gen").is_some() { MAX_COUNT } else { MAX_RUNS });
     if p.get("seed").and_then(crate::py::int).is_none_or(|s| s < 0) {
         p.insert("seed".into(), json!(super::api_director::random_seed()));
     }
@@ -716,16 +804,22 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         for (key,node,field) in [("selflift","SelfLiftH3Sampler","upscaler_model"),("two_pass","MinimaxH3LatentUpscaler3D","model_name")] {
             if !crate::py::truthy(p.get(key)){continue}
             let choices=app.comfy.options(node,field).await.map_err(|_|bad(format!("本機未載入 {node}，請先關閉這項加速或高畫質二采；不需重裝 H3 主模型")))?;
-            if !has_h3_upscaler(&choices){return Err(bad(format!("本機 {node} 缺少放大權重 models/latent_upscale_models/{}，可先關閉這個選項",h3::UPSCALER)))}
+            let want=tx(&p.get("upscaler").cloned().unwrap_or_default());
+            let want=if want.trim().is_empty(){h3::UPSCALER}else{want.trim()};
+            if !has_h3_upscaler(&choices,want){return Err(bad(format!("本機 {node} 缺少放大權重 models/latent_upscale_models/{want}，可先關閉這個選項")))}
         }
     }
     fit_chunks(&mut p, has_chunk_node).map_err(bad)?;
     let p = Value::Object(p);
     let mode = mode_of(&p);
     let refmods = crate::refmod::names_of(&p).map_err(bad)?;
-    // 先組一次：參數錯了直接回錯誤，不用等背景
+    // 先組一次：參數錯了直接回錯誤，不用等背景。節點覆寫要看最後送哪一種圖（兩段式的節點不一樣），留到下面再驗
     {
-        let (pp, input) = (p.clone(), app.paths.input.clone());
+        let (mut pp, input) = (p.clone(), app.paths.input.clone());
+        if let Some(o) = pp.as_object_mut() {
+            o.remove("overrides");
+            o.remove("disable");
+        }
         blocking(move || h3::build(&pp, &input, 0)).await.map_err(|e| bad(e.0))?;
     }
     for n in &names {
@@ -758,17 +852,17 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             "" => h3::MODEL,
             m => m,
         };
-        check_local_files(&app, model, h3::te_name(&p["te"]).map_err(bad)?.unwrap_or(h3::TE)).await.map_err(bad)?;
+        check_local_files(&app, &Needs::of(&p, model).map_err(bad)?).await.map_err(bad)?;
+        check_choices(&app, &p).await.map_err(bad)?;
         super::api_refmod::ensure_local(&app, &refmods).await.map_err(bad)?;
         let has_split_nodes = local_split_nodes(&app).await;
         local_has_ref_latents = local_ref_latents_node(&app).await;
         local_split = resolve_local_split(&p, model, has_split_nodes, local_has_ref_latents).map_err(bad)?;
-        if local_split {
-            let (pp, input) = (p.clone(), app.paths.input.clone());
-            let has_ref = local_has_ref_latents;
-            blocking(move || h3::build_split(&pp, &input, 0, "check", has_ref).map(|_| ())).await.map_err(|e| bad(e.0))?;
-        }
     }
+    let checked = {
+        let (pp, input, has_ref) = (p.clone(), app.paths.input.clone(), local_has_ref_latents);
+        blocking(move || if local_split { h3::build_split(&pp, &input, 0, "check", has_ref).map(|s| s.info) } else { h3::build(&pp, &input, 0).map(|g| g.1) }).await.map_err(|e| bad(e.0))?
+    };
     let task = format!("h3-{:x}", super::api_director::random_seed());
     let token = CancellationToken::new();
     if cloud {
@@ -804,7 +898,11 @@ pub async fn generate(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             Err(e) => emit(&a, &t, "error", friendly_error(&e), json!({})),
         }
     });
-    ok(json!({"ok": true, "task": task}))
+    let mut reply = json!({"ok": true, "task": task});
+    if checked["warnings"].is_array() {
+        reply["warnings"] = checked["warnings"].clone();
+    }
+    ok(reply)
 }
 
 fn one(p: &Value, i: i64) -> Value {
@@ -949,20 +1047,19 @@ async fn run_local_split(app: &Shared, task: &str, p: &Value, count: i64, has_re
     wait_local_encode(app, &enc_pid, token).await?;
 
     emit(app, task, "running", "暫存條件並釋放 32B 文字編碼器記憶體…", json!({}));
-    let bytes = app
-        .comfy
-        .view(&first_split.cond_output_name, "conditioning", "output")
-        .await
-        .map_err(|e| format!("讀取第 1 段編碼檔失敗：{}", e.0))?;
-    let emb_path = emb_dir.join(&first_split.cond_emb_name);
-    let out_tmp = app.paths.output.join("conditioning").join(&first_split.cond_output_name);
-    blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(&emb_dir).map_err(|e| format!("建立 embeddings 資料夾失敗：{e}"))?;
-        std::fs::write(&emb_path, &bytes).map_err(|e| format!("寫入暫存條件檔失敗：{e}"))?;
-        let _ = std::fs::remove_file(&out_tmp);
-        Ok(())
-    })
-    .await?;
+    // 有負面提示詞時是兩份條件檔
+    for (output_name, emb_name) in [(first_split.cond_output_name, first_split.cond_emb_name)].into_iter().chain(first_split.negative) {
+        let bytes = app.comfy.view(&output_name, "conditioning", "output").await.map_err(|e| format!("讀取第 1 段編碼檔失敗：{}", e.0))?;
+        let (dir, emb_path) = (emb_dir.clone(), emb_dir.join(&emb_name));
+        let out_tmp = app.paths.output.join("conditioning").join(&output_name);
+        blocking(move || -> Result<(), String> {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("建立 embeddings 資料夾失敗：{e}"))?;
+            std::fs::write(&emb_path, &bytes).map_err(|e| format!("寫入暫存條件檔失敗：{e}"))?;
+            let _ = std::fs::remove_file(&out_tmp);
+            Ok(())
+        })
+        .await?;
+    }
 
     // 關鍵：把 15GB Qwen3-VL 徹底清出 RAM＋VRAM 再載入 13GB 影片模型
     let _ = app.comfy.post("/free", &json!({"unload_models": true, "free_memory": true})).await;
@@ -1017,7 +1114,7 @@ pub fn writer_of(mode: &str) -> (&'static str, &'static str) {
 /// 送給腦袋的那段請求（模式、秒數、素材清單、想法）
 pub fn writer_request(mode: &str, secs: f64, media: &[Value], idea: &str, trigger: Option<&str>) -> String {
     let (name, _) = writer_of(mode);
-    let mut t = format!("Mode: {name}\nDuration: {:.2} seconds\n", h3::frames(secs) as f64 / h3::FPS as f64);
+    let mut t = format!("Mode: {name}\nDuration: {:.2} seconds\n", h3::length_of(secs) as f64 / h3::FPS as f64);
     if mode == "continue" {
         t.push_str("This clip continues directly from the end of the previous clip (no cut, no reset). The previous clip's last frames are already pinned at the start of this clip, so there is no <Picture 1>: do not write any <Picture N> tag.\n");
     }
@@ -1155,19 +1252,24 @@ mod tests {
     }
     #[test]
     fn real_upscaler_only(){
-        assert!(!has_h3_upscaler(&[json!("none"),json!("steppe_wan_2_1_200M_1step.safetensors")]));
-        assert!(has_h3_upscaler(&[json!(format!("h3/{}",h3::UPSCALER))]));
+        assert!(!has_h3_upscaler(&[json!("none"),json!("steppe_wan_2_1_200M_1step.safetensors")],h3::UPSCALER));
+        assert!(has_h3_upscaler(&[json!(format!("h3/{}",h3::UPSCALER))],h3::UPSCALER));
     }
     #[test]
     fn missing_files_listed() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let want = |model: &str| Needs::of(&json!({}), model).unwrap();
         let only_unet = LocalFiles { unets: s(&[h3::MODEL_W4A8]), clips: vec![], vaes: vec![] };
-        assert_eq!(local_missing(&only_unet, h3::MODEL_W4A8, h3::TE), vec![h3::TE, h3::VAE, h3::AVAE]);
+        assert_eq!(local_missing(&only_unet, &want(h3::MODEL_W4A8)), vec![h3::TE, h3::VAE, h3::AVAE]);
         let all = LocalFiles { unets: s(&[h3::MODEL_W4A8]), clips: s(&[h3::TE]), vaes: s(&[h3::VAE, h3::AVAE]) };
-        assert!(local_missing(&all, h3::MODEL_W4A8, h3::TE).is_empty());
+        assert!(local_missing(&all, &want(h3::MODEL_W4A8)).is_empty());
         let nested=LocalFiles{unets:all.unets.clone(),clips:vec!["H3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors".into()],vaes:all.vaes.iter().map(|f|format!("H3/{f}")).collect()};
-        assert!(local_missing(&nested,h3::MODEL_W4A8,h3::TE).is_empty());
-        assert_eq!(local_missing(&all, "my-own-h3.safetensors", h3::TE), vec!["my-own-h3.safetensors"]);
+        assert!(local_missing(&nested,&want(h3::MODEL_W4A8)).is_empty());
+        assert_eq!(local_missing(&all, &want("my-own-h3.safetensors")), vec!["my-own-h3.safetensors"]);
+        // 自己選的編碼器、VAE 也照清單核對
+        let own = Needs::of(&json!({"te": "t.gguf", "vae": "v.safetensors", "audio_vae": "a.safetensors"}), h3::MODEL_W4A8).unwrap();
+        assert_eq!(local_missing(&all, &own), vec!["t.gguf", "v.safetensors", "a.safetensors"]);
+        assert!(Needs::of(&json!({"vae": "../v"}), "m").is_err());
     }
 
     /// 雲端送 H3 之前：沒開好、沒裝 H3 包都要擋（導演台跟 /api/h3/generate 同一句）
@@ -1318,11 +1420,18 @@ mod tests {
 
     #[test]
     fn ffmpeg_args_for_media() {
-        let v = ffmpeg_args(Path::new("a.mov"), Path::new("b.mp4"), Kind::Video).join(" ");
+        let v = ffmpeg_args(Path::new("a.mov"), Path::new("b.mp4"), Kind::Video, MAX_SECS).join(" ");
         assert!(v.contains("-r 24") && v.contains("-t 15") && v.ends_with("b.mp4") && v.contains("0:a:0?"), "{v}");
         assert!(v.contains("-protocol_whitelist file -i a.mov"), "{v}");
-        let a = ffmpeg_args(Path::new("a.mp3"), Path::new("b.wav"), Kind::Audio).join(" ");
+        let a = ffmpeg_args(Path::new("a.mp3"), Path::new("b.wav"), Kind::Audio, MAX_SECS).join(" ");
         assert!(a.contains("-t 15") && a.contains("-vn") && !a.contains("-r 24"), "{a}");
+        // 拍長片用的原片：自己決定截到幾秒，0＝整支；不同長度各存各的檔
+        let v = ffmpeg_args(Path::new("a.mov"), Path::new("b.mp4"), Kind::Video, 0.0).join(" ");
+        assert!(!v.contains("-t ") && v.contains("-r 24"), "{v}");
+        assert_eq!(media_cut(&Value::Null).unwrap(), (15.0, String::new()));
+        assert_eq!(media_cut(&json!(0)).unwrap().1, "_full");
+        assert_eq!(media_cut(&json!(42.5)).unwrap(), (42.5, "_t42500".into()));
+        assert!(media_cut(&json!(-1)).is_err() && media_cut(&json!("x")).is_err());
         assert_eq!(kind_of("x.MP4"), Some(Kind::Video));
         assert_eq!(kind_of("x.webp"), Some(Kind::Image));
         assert_eq!(kind_of("x.flac"), Some(Kind::Audio));
@@ -1351,6 +1460,9 @@ mod tests {
         let p = json!({"first": "a.png", "last": "b.png", "refs": {"images": ["a.png", "c.png"], "videos": ["v.mp4"], "audios": ["s.wav"]},
                        "keys": [{"image": "k.png", "secs": 1}], "source": "src.mp4", "prev": ""});
         assert_eq!(media_names(&p), vec!["a.png", "b.png", "src.mp4", "c.png", "v.mp4", "s.wav", "k.png"]);
+        // 覆寫換上的素材也要檢查、上傳
+        let p = json!({"overrides": [{"class": "LoadImage", "title": "h3_a.png", "inputs": {"image": "h3_b.png"}}, {"class": "KSamplerSelect", "inputs": {"sampler_name": "euler"}}]});
+        assert_eq!(media_names(&p), vec!["h3_b.png"]);
     }
 
     #[test]

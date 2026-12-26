@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url');
 
 test('偵測：壓字、切字、溢出，各抓對、不誤報', async (t) => {
   if (!fs.existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')) return t.skip('沒有 Edge');
-  const source = fs.readFileSync(path.join(__dirname, '../tools/ui_audit/detect.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../ui/js/repair/layout.js'), 'utf8');
   const { openEdge } = await import('../tools/ui_audit/cdp.mjs');
   const edge = await openEdge({ port: 0 });
   t.after(() => edge.close());

@@ -37,6 +37,7 @@ import * as topbar from "./topbar.js";
 import { closeAllCaps, mountDock } from "./dock.js";
 import * as taglibPage from "./taglibpage.js";
 import * as modeldrop from "./modeldrop.js";
+import { apply as applyRepairs } from "./repair/patches.js";
 
 function showPage(p) {
   // 忽略局部導覽或失效的舊連結，避免把所有主頁一起隱藏。
@@ -103,6 +104,17 @@ function setOnline(on, remaining) {
 
 // 斷線重連（伺服器重開、換版）後要重讀整份狀態：斷線那段時間的 comfy 事件收不到，模型清單和設定可能已經變了
 let connectedOnce = false;
+let idleReconcileTimer = 0;
+function clearIdleReconcile() {
+  if (idleReconcileTimer) { clearTimeout(idleReconcileTimer); idleReconcileTimer = 0; }
+}
+function scheduleIdleReconcile() {
+  if (!gen.S.pending.size || idleReconcileTimer) return;
+  idleReconcileTimer = setTimeout(() => {
+    idleReconcileTimer = 0;
+    if (gen.S.pending.size) gen.reconcile({ silent: true });
+  }, 2500);
+}
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = "blob";
@@ -121,8 +133,8 @@ function connect() {
         break;
       }
       case "comfy": setOnline(m.online); if (m.online) refreshState(); else toast("ComfyUI 連線中斷，正在重新連線…", "err"); break;
-      case "queue": setOnline(true, m.remaining); if (!m.remaining) { $("#topProg > div").style.width = "0"; deck.idle(); } break;
-      case "start": gen.onStart(m.job); queue.onStart(m.job); deck.onStart(m.job, gen.S.pending.has(m.job)); break;
+      case "queue": setOnline(true, m.remaining); if (!m.remaining) { $("#topProg > div").style.width = "0"; deck.idle(); scheduleIdleReconcile(); } else clearIdleReconcile(); break;
+      case "start": clearIdleReconcile(); gen.onStart(m.job); queue.onStart(m.job); deck.onStart(m.job, gen.S.pending.has(m.job)); break;
       case "progress": gen.onProgress(m); queue.onProgress(m); deck.onProgress(m); $("#topProg > div").style.width = `${(100 * m.value) / m.max}%`; break;
       case "image": if (gen.S.pending.has(m.job)) queue.onImage(m.job, m.image); play.onImage(m.job, m.image); gen.onImage(m.job, m.image); gallery.onNewImage(m.image); charsheet.onImage(m.job, m.image); framepick.onImage(m.job, m.image); train.onImage(m.job, m.image); break;
       case "comic": comic.onEvent(m); break;
@@ -232,6 +244,7 @@ const agDock = mountDock($("#agHost"), {
 
 // 介面語言：存的不是繁中才載入（簡中 OpenCC、英文字典）；先翻好原始畫面再讓各頁初始化（觀景窗的字會被 deck.js 切成小段），
 // 之後新長出來的字由 MutationObserver 接著翻。繁中直接回來，不用等。
+applyRepairs();   // 維修空間調過的字色、字級
 await i18n.init();
 deck.init();
 system.init();
@@ -240,6 +253,7 @@ gen.init();
 stage.init(stageDock);
 import("./aw-console.js?rev=2214").then(()=>import("./transport.js")).catch(e=>console.error("AW-2000",e));
 finder.init(stageDock);
+for (const b of $$("[data-repair-open]")) b.onclick = () => import("./repair/bay.js").then((m) => m.open());
 taglibPage.init();   // 要在 gen.init 之後：隨機頁接的是生成頁的提示詞框
 modeldrop.init();   // 全域拖放加裝模型（視窗任何地方）
 gallery.init();

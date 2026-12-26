@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const EDGE = process.env.PAINTDECK_AUDIT_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+// 先用 Chrome：2026-12-26 起這台的 Edge 無頭模式一開就退出（代碼 0、沒有訊息）
+const EDGE = process.env.PAINTDECK_AUDIT_BROWSER || ['C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
 const TIMEOUT = 30000;
 
 async function bounded(promise, label, ms = TIMEOUT) {
@@ -77,8 +80,8 @@ export async function openEdge({ port = 9335, profileDir, width = 1920, height =
     }
     ws?.close();
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      try { await bounded(closed, '關閉 Edge', 1500); }
-      catch { child.kill(); await bounded(closed, '結束 Edge'); }
+      try { await bounded(closed, '關閉測試瀏覽器', 10000); }
+      catch { if (child.exitCode === null && child.signalCode === null) child.kill(); await bounded(closed, '結束測試瀏覽器', 90000); }
     }
     if (profileDir == null) await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -87,7 +90,7 @@ export async function openEdge({ port = 9335, profileDir, width = 1920, height =
     child = spawn(EDGE, ['--headless=new', '--disable-gpu', '--no-first-run',
       '--remote-debugging-port=' + port, '--user-data-dir=' + profile,
       '--window-size=' + width + ',' + height, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
-    closed = new Promise(resolve => child.once('close', resolve));
+    closed = new Promise(resolve => { child.once('exit', resolve); child.once('error', resolve); });
     // 等這個程序自己公布埠號，避免連到另一個 Edge 或反覆啟動。
     const endpoint = await bounded(new Promise((resolve, reject) => {
       let stderr = '';

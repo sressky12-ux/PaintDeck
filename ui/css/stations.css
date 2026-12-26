@@ -45,6 +45,8 @@ html[data-aw] .unit-head #topPage{color:var(--label);font-weight:700}
 #page-train .tr-steps{background:#1d2120;border-radius:6px;padding:4px;box-shadow:inset 0 2px 4px #0004}
 #trSteps button.on{background:#293731;color:#a7ebcf;box-shadow:inset 0 -3px #79d7a0}
 #trSteps button:disabled{background:#353936;color:#d1d3c8}
+#trSteps button:disabled .n{color:inherit}
+:root[data-theme="dark"] #page-train .tr-keys .akey.on{background:#ffce78;color:#211c15}
 #trStatus{font-family:var(--f-data);font-variant-numeric:tabular-nums}
 #page-api .llm-card,#page-settings .settings .box{border:1px solid var(--mx-line);box-shadow:inset 0 1px var(--mx-rim),0 2px 3px #0002}
 :is(#page-api,#page-settings) .settings section.box > label:first-child{border-inline-start:3px solid var(--aw-accent);padding-left:8px;font-weight:700}

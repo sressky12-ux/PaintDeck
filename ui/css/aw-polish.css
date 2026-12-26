@@ -7,7 +7,7 @@
 #page-gen.mx.stage-split #genRow #genNodeCfg{grid-column:1;white-space:normal;overflow-wrap:anywhere;font-size:12px;padding:4px;line-height:1.18}
 #page-gen.mx.stage-split #genRow #stopBtn{grid-column:2;min-width:36px;min-height:34px}
 #page-gen.mx.stage-split #genRow #genBtn{grid-column:3;min-width:0;width:100%;padding:4px;letter-spacing:2px;font-size:17px;height:46px;justify-content:center}
-#page-gen.mx.stage-split #genRow #genBtn small{font-size:9px;letter-spacing:0}
+#page-gen.mx.stage-split #genRow #genBtn small{font-size:11px;letter-spacing:0}
 #page-gen.mx.stage-split #genRow #genNodeWrap:not([hidden]){grid-column:1/-1;max-width:100%;display:flex;gap:5px;align-items:center}
 #page-gen.mx.stage-split #genRow #genNodeWrap select{min-width:0;flex:1}
 #page-gen.mx.stage-split #genRow:has(#genNodeWrap:not([hidden])){grid-template-rows:minmax(0,1fr) auto auto}

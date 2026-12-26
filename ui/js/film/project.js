@@ -88,9 +88,11 @@ export function fromLegacy(data, chain) {
   p.origin = { type: chain ? "chain" : "director", id: data.id };
   return validate(p);
 }
+/** H3 節點上限 3600 格，且只收 17k+5，能拍的最大值是 3592。 */
+export const comfyMax = 3592;
 export function draft(p, index, single = false) {
   const clips = single ? [p.clips[index]] : p.clips;
-  if (clips.length > 30) throw Error("一次最多 30 鏡");
+  if (clips.length > 99) throw Error("一次最多 99 鏡");
   const seen = new Set();
   let previous;
   const segments = clips.map((c, i) => {
@@ -100,8 +102,10 @@ export function draft(p, index, single = false) {
       throw Error("請選未裁切的待拍鏡頭，或用單鏡另存");
     if (i && (s.first || s.link !== [previous.id, previous.take, previous.length].join(":")))
       throw Error("第 " + (i + 1) + " 鏡接續不相符，請改用單鏡或重新確認接續");
-    if (!s.prompt.trim() || s.length % fps || s.length < 5 * fps || s.length > 15 * fps)
-      throw Error("請填寫第 " + (i + 1) + " 鏡提示詞，長度須為 5～15 整秒");
+    if (s.poses?.some((x) => !x.off)) throw Error("這一鏡有姿勢圖，只有 Tela 會用。請把引擎切到 Tela，或先清空姿勢圖");
+    if (!s.prompt.trim()) throw Error("請填寫第 " + (i + 1) + " 鏡提示詞");
+    // 長片逐段接續時，接續節點要求每段至少 2 秒。
+    if (s.length > comfyMax || (!single && s.length < 2 * fps)) throw Error("第 " + (i + 1) + " 鏡的長度超出 ComfyUI 節點範圍（" + (single ? "最長 149" : "2～149") + " 秒）");
     seen.add(s.id);
     previous = s;
     const refs = enabledRefs(s);

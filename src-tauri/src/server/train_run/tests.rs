@@ -276,3 +276,17 @@ fn ssh_stop_checks_project_and_pid() {
     assert!(s.contains("$(cat project 2>/dev/null) == 'p123'") && s.contains("owned_pid") && s.contains("flock"));
     assert!(s.contains("kill -TERM -- \"-$pid\""));
 }
+
+#[test]
+fn install_error_message_detects_missing_gpu_without_proxy_hint() {
+    let gpu_msg = super::trainer::install_error_message(
+        "指令失敗（代碼 1）",
+        &["[x] No supported GPU detected (NVIDIA CUDA, AMD ROCm, or Apple Silicon).".into()],
+    );
+    assert!(gpu_msg.contains("NVIDIA"));
+    assert!(gpu_msg.contains("WSL2"));
+    assert!(!gpu_msg.contains("TUN"));
+
+    let net_msg = super::trainer::install_error_message("指令失敗（代碼 1）", &["ReadTimeoutError".into()]);
+    assert!(net_msg.contains("TUN"));
+}

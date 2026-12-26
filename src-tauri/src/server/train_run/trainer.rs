@@ -304,6 +304,19 @@ print('套件齊全（%d 個，略過 %d 行）' % (len(want), len(skipped)))"#;
 /// 大陸網路：pip／git 拉 GitHub、PyPI 常超時，系統代理模式不一定管得到子程序
 pub(super) const NET_HINT: &str = "在中國大陸的話，先把代理工具切到 TUN（虛擬網卡）模式再按一次「安裝訓練器」：pip 和 git 不一定會走系統代理";
 
+/// 辨識安裝失敗是不是「找不到支援的顯卡」，避免誤掛大陸代理提示。
+pub(super) fn install_error_message(err: &str, logs: &[String]) -> String {
+    let no_gpu = logs.iter().rev().take(20).any(|line| {
+        let low = line.to_ascii_lowercase();
+        low.contains("no supported gpu detected") || low.contains("torch.cuda.is_available() is false")
+    });
+    if no_gpu {
+        "找不到支援的訓練顯卡（Windows 本機訓練器目前僅支援 NVIDIA 顯卡）。若使用 AMD 顯卡，可依下方教學改用 WSL2（Ubuntu）＋ ROCm 7.2 接繪匣訓練小幫手，或改選雲端顯卡／C 站／魔塔。".into()
+    } else {
+        format!("{err}。{NET_HINT}")
+    }
+}
+
 /// 套件核對結果。Broken＝確定裝得不完整（該撤「裝好了」的標記、要重裝）；Unsure＝檢查本身沒跑成（逾時、開不起來），環境可能是好的
 pub(super) enum Deps {
     Ok,
@@ -419,7 +432,8 @@ pub(super) async fn install_run(app: &Shared) -> Result<(), String> {
     if let Err(e) = run_logged(app, cmd).await {
         // 安裝管理器失敗，但環境之前已經裝好（或使用者自己裝的）：先不擋，交給下面的 torch.cuda 檢查決定能不能用
         if venv_python(&kit).is_none() {
-            return Err(format!("{e}。{NET_HINT}"));
+            let logs = inst().log.clone();
+            return Err(install_error_message(&e, &logs));
         }
         say(app, format!("ai-toolkit 安裝管理器沒跑完（{e}），改用已經裝好的環境，下面檢查它能不能用…"));
     }

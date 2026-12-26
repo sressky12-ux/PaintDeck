@@ -67,12 +67,9 @@ export function referencePrompt(s, items) {
 }
 
 export const motionCount = 22;
-// 影音台單鏡依畫質，拍攝前先檢查原片能否沿用，後端再依實際畫質驗證。
-export function checkMotionSize({ width, height }, quality = "fast") {
-  const mp = quality === "high" ? 0.98 : quality === "standard" ? 0.6 : 0.4;
-  const scale = Math.sqrt((mp * 1048576) / (width * height));
-  if (![width, height].every((n) => n >= 256 && n % 32 === 0 && n <= 32 * Math.round(n * scale / 32)))
-    throw Error("不能沿用 " + width + "×" + height + "。寬高至少 256、皆為 32 的倍數且須符合所選畫質。請取消沿用原片尺寸。");
+export function checkMotionSize({ width, height }) {
+  if (![width, height].every((n) => n >= 32 && n % 32 === 0))
+    throw Error("不能沿用 " + width + "×" + height + "。H3 的寬高都要是 32 的倍數，請取消沿用原片尺寸。");
 }
 
 export function motionRange(s, prev, caps) {
@@ -80,7 +77,6 @@ export function motionRange(s, prev, caps) {
   if (s.motionNative && !caps.motion_native) throw Error("目前後端未支援沿用原片尺寸，請更新繪匣");
   if (s.first || !s.link) throw Error("動作接續需要連結上一鏡，請先移除首幀");
   if (s.last && !caps.motion_end) throw Error("目前後端未支援動作收尾，請先更新繪匣或移除尾幀");
-  if (s.length > 14 * 24) throw Error("動作接續最多新增 14 秒");
   if (prev.out - prev.in < motionCount) throw Error("上一段可見畫面不足 22 幀");
   return Array.from({ length: motionCount }, (_, i) => prev.out - motionCount + i);
 }

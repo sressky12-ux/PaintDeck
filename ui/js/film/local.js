@@ -1,5 +1,5 @@
 // 單鏡直接走影片台的 board 引擎，保留兩段式省記憶體；長片才需要 AV latent 交棒。
-import { settings } from "./recipe.js";
+import { activeLoras, settings } from "./recipe.js";
 import { checkRefs, referencePrompt, motionCount } from "./continuity.js";
 // Persisted shots may come from Tela or another OS. Keep the exact name
 // advertised by the target ComfyUI, including directory separators.
@@ -30,9 +30,9 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
   if (capabilities.split_encode && capabilities.ref_latents === false && items.some((x) => x.use === "ref"))
     throw Error("多圖參考缺少 AnimaH3AddRefLatents，請先安裝或關閉參考");
   if (shot?.motion || motion.length) {
-    if (!shot?.motion || motion.length !== motionCount || chain.first || s.secs < 5 || s.secs > 14 ||
+    if (!shot?.motion || motion.length !== motionCount || chain.first || !(s.secs > 0) ||
         capabilities.motion_frames !== motionCount || motion.some((name) => !/^h3_[a-f0-9]+\.png$/i.test(name)))
-      throw Error("動作接續需要 22 張連續畫面、5～14 秒且不能指定首幀");
+      throw Error("動作接續需要 22 張連續畫面、不能指定首幀");
     if (s.last) {
       if (!capabilities.motion_end) throw Error("目前後端未支援動作收尾，請先更新繪匣或移除尾幀");
       items.push({ kind: "image", name: s.last, use: "motion_end" });
@@ -50,14 +50,15 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
     steps: cfg.steps,
     seed: shot?.seed ?? -1,
     sampler: cfg.sampler,
-    scheduler: "simple",
+    scheduler: cfg.h3.scheduler,
     film_ticket: ticket,
   };
   if (shot?.motion && shot.motionNative) {
     if (!capabilities.motion_native) throw Error("目前後端未支援沿用原片尺寸");
     params.motion_native = true;
   }
-  if (cfg.loras.length) params.loras = localLoras(cfg.loras, capabilities);
+  const loras = activeLoras(cfg.loras);
+  if (loras.length) params.loras = localLoras(loras, capabilities);
   if (cfg.h3Model) params.model=cfg.h3Model;
   else if (capabilities.pick) params.model = capabilities.pick;
   if (capabilities.chunk) params.ff_chunks = 8;
@@ -68,6 +69,12 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
     if (!capabilities.two_pass) throw Error("請先從環境健檢補裝 H3 高畫質二次取樣節點與放大權重，重開 ComfyUI");
     params.two_pass=true;
   }
+  const h = cfg.h3;
+  if (h.size) params.size = h.size;
+  if (h.cfg !== 1) params.cfg = h.cfg;
+  for (const k of ["negative", "shift_video", "shift_audio"]) if (h[k]) params[k] = h[k];
+  for (const k of ["disable", "overrides"]) if (h[k].length) params[k] = h[k];
+  if (cfg.silent) params.silent = true;
   if (accelerate) {
     if (capabilities.selflift && cfg.selflift) params.selflift = true;
     if (cfg.speedup) params.speedup = true;

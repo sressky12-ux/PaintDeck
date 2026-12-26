@@ -1,4 +1,5 @@
-export const IMAGE = 'http://127.0.0.1:8188/view?filename=txt2img_02300_.png&subfolder=AnimaWeb&type=output';
+// 用隨程式附的圖，不靠使用者輸出資料夾裡某一張還在不在
+export const IMAGE = 'http://127.0.0.1:8193/static/guide/minerva.png';
 
 // 序列化到頁面執行。每個情境可單獨從剛載入的頁面開始。
 async function setupScenario(id, image) {
@@ -22,13 +23,15 @@ async function setupScenario(id, image) {
   await until(() => q('#page-' + CSS.escape(page) + '.on'), page);
 
   if (group === 'director') {
-    const tab = name === 'shotsheet' ? 'video' : name;
+    const tab = name === 'shotsheet' ? 'film' : name;
     const button = q('#page-director [role="tab"][data-t="' + CSS.escape(tab) + '"]');
     button.click();
     await until(() => button.getAttribute('aria-selected') === 'true', tab);
     if (name === 'shotsheet') {
-      if (q('#shDrawer').hidden) q('#shOpen').click();
-      await until(() => !q('#shDrawer').hidden, '#shDrawer');
+      const frame = () => q('#filmWorkspace')?.contentDocument;
+      await until(() => frame()?.readyState === 'complete' && frame()?.getElementById('shotPlan')?.onclick && frame().getElementById('shot')?.textContent && !frame().body.inert, '影音工作台專案');
+      frame().getElementById('shotPlan').click();
+      await until(() => frame()?.getElementById('runList')?.open, '全片檢查');
     }
   }
   if (group !== 'gen') return;
@@ -77,7 +80,7 @@ async function setupScenario(id, image) {
   }
   if (name === 'running') {
     // 頁面的模組走 /static-<啟動時間>/ 前綴；import('/static/js/…') 會拿到另一份新的模組，讀不到頁面的狀態
-    const root = q('script[type="module"][src$="/js/main.js"]').src.replace(/\/js\/main\.js$/, '');
+    const root = new URL('../', q('script[type="module"][src*="/js/main.js"]').src).href.replace(/\/$/, '');
     const { app } = await import(root + '/js/state.js');
     await app.refreshState();
     const { running, progress } = app.state;

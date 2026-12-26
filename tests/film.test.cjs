@@ -58,19 +58,48 @@ test("舊鏈另存只留拍攝資料，不把舊 ID、結果或任務狀態送�
   assert.throws(() => draft(p, 0), /接續/);
   assert.equal(draft(p, 1, true).segments.length, 1);
 });
-test("不默默截短舊案，空詞與非整秒禁止交拍", async () => {
+test("不默默截短舊案，任何長度都照填送出，空詞與超出節點範圍才擋", async () => {
   const { fromLegacy, draft } = await core;
   for (const [seconds, video] of [
-    [4, "甲"],
-    [5.5, "甲"],
-    [16, "甲"],
+    [151, "甲"],
     [5, "  "],
   ]) {
     const p = fromLegacy({ title: "片", segments: [{ seconds, video }] }, false);
     assert.equal(p.shots[0].length, seconds * 24);
     assert.throws(() => draft(p, 0));
   }
+  for (const seconds of [4, 5.5, 16]) {
+    const p = fromLegacy({ title: "片", segments: [{ seconds, video: "甲" }] }, false);
+    assert.equal(draft(p, 0, true).segments[0].secs, seconds);
+  }
   assert.throws(() => fromLegacy({ segments: [] }, false));
+});
+test("ComfyUI 引擎：尺寸、取樣、CFG、節點開關與改值照填送出，沒動過就不出現", async () => {
+  const { localRequest } = await import("../ui/js/film/local.js");
+  const send = (setup) => localRequest({ segments: [{ secs: 7.25, text: "x" }] }, {}, "id", false, { setup }).params;
+  const plain = send({});
+  for (const k of ["size", "cfg", "negative", "shift_video", "disable", "overrides", "silent"]) assert.equal(plain[k], undefined, k);
+  assert.equal(plain.scheduler, "simple");
+  const h3 = { size: "608x1088", scheduler: "beta", cfg: 3, negative: "blurry", shift_video: 9, disable: ["SaveImage"], overrides: [{ class: "BasicScheduler", inputs: { steps: 12 } }] };
+  const p = send({ silent: true, sampler: "dpmpp_2m", h3 });
+  for (const [k, v] of Object.entries(h3)) assert.deepEqual(p[k], v, k);
+  assert.deepEqual([p.seconds, p.sampler, p.silent], [7.25, "dpmpp_2m", true]);
+  assert.throws(() => send({ h3: { size: "600x600" } }), /32/);
+});
+test("匯入別人的作品：自訂旗標與節點調整先關閉，連舊版本配方一起", async () => {
+  const { pack, unpack } = await import("../ui/js/film/archive.js");
+  const { create } = await core;
+  const setup = () => ({ engine: "tela", tune: { extra: [{ flag: "--spark-topk", value: "9" }] }, h3: { disable: ["SaveImage"], overrides: [{ class: "BasicScheduler", inputs: { steps: 3 } }] } });
+  const p = create("別人的");
+  p.shots[0].setup = setup();
+  p.shots[0].assets = [{ id: "a", name: "a.mp4", length: 120, recipe: { version: 1, shot: { setup: setup() }, request: {} } }];
+  const file = await pack(p, async () => new Blob(["x"]), async () => null);
+  const r = await unpack(file, async (n) => n);
+  assert.equal(r.flags, 6);
+  for (const s of [r.project.shots[0], r.project.shots[0].assets[0].recipe.shot]) {
+    assert.equal(s.setup.tune.extra[0].off, true);
+    assert.deepEqual([s.setup.h3.disable, s.setup.h3.overrides, s.setup.h3.held.disable], [[], [], ["SaveImage"]]);
+  }
 });
 test("拒絕未知格式、重複識別碼與越界剪點", async () => {
   const { create, validate } = await core;
@@ -344,7 +373,7 @@ test("動作接續按剪點取 22 幀，舊後端及超界要求明確攔下", a
   assert.deepEqual(send().items.filter(x => x.use === "motion").map(x => x.name), names);
   assert.throws(() => motionRange(s, c, {}), /更新/);
   assert.throws(() => motionRange(s, { in: 99, out: 120 }, caps), /不足/);
-  assert.throws(() => motionRange({ ...s, length: 360 }, c, caps), /14 秒/);
+  assert.equal(motionRange({ ...s, length: 480 }, c, caps).length, 22, "接續秒數不設上限");
   assert.throws(() => motionRange({ ...s, last: "x" }, c, caps), /移除/);
   caps.ref_latents = false;
   assert.throws(send, /AnimaH3AddRefLatents/);
@@ -415,12 +444,10 @@ test("逐段銳化僅送 MP4，舊專案不插濾鏡，拒絕任意強度", asyn
   assert.throws(() => validate(p));
 });
 
-test("原尺寸接續須符合快速畫質及格線", async () => {
+test("原尺寸接續只看 32 倍數，大小由使用者決定", async () => {
   const { checkMotionSize } = await import("../ui/js/film/continuity.js");
-  for (const [width, height] of [[704,416],[416,704],[864,480],[832,512]])
-    assert.doesNotThrow(() => checkMotionSize({ width, height }));
-  for (const [width, height] of [[705,416],[1920,1080],[1344,768],[224,416]])
-    assert.throws(() => checkMotionSize({ width, height }), /不能沿用/);
+  for (const size of [[864, 480], [1344, 768], [1920, 1088], [224, 416]]) assert.doesNotThrow(() => checkMotionSize({ width: size[0], height: size[1] }));
+  assert.throws(() => checkMotionSize({ width: 1920, height: 1080 }), /32/);
 });
 
 test("接縫慢放各取半秒，短片不補格，不採集剪點外的畫面", async () => {
@@ -435,10 +462,10 @@ test("接縫慢放各取半秒，短片不補格，不採集剪點外的畫面",
 });
 
 test("Tela 有效格數、參考編號、空白提示和引導長度", async()=>{
- const {telaPlan,telaLength,settings,snapshotRecipe}=await import("../ui/js/film/recipe.js");
+ const {telaPlan,telaFrames,settings,snapshotRecipe}=await import("../ui/js/film/recipe.js");
  assert.equal(settings({}).engine,"comfy");
- assert.equal(telaLength(124,true),102);
- assert.throws(()=>telaLength(120,false));
+ assert.equal(telaFrames(102,true),124);
+ assert.equal(telaFrames(120,false),124);
  const s={prompt:"<Picture 1> run",length:102,setup:{engine:"tela"},character:"h3_abc.png",motion:true};
  const motion=Array.from({length:22},(_,i)=>"h3_"+i+".png");
  const r=telaPlan(s,"dry",0,null,motion);
@@ -476,7 +503,7 @@ test("逐鏡畫質和獨立加速選項傳到 ComfyUI",async()=>{
  const {telaPlan}=await import("../ui/js/film/recipe.js");
  const tp=telaPlan({prompt:"walk",length:124,setup:{engine:"tela",loras:[{name:"h3/style.safetensors",strength:0.8}]}},"dry",1,null,[]);
  assert.deepEqual(tp.loras,[{name:"h3/style.safetensors",strength:0.8}]);
- assert.throws(()=>telaPlan({prompt:"walk",length:124,setup:{engine:"tela",loras:[{name:"a.safetensors",strength:3}]}},"dry",1,null,[]));
+ assert.throws(()=>telaPlan({prompt:"walk",length:124,setup:{engine:"tela",loras:[{name:"a.safetensors",strength:11}]}},"dry",1,null,[]));
 });
 test("舊案參考與種子進副本，關閉舊參考不影響原始專案",async()=>{
  const {fromLegacy,draft}=await core;

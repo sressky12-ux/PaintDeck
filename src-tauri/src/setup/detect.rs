@@ -705,6 +705,8 @@ pub fn sync_bundled(comfy_dir: &Path, res: &Path) -> Vec<String> {
     let mut jobs: Vec<(&str, PathBuf, PathBuf, PathBuf)> = vec![];
     for &(_,label,folder) in BUNDLED_NODES {
         if folder==NODE && !node.join("__init__.py").is_file() && !node.join("pe_core.py").is_file(){ continue; }
+        // 使用者自己用 git 或 Manager 裝的由他自己更新，蓋過去會降版又弄髒工作樹。
+        if comfyui.join("custom_nodes").join(folder).join(".git").exists() { continue; }
         jobs.push((label,extras.join(folder),comfyui.join("custom_nodes").join(folder),backup.join("custom_nodes").join(folder)));
     }
     jobs.push(("工作流程", extras.join("workflows"), comfyui.join("user").join("default").join("workflows"), backup.join("user").join("default").join("workflows")));
@@ -719,6 +721,11 @@ pub fn sync_bundled(comfy_dir: &Path, res: &Path) -> Vec<String> {
             }
             Err(e) => eprintln!("[更新元件] {label} 失敗：{e}"),
         }
+    }
+    let retired = retire_nodes(&comfyui.join("custom_nodes"), &backup);
+    if !retired.is_empty() {
+        eprintln!("[更新元件] 舊的 Tela 節點搬到 {}：{}", backup.display(), retired.join("、"));
+        done.push("舊 Tela 節點".to_string());
     }
     if !layout.desktop && moss_support(comfy_dir) == MossSupport::Patchable {
         match moss_apply(&extras.join("comfy_moss"), &code, &backup, true) {

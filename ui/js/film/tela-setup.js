@@ -1,4 +1,4 @@
-// 導演台「Tela · 本機 INT4」：引擎狀態、一鍵安裝（官方執行檔＋安裝清單的 Tela 模型）、官方更新與退回。
+// 導演台「Tela · 本機」：引擎狀態、一鍵安裝（官方執行檔＋安裝清單的 Tela 模型）、官方更新與退回。
 // 模型走 /api/models/fetch_listed（跟 feature-install.js 同一套：續傳、核對 SHA256，設定的下載清單看得到進度）。
 import { api } from "../util.js";
 import { downloadListed } from "../feature-install.js";
@@ -8,7 +8,7 @@ const LICENSE = "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE";
 const ENGINE_BYTES = 0.6e9;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const gb = n => (n / 1e9).toFixed(1) + " GB";
-let installing = false, polling = false;
+let installing = false, polling = false, nvidia;
 
 function button(label, onclick) {
   const b = document.createElement("button");
@@ -48,11 +48,12 @@ function draw(r) {
     add(Object.assign(document.createElement("small"), { textContent: "還缺 FFmpeg：到設定 → 安裝與修復，補裝「影音工作台、剪輯台工具」" }));
   if (r.managed_int4 && !installing && !e.task && !r.busy) {
     add(button("移除 INT4 主模型", async () => {
-      if (!confirm('移除 ' + r.model + '？\n只會移到 models/待刪除，仍占用磁碟空間。保留文字編碼器、VAE 和 LoRA。移除後可按「一鍵安裝 Tela」重新下載。')) return;
-      await api(endpoint + "/engine", { json: { action: "remove_int4", confirm: r.model } });
+      if (!confirm('移除 ' + r.builtin + '？\n只會移到 models/待刪除，仍占用磁碟空間。保留文字編碼器、VAE 和 LoRA。移除後可按「一鍵安裝 Tela」重新下載。')) return;
+      await api(endpoint + "/engine", { json: { action: "remove_int4", confirm: r.builtin } });
     }));
   }
   if (models.length && !installing && !e.task) add(button("一鍵安裝 Tela", () => install(r)));
+  if (nvidia === false) add(Object.assign(document.createElement("small"), { textContent: "沒有偵測到 NVIDIA 顯示卡。Tela 只支援 NVIDIA，這台請用 ComfyUI · H3。" }));
   if (e.installed && e.update && !e.task) add(button("更新到 " + e.update, () => api(endpoint + "/engine", { json: { action: "update" } })));
   if (e.previous && !e.task && !r.busy) add(button("退回 " + e.previous, () => {
     if (confirm(`退回 Tela ${e.previous}？目前的 ${e.version} 會移除。`)) return api(endpoint + "/engine", { json: { action: "rollback" } });
@@ -80,6 +81,7 @@ async function poll() {
 }
 
 async function install(r) {
+  if (nvidia === false && !confirm("沒有偵測到 NVIDIA 顯示卡，Tela 裝好後很可能不能拍。仍要下載？")) return;
   // 只補 Tela 真的找不到的檔（手動擺在 <tela 根>\models 的也算有）
   const listed = (await api("/api/models/fetch_listed", { json: { check_pack: "tela" } })).files;
   const files = listed.filter(f => r.missing.includes(f.rel.split("/").pop()));
@@ -112,6 +114,9 @@ async function install(r) {
 
 async function refresh() {
   const r = await api(endpoint);
+  // 缺件時才查顯卡，免得沒有 NVIDIA 的人先下載 30 GB 才發現不能用。
+  if (!r.available && nvidia === undefined)
+    nvidia = await api("/api/film/capabilities").then((c) => c.vram.length > 0, () => undefined);
   draw(r);
   return r;
 }

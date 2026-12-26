@@ -30,7 +30,7 @@ html.style-a {
   --ph-dim: color-mix(in srgb, var(--a-ph-info) 70%, var(--a-screen));
   --led-off: var(--a-key-down) !important;
   --ok: var(--a-ok) !important; --warn: var(--a-warn) !important; --err: var(--a-err) !important;
-  --ok-dim: color-mix(in srgb, var(--a-ok) 70%, var(--a-case)) !important;
+  --ok-dim: color-mix(in srgb, var(--a-ok) 97%, var(--a-case)) !important;
   --field: var(--a-field) !important; --field-line: var(--a-field-line) !important;
   --mount: var(--a-field) !important; --mount-side: var(--a-key-side) !important;
   --f-ui: "Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif;
@@ -114,7 +114,7 @@ html.style-a .piano button:active {
 html.style-a .piano button.on::before { background: var(--a-ph-info); }
 html.style-a .rocker { background: var(--a-well); box-shadow: var(--a-sh-well); border-radius: var(--a-r-md); }
 html.style-a .rocker .cap { background: var(--a-key); box-shadow: var(--a-sh-key); border-radius: var(--a-r-sm); }
-html.style-a .rocker button { color: var(--a-ink-2); }
+html.style-a .rocker button { color: var(--a-ink); }
 html.style-a .rocker button[aria-checked="true"] { color: var(--a-ink); }
 
 /* 紙面輸入與機台讀數；螢幕裡的輸入保留原本的透明底與疊字。 */
@@ -179,4 +179,4 @@ html.style-a .spinner { border-color: var(--a-well); border-top-color: var(--a-g
 
 html.style-a #page-gen .vlbl { display: none; }
 html.style-a .prompt-tabs [aria-selected=true], html.style-a #viewSrc [aria-pressed=true] { box-shadow: var(--a-sh-down); background: var(--a-well); }
-html.style-a #viewMoreMenu [data-act=delete] { color: var(--a-danger); }
+html.style-a #viewMoreMenu [data-act=delete] { color: var(--a-err); }

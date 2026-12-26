@@ -1,148 +1,133 @@
-import {sizes} from "./recipe.js";
+import {normalizeLoras,settings} from "./recipe.js";
 import {mountShelf} from "./shelf.js";
 const $=id=>document.getElementById(id);
 const say=t=>$("labMsg").textContent=t;
-const formats={balanced:"均衡",fast:"極速",refine:"原生精修"};
 const sizeText=n=>(n/1e9).toFixed(2)+" GB";
 const option=(s,v)=>new Option(s,v);
 const jobs="/api/film/jobs/";
-const automatic="eros-v1-int4.safetensors";
-export function suggest(gpu,size,mode){
- const free=gpu&&gpu.total>=gpu.used?(gpu.total-gpu.used)/1048576:null;
- const target=size==="448x800"||size==="800x448"?7000:mode==="refine"?6500:5500;
- if(free===null)return {budget:target,warning:"顯存未知，可自行調整或先拍 5 秒"};
- return {budget:Math.max(3000,Math.min(target,Math.floor((free-512)/100)*100)),warning:free<3600?"顯存餘量偏低，建議等候或拍短鏡":""};
+/** 後端開拍當下會用同一條公式重算；這裡只負責讓使用者先看到大概會用多少。 */
+export function suggest(gpu){
+ const total=gpu?.total/1048576,free=gpu&&gpu.total>=gpu.used?(gpu.total-gpu.used)/1048576:null;
+ if(free===null)return {budget:0,warning:"顯存未知，開拍時由引擎決定"};
+ return {budget:Math.max(1000,Math.floor(Math.min(total*5/6,free-512))),warning:free<3600?"顯存餘量偏低，建議先釋放顯存或拍短鏡":""};
 }
-function metricKey(cap,c,layers){
- const gpu=cap?.vram?.find(v=>v.index===c.device)||cap?.vram?.[0];
- if(!cap||!gpu)return null;
- return "film.timing."+JSON.stringify([gpu.name,gpu.total,cap.devices?.map(d=>d.driver),cap.engine,c.mode,c.checkpoint||automatic,c.steps,c.frames,c.budget,c.size,c.spectral,c.keep,c.spark,layers]);
+function metricKey(cap,request,device){
+ const gpu=cap?.vram?.find(v=>v.index===device)||cap?.vram?.[0];
+ if(!gpu)return null;
+ const {ticket,prompt,seed,first,last,refs,motion,...how}=request;
+ return "film.timing."+JSON.stringify([gpu.name,gpu.total,cap.engine,cap.default,how,refs.length,motion.length,!!first,!!last]);
 }
 function history(key){
  try{return JSON.parse(localStorage.getItem(key)||"[]")}catch{return []}
 }
-function estimate(key){
- if(!key)return "";
- const rows=history(key).map(x=>x.seconds).sort((a,b)=>a-b);
- if(!rows.length)return "";
- return rows.length===1?"上次 "+rows[0]+" 秒":"近 "+rows.length+" 次中位數 "+rows[Math.floor(rows.length/2)]+" 秒（"+rows[0]+"～"+rows.at(-1)+"）";
+/** 還缺哪些檔案。清單是照預設底模列的，這一鏡自己指定了別顆就不算它。 */
+export function lacking(cap,checkpoint){
+ if(cap.fast?.error&&!checkpoint)throw Error(cap.fast.error);
+ const items=(Array.isArray(cap.fast)?cap.fast:[]).filter(x=>!(checkpoint&&checkpoint!==cap.default&&x.name===cap.default));
+ return {names:[...(cap.ffmpeg?[]:["FFmpeg"]),...(cap.engine_size?["Tela"]:[]),...items.map(x=>x.name)],
+  bytes:items.reduce((n,x)=>n+x.size,(cap.engine_size||0)+(cap.ffmpeg?0:114768076))};
 }
 export function board({api,shot,apply,go,notify}){
- const mode=$("boardMode"),model=$("boardModel"),card=$("boardGPU"),size=$("boardSize"),budget=$("boardBudget"),install=$("boardInstall"),steps=$("boardSteps"),spec=$("boardSpectral"),warm=$("boardWarm"),time=$("boardTime");
+ const mode=$("boardMode"),model=$("boardModel"),card=$("boardGPU"),install=$("boardInstall");
  let cap=null,h3=[],rev=0,current,selected,selectedH3;
- const choices=()=>cap?.choices||[automatic];
- function fill(){
- const comfy=mode.value==="comfy",list=comfy?h3:choices(),picked=comfy?selectedH3:selected;
- model.replaceChildren(option(comfy?"依已安裝的 H3 自動選擇":"推薦 · 10Eros Max v1 INT4",""));
- for(const n of new Set([...list,...(picked?[picked]:[])]))model.add(option(n+(list.includes(n)?"":" · 待核對"),n));
- model.value=picked||"";
- model.disabled=mode.value==="classic";
+ const main=()=>cap?.default||cap?.builtin||"內建底模";
+ async function capabilities(){
+  const c=await api("/api/film/capabilities");
+  cap=c;
+  for(const list of [card,$("telaDevice")]){
+   const keep=list.value;
+   list.replaceChildren(option("系統預設",""),...c.vram.map(g=>option(g.index+" · "+g.name,g.index)));
+   if(keep&&![...list.options].some(x=>x.value===keep))list.add(option(keep+" · 未偵測到",keep));
+   list.value=keep;
+  }
+  return c;
  }
- function device(){return cap?.vram?.find(x=>String(x.index)===card.value)||cap?.vram?.[0]}
+ function fill(){
+  const comfy=mode.value==="comfy",list=comfy?h3:cap?.choices||[],picked=comfy?selectedH3:selected;
+  model.replaceChildren(option(comfy?"依已安裝的 H3 自動選擇":"跟著預設 · "+main(),""));
+  for(const n of new Set([...list,...(picked?[picked]:[])]))model.add(option(n+(list.includes(n)?"":" · 待核對"),n));
+  model.value=picked||"";
+ }
  function draw(){
- const prof=mode.value,g=device(),enhanced=Object.hasOwn(formats,prof);
- $("boardOptions").hidden=$("boardOnly").hidden=!enhanced;
- $("boardHelp").textContent=prof==="comfy"?"可指定已安裝 H3 模型。原圖工作流另在匯入頁儲存。":prof==="classic"?"沿用原本的首尾幀、接續及參考素材設定。":"文字生影片。可在 Tela 的 diffusion_models 目錄加入相容的 W4A8 底模，選定後不會自動替換。";
- $("boardTitle").textContent=g?.name||cap?.devices?.[0]?.name||"可手動設定 · 偵測未完成";
- $("boardStats").textContent=cap?[g?"目前顯存餘量 "+((g.total-g.used)/1073741824).toFixed(1)+" GiB":"顯存未知",cap.ram?"RAM "+Math.round(cap.ram/1073741824)+" GiB":"",cap.ram_free?"RAM 可用 "+(cap.ram_free/1073741824).toFixed(1)+" GiB":"",cap.model_free?"模型磁碟剩餘 "+sizeText(cap.model_free):"",cap.engine,cap.cuda].filter(Boolean).join(" · "):"讀取裝置中，仍可編輯";
- spec.disabled=prof==="refine";if(spec.disabled)spec.checked=false;
- const rec=suggest(g,size.value,prof),n=+budget.value||rec.budget;
- budget.placeholder="自動 · "+rec.budget;
- const predicted=estimate(metricKey(cap,{mode:prof,checkpoint:model.value,device:card.value===""?null:+card.value,steps:+steps.value,frames:+time.value,budget:n,size:size.value,spectral:spec.checked,keep:warm.checked,spark:current?.setup?.spark??true},current?.setup?.loras||[]));
- const output=size.value.split("x").map(x=>+x*(prof==="fast"?1:2)).join(" × ");
- const warn=g&&n>=(g.total-g.used)/1048576?"顯存預算高於餘量，建議先釋放顯存。":rec.warning;
- $("boardResult").textContent=enhanced?[output+" · "+(time.value/24).toFixed(2)+" 秒 · "+n+" MB",prof==="refine"?"原生雙輪，完成前沒有可播放初稿":prof==="balanced"?"先看初稿，背景兩倍放大":"直接交片",warn,predicted||"尚無同設定紀錄"].filter(Boolean).join(" ／ "):"依原引擎拍攝設定";
- const missing=cap?.[prof];
- const items=Array.isArray(missing)?missing.filter(x=>!(model.value&&model.value!==automatic&&x.name===automatic)):[];
- const bytes=items.reduce((s,x)=>s+x.size,(cap?.engine_size||0)+(cap&&!cap.ffmpeg?114768076:0));
- $("boardMissing").textContent=!cap?"將在送出前核對缺件":missing?.error||(!bytes?"已找到必要套件":("需要補齊約 "+sizeText(bytes)+" · "+[...(!cap.ffmpeg?["FFmpeg"]:[]),...(cap.engine_size?["Tela"]:[]),...items.map(x=>x.name)].filter(Boolean).join("、")));
- $("boardGo").textContent=enhanced&&bytes&&install.value!=="offline"?"安裝並開拍":"套用並開拍";
+  const tela=mode.value==="tela",g=cap?.vram?.find(x=>String(x.index)===card.value)||cap?.vram?.[0];
+  $("boardOptions").hidden=$("boardOnly").hidden=!tela;
+  $("boardHelp").textContent=tela?"底模放進 Tela 的 diffusion_models 就會出現，INT4、INT8 依檔名自動載入。尺寸、片長、加速和其他參數在右側「拍攝設定」改。":"可指定已安裝 H3 模型。原圖工作流另在匯入頁儲存。";
+  $("boardTitle").textContent=g?.name||cap?.devices?.[0]?.name||"可手動設定 · 偵測未完成";
+  $("boardStats").textContent=cap?[g?"目前顯存餘量 "+((g.total-g.used)/1073741824).toFixed(1)+" GiB":"顯存未知",cap.ram?"RAM "+Math.round(cap.ram/1073741824)+" GiB":"",cap.ram_free?"RAM 可用 "+(cap.ram_free/1073741824).toFixed(1)+" GiB":"",cap.model_free?"模型磁碟剩餘 "+sizeText(cap.model_free):"",cap.engine_size?"將安裝 Tela "+cap.engine+" · "+cap.cuda:""].filter(Boolean).join(" · "):"讀取裝置中，仍可編輯";
+  const c=settings(current),times=history(current.job?.metric).map(x=>x.seconds);
+  $("boardResult").textContent=tela?[c.size.replace("x"," × "),(current.length/24).toFixed(2)+" 秒",suggest(g).warning,times.length?"上次同設定 "+times.at(-1)+" 秒":""].filter(Boolean).join(" ／ "):"依原引擎拍攝設定";
+  let need={names:[],bytes:0},why="";
+  if(cap)try{need=lacking(cap,model.value)}catch(e){why=e.message}
+  $("boardMissing").textContent=!cap?"將在送出前核對缺件":why||(need.names.length?"需要補齊約 "+sizeText(need.bytes)+" · "+need.names.join("、"):"已找到必要套件");
+  $("boardGo").textContent=tela&&need.names.length&&install.value!=="offline"?"安裝並開拍":"套用並開拍";
  }
  async function probe(){
- const v=++rev;
- try{
- const c=await api("/api/film/capabilities");
- if(v!==rev)return;cap=c;
- const keep=card.value;
- card.replaceChildren(option("系統預設",""),...c.vram.map(g=>option(g.index+" · "+g.name,g.index)));
- if(keep&&![...card.options].some(x=>x.value===keep))card.add(option(keep+" · 未偵測到",keep));
- card.value=keep;fill();draw();
- }catch(e){if(v===rev)say("無法自動偵測，保留手動設定。"+e.message)}
+  const v=++rev;
+  try{await capabilities();if(v===rev){fill();draw()}}
+  catch(e){if(v===rev)say("無法自動偵測，保留手動設定。"+e.message)}
  }
  async function refreshComfy(){
- if(mode.value!=="comfy")return;
- try{const info=await api("/api/h3/info");h3=(info.local?.models||[]).filter(x=>typeof x==="string");fill()}catch(e){say(e.message)}
+  if(mode.value!=="comfy")return;
+  try{const info=await api("/api/h3/info");h3=(info.local?.models||[]).filter(x=>typeof x==="string");fill()}catch(e){say(e.message)}
  }
  function tab(id){
- for(const b of document.querySelectorAll("#labNav button")){
- $(b.dataset.page).hidden=b.dataset.page!==id;b.setAttribute("aria-pressed",b.dataset.page===id)
- }
- if(id==="plan")draw();
+  for(const b of document.querySelectorAll("#labNav button")){
+   $(b.dataset.page).hidden=b.dataset.page!==id;b.setAttribute("aria-pressed",b.dataset.page===id)
+  }
+  if(id==="plan")draw();
  }
  const shelf=mountShelf({api,say,applyFlow});
  for(const b of document.querySelectorAll("#labNav button"))b.onclick=()=>{tab(b.dataset.page);if(b.dataset.page!=="plan")shelf.refresh()};
  function open(){
- current=shot();const c=current.setup||{},v=c.accel||{};
- mode.value=c.engine==="tela"?(v.mode||"classic"):"balanced";
- if(c.h3Model&&c.engine==="comfy")mode.value="comfy";
- selected=v.checkpoint||"";selectedH3=c.h3Model||"";
- size.replaceChildren(...sizes.map(n=>option(n,n)));
- size.value=v.mode||c.engine==="tela"?c.size:"352x608";
- time.replaceChildren(...[124,243,362].map((n,i)=>option((i+1)*5+" 秒",n)));
- let frames=Math.max(39,Math.min(362,5+17*Math.round((current.length-5)/17)));
- if(![124,243,362].includes(frames))time.add(option(frames+" 格",frames));
- time.value=String(frames);steps.value=c.steps||8;budget.value=v.manual?c.budget:"";
- if(v.device!=null&&![...card.options].some(x=>+x.value===v.device&&x.value))card.add(option("GPU "+v.device,v.device));
- card.value=v.device??"";
- warm.checked=v.keep??true;spec.checked=v.spectral??true;
- install.value=localStorage.getItem("film.install")||"ask";
- say("");fill();tab("plan");$("lab").showModal();probe();refreshComfy()
- }
- function config(){
- const n=+budget.value||suggest(device(),size.value,mode.value).budget;
- if(!Number.isInteger(n)||n<3000||n>24000||!steps.checkValidity()||!steps.value)throw Error("檢查顯存預算與步數");
- return {mode:mode.value,checkpoint:model.value||null,device:card.value===""?null:+card.value,manual:!!budget.value,keep:warm.checked,spectral:spec.checked&&mode.value!=="refine",budget:n,steps:+steps.value,size:size.value,frames:+time.value};
+  current=shot();const c=settings(current);
+  mode.value=c.engine;
+  selected=c.model;selectedH3=c.h3Model||"";
+  if(c.device!=null&&![...card.options].some(x=>x.value===String(c.device)))card.add(option("GPU "+c.device,c.device));
+  card.value=c.device??"";
+  install.value=localStorage.getItem("film.install")||"ask";
+  say("");fill();tab("plan");$("lab").showModal();probe();refreshComfy()
  }
  async function applyFlow(flow,rows,kind){
- if(current!==shot())throw Error("請重開目前鏡頭的設定");
- const loras=rows.filter(r=>r.on&&r.strength!==0);
- if(loras.length>8||loras.some(r=>!Number.isFinite(r.strength)||Math.abs(r.strength)>2)||new Set(loras.map(x=>x.name)).size!==loras.length)throw Error("請先檢查重複項目、強度及啟用數量（最多 8 顆）");
- const values={loras:loras.map(({name,strength})=>({name,strength}))};
- if(kind==="tela"){
- if(!flow.h3||flow.first)throw Error("只支援已辨識的 H3 文字拍攝");
- if(!confirm("另建 Tela 近似設定。底模改為 INT4，使用 Spark 與 Spectral，第二輪改為 RelayVSR。原始工作流留在候選。套用到這一鏡？"))return;
- mode.value="balanced";selected="";fill();spec.checked=true;
- const c=flow.controls;
- if(c.duration&&c.duration>0&&c.duration<=15){
- const frames=Math.max(39,Math.min(362,5+17*Math.round((c.duration*24-5)/17)));
- if(![...time.options].some(x=>+x.value===frames))time.add(option(frames+" 格",frames));time.value=frames;
+  if(current!==shot())throw Error("請重開目前鏡頭的設定");
+  const loras=rows.filter(r=>r.on&&r.strength!==0);
+  if(new Set(loras.map(x=>x.name)).size!==loras.length)throw Error("有重複的 LoRA，請先移除一顆");
+  const values={loras:normalizeLoras(loras.map(({name,strength})=>({name,strength})))};
+  if(kind==="tela"){
+   if(!flow.h3||flow.first)throw Error("只支援已辨識的 H3 文字拍攝");
+   if(!confirm("另建 Tela 近似設定。底模改用目前預設，直接拍成片尺寸並開啟加速，不做第二輪。原始工作流留在候選。套用到這一鏡？"))return;
+   const c=flow.controls;
+   Object.assign(values,{mode:"tela",checkpoint:"",size:{"4:3":"1088x800","16:9":"1280x704"}[c.ratio]||"704x1280",spectral:"on"});
+   if(c.duration>0)values.frames=Math.round(c.duration*24);
+   if(c.steps>=1&&c.steps<=200)values.steps=c.steps;
+  }
+  apply(current,values);$("lab").close();notify("已套用，原檔保留。請核對鏡頭及 LoRA 檔名。")
  }
- if(c.ratio==="4:3")size.value="640x480";
- if(c.steps>=4&&c.steps<=16)steps.value=c.steps;
- Object.assign(values,config());
- }
- apply(current,values);$("lab").close();notify("已套用，原檔保留。請核對鏡頭及 LoRA 檔名。")
- }
- function order(request,c,only=false){
- const policy=localStorage.getItem("film.install")||"ask";
- const ask=policy==="ask"&&(!cap||!cap.ffmpeg||cap.engine_size||cap[c.mode]?.length||cap[c.mode]?.error);
- if(ask&&!confirm("同意 Tela 與 H3 授權，下載缺少的必要元件？"+(only?"":" 安裝後將接續拍攝。")))return null;
- return {shot:request,mode:c.mode,device:c.device,checkpoint:c.checkpoint,spectral:c.spectral,keep:c.keep,install:policy!=="offline",install_only:only};
+ /** 把鏡頭請求包成拍攝單。每次都重新核對缺件，補過或刪過檔案才看得準。使用者不同意下載就回傳 null。 */
+ async function order(request,{device=null,warm=true}={},only=false){
+  const policy=localStorage.getItem("film.install")||"ask",need=lacking(await capabilities(),request.checkpoint);
+  if(need.names.length&&policy==="offline")throw Error("缺少 "+need.names.join("、")+"。目前設為只用本機檔案，可在「本機影片」改");
+  if(need.names.length&&policy==="ask"&&!confirm("同意 Tela 與 H3 授權，下載缺少的必要元件？約 "+sizeText(need.bytes)+"："+need.names.join("、")+(only?"":"。安裝後會接著拍攝。")))return null;
+  const shot={...request};let spectral=false;
+  // 常駐服務只收沒有進階設定的鏡頭，所以 Spectral 改放在拍攝單上，連拍才不用每次重載模型。
+  if(shot.tune?.spectral==="on"&&!shot.pins){
+   const {spectral:_,...tune}=shot.tune;spectral=true;
+   if(Object.keys(tune).length)shot.tune=tune;else delete shot.tune;
+  }
+  return {shot,mode:"fast",device,checkpoint:null,spectral,keep:warm,install:need.names.length>0,install_only:only};
  }
  async function save(run,only){
- if(current!==shot())throw Error("鏡頭已切換，請重開設定");
- const configValue=config();
- if(mode.value==="comfy")configValue.h3Model=model.value;
- localStorage.setItem("film.install",install.value);
- if(only){
- const {frames,size,budget,steps}=configValue;
- const entry=order({ticket:crypto.randomUUID(),prompt:"install",seed:0,frames,size,budget,steps,refs:[],motion:[],spark:true},configValue,true);
- if(!entry)return;
- const {ticket}=await api("/api/film/jobs",{json:entry});say("已安排安裝，可繼續操作");
- const poll=async()=>{const s=await api(jobs+ticket);say(s.error||s.phase);if(s.running)setTimeout(()=>poll().catch(e=>say(e.message)),1000);else probe()};
- await poll();return;
- }
- apply(current,configValue);$("lab").close();if(run)go()
+  if(current!==shot())throw Error("鏡頭已切換，請重開設定");
+  localStorage.setItem("film.install",install.value);
+  const device=card.value===""?null:+card.value;
+  if(only){
+   const entry=await order({ticket:crypto.randomUUID(),prompt:"install",seed:0,frames:22,size:"704x1280",budget:0,steps:8,first:null,last:null,refs:[],motion:[],spark:true,...(model.value?{checkpoint:model.value}:{})},{device},true);
+   if(!entry)return;
+   const {ticket}=await api("/api/film/jobs",{json:entry});say("已安排安裝，可繼續操作");
+   const poll=async()=>{const s=await api(jobs+ticket);say(s.error||s.phase);if(s.running)setTimeout(()=>poll().catch(e=>say(e.message)),1000);else probe()};
+   await poll();return;
+  }
+  apply(current,mode.value==="comfy"?{mode:"comfy",h3Model:model.value}:{mode:"tela",checkpoint:model.value,device});
+  $("lab").close();if(run)go()
  }
  $("openLab").onclick=open;
  $("closeLab").onclick=()=>$("lab").close();
@@ -150,15 +135,17 @@ export function board({api,shot,apply,go,notify}){
  $("probeAgain").onclick=()=>{probe();refreshComfy()};
  model.onchange=()=>{if(mode.value==="comfy")selectedH3=model.value;else selected=model.value;draw()};
  mode.onchange=()=>{fill();draw();refreshComfy()};
- for(const e of [budget,size,card,time,install,warm,spec,steps])e.oninput=draw;
+ card.onchange=install.onchange=draw;
  for(const [key,run,only] of [["boardOnly",false,true],["boardUse",false,false],["boardGo",true,false]])$(key).onclick=()=>save(run,only).catch(e=>say(e.message));
- return {order,
-   key(c,q){return metricKey(cap,{...c,...q},q.loras||[])},
-   record(ref,r){
-     if(!ref.metric||!r.total_ms)return;
-     const seen=history(ref.metric);
-     if(seen.some(x=>x.id===ref.ticket))return;
-     try{localStorage.setItem(ref.metric,JSON.stringify([...seen,{id:ref.ticket,seconds:Math.round(+r.total_ms/1000)}].slice(-20)))}catch{say("本機空間不足，未更新耗時統計")}
-   }
+ // 顯卡清單面板上也要用，開頁就先讀一次；讀不到不影響編輯。
+ capabilities().catch(()=>{});
+ return {order,main,
+  key:(request,device)=>metricKey(cap,request,device),
+  record(ref,r){
+   if(!ref.metric||!r.total_ms)return;
+   const seen=history(ref.metric);
+   if(seen.some(x=>x.id===ref.ticket))return;
+   try{localStorage.setItem(ref.metric,JSON.stringify([...seen,{id:ref.ticket,seconds:Math.round(+r.total_ms/1000)}].slice(-20)))}catch{say("本機空間不足，未更新耗時統計")}
+  }
  };
 }

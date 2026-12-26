@@ -71,6 +71,8 @@ function collect() {
     loras: "卡匣", civitai: "Civitai 模型下載", train: "煉 LoRA 訓練台",
     api: "外接 串接", settings: "偏好 設置",
   };
+  // 放最前面：設定頁也有同名的一段，同分時要直接打開，不是跳去設定
+  add({ label: "維修空間", where: "掃描畫面", kind: "run", run: () => $("[data-repair-open]").click(), keywords: "看不清 字色 對比 太小 切掉 重疊 主題 修畫面 檢查" });
   for (const b of $$("#tabs button[data-page]:not(:disabled):not([hidden])")) {
     const page = b.dataset.page;
     const label = clean(b.getAttribute("aria-label") || b.querySelector(".sn-name")?.textContent);
@@ -148,6 +150,7 @@ function close(restore = true) {
 
 function choose(it) {
   close(false);
+  if (it.kind === "run") return it.run();
   const page = it.page || "gen";
   if (page !== app.page) app.showPage(page);
   if (it.kind === "page") { it.el.focus({ preventScroll: true }); return; }

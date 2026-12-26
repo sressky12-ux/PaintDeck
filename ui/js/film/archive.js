@@ -10,8 +10,10 @@ function media(p) {
 function imageOwners(p) {
   return p.shots.flatMap(s => [s,...(s.assets||[]).map(a=>a.recipe?.shot).filter(Boolean)]);
 }
+/** 姿勢圖有兩處：使用中的，和切到 ComfyUI 時收起來的。 */
+const poseLists = (s) => [s.poses, s.parked?.poses].filter(Boolean);
 function images(p) {
-  return new Set(imageOwners(p).flatMap((s) => [...imageFields.map((k) => s[k]),...(s.legacyRefs||[])]).filter(Boolean));
+  return new Set(imageOwners(p).flatMap((s) => [...imageFields.map((k) => s[k]),...(s.legacyRefs||[]),...poseLists(s).flat().map((x) => x.file)]).filter(Boolean));
 }
 export async function pack(project, read, readImage) {
   const p = structuredClone(validate(project)),
@@ -116,13 +118,23 @@ export async function unpack(file, putImage) {
   for (const s of imageOwners(p)) for (const k of imageFields) if (s[k]) s[k] = names.get(s[k]);
   for (const s of imageOwners(p)) {
     if (s.legacyRefs) s.legacyRefs=s.legacyRefs.map(n=>names.get(n));
+    for (const list of poseLists(s)) for (const x of list) x.file=names.get(x.file);
     if (!s.link) continue;
     const fields=s.link.split(":");
     if(ids.has(fields[1])) fields[1]=ids.get(fields[1]);
     s.link=fields.join(":");
   }
+  // 別人給的作品可能夾帶自訂引擎參數，先全部關掉，由使用者自己打開。
+  let flags = 0;
+  for (const s of imageOwners(p)) {
+    for (const x of s.setup?.tune?.extra || []) if (!x.off) { x.off = true; flags++; }
+    const h = s.setup?.h3, n = (h?.disable?.length || 0) + (h?.overrides?.length || 0);
+    if (!n) continue;
+    s.setup.h3 = { ...h, held: { disable: h.disable || [], overrides: h.overrides || [] }, disable: [], overrides: [] };
+    flags += n;
+  }
   for (const c of p.clips) delete c.repair;
   p.id = id();
   p.title += " · 還原";
-  return { project: p, blobs };
+  return { project: p, blobs, flags };
 }

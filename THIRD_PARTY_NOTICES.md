@@ -71,3 +71,7 @@ DEALINGS IN THE SOFTWARE.
 ## SnapRef Moss 4.1.0
 
 Bundled node: https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/tree/05ca53f158e86d431da232d251ebda0e8f11b16b (Apache-2.0, see resources/extras/ComfyUI-SnapRef-Moss/LICENSE). Optional downloads: v4 FP8 from that repository, MOSS Image Base from https://huggingface.co/Comfy-Org/MOSS-Image and isnetis from https://huggingface.co/skytnt/anime-seg. These models are not embedded in the application.
+
+## Tela ComfyUI nodes
+
+Bundled node: https://github.com/sfumato-ai/tela/tree/3185d191b652aa78399cec614f8447d1f90a3846/comfyui . Business Source License 1.1, not an open source license; see resources/extras/tela-comfyui/LICENSE for the additional use grant and change date. The Tela engine executable and model weights are separate downloads and are not embedded in the application.

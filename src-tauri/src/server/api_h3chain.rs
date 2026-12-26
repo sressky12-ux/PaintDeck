@@ -201,7 +201,7 @@ pub async fn run(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             return Err(bad("RunningHub 上沒有生圖站的 RefMod：拍攝單取消「用 RefMod 鎖臉」，或改用雲端顯卡拍"));
         }
     } else if hc::on_local(&c) {
-        local_opts(&app).await.map_err(bad)?;
+        local_opts(&app, &c).await.map_err(bad)?;
         super::api_refmod::ensure_local(&app, &crate::refmod::names_of(&c).map_err(bad)?).await.map_err(bad)?;
     } else {
         let packs = app.agent.cloud.live_packs().ok_or_else(|| bad("雲端還沒開好：到「H3 影片」分頁按「開雲端」，等燈號變綠（或把這條長片的「在哪拍」改成本機、RunningHub）"))?;
@@ -322,10 +322,10 @@ async fn run_chain(app: &Shared, id: &str, token: &CancellationToken) -> Result<
     join(app, id).await
 }
 
-/// 第一段開拍前定下畫面尺寸：有首幀就照首幀的比例（跟 H3 影片台一樣，不然首幀會被裁），沒有照比例設定
+/// 第一段開拍前定下畫面尺寸：進階設定指定了寬高就用它；不然有首幀就照首幀的比例（跟 H3 影片台一樣，不然首幀會被裁），沒有照比例設定
 fn pick_size(app: &Shared, c: &Value) -> [i64; 2] {
     let dims = c["first"].as_str().and_then(|f| image::image_dimensions(app.paths.input.join(f)).ok()).map(|(w, h)| (w as i64, h as i64));
-    let (w, h) = crate::h3::canvas(&tx(&c["aspect"]), &tx(&c["quality"]), dims);
+    let (w, h) = hc::plan_size(c, dims);
     [w, h]
 }
 
@@ -379,7 +379,8 @@ async fn run_seg(app: &Shared, id: &str, i: usize, token: &CancellationToken) ->
     let c = store(app).get(id).ok_or("長片不見了")?;
     // 參考圖也送進 DiT：雲端要有繪匣的小節點、圖要還在（接續段拿第 1 段首幀當參考，首幀被清掉就照舊只給文字編碼器）
     let dit_files = hc::dit_refs(&c, i);
-    let (model, te) = super::api_h3::cloud_files(app, "", &c["te"]).await?;
+    let te = if c["tune"]["te"].is_null() { &c["te"] } else { &c["tune"]["te"] };
+    let (model, te) = super::api_h3::cloud_files(app, tx(&c["tune"]["model"]).trim(), te).await?;
     let opts = hc::GraphOpts { turbo_lora: crate::h3::official_ref2va(&model), model, te, ref_node: dit_files.iter().all(|f| app.paths.input.join(f).is_file()) && super::api_cloud::chain_ref_node_ready(app).await, ..Default::default() };
     for f in dit_files.iter().filter(|_| opts.ref_node) {
         super::api_cloud::upload_input(app, &app.paths.input.join(f)).await?;
@@ -429,22 +430,30 @@ async fn run_seg(app: &Shared, id: &str, i: usize, token: &CancellationToken) ->
 }
 
 /// 本機 ComfyUI 拍長片要的東西：連得上、有接續節點、有 H3 主模型。回傳這台的節點圖選項
-/// （主模型挑最省顯存的、小顯存模型自動切塊、有沒有參考圖節點）
-async fn local_opts(app: &Shared) -> Result<hc::GraphOpts, String> {
+/// （主模型：進階設定指定的，沒指定就挑最省顯存的；小顯存模型自動切塊、有沒有參考圖節點）
+async fn local_opts(app: &Shared, c: &Value) -> Result<hc::GraphOpts, String> {
     if !app.comfy.live().online {
         return Err("本機的 ComfyUI 沒有連線：先把 ComfyUI 開起來，或把「在哪拍」改成雲端".into());
     }
     if app.comfy.object_info("H3ContinuousStartV14").await.is_err() {
         return Err(install_local_chain_nodes(app).await?);
     }
-    let models = super::api_h3::local_models(app).await;
-    let model = super::api_h3::pick_local_model(&models)
-        .or_else(|| models.iter().find(|m| super::basename(m) == crate::h3::MODEL).cloned())
-        .or_else(|| models.iter().find(|m| super::basename(m).to_lowercase().contains("10eros")).cloned())
-        .ok_or("本機沒有長片能用的 H3 主模型（10Eros）：到下載中心或安裝精靈裝「H3 影片」，或把「在哪拍」改成雲端")?;
-    super::api_h3::check_local_files(app, &model, crate::h3::TE).await?;
+    let tune = &c["tune"];
+    let own = tx(&tune["model"]).trim().to_string();
+    let model = if own.is_empty() {
+        let models = super::api_h3::local_models(app).await;
+        super::api_h3::pick_local_model(&models)
+            .or_else(|| models.iter().find(|m| super::basename(m) == crate::h3::MODEL).cloned())
+            .or_else(|| models.iter().find(|m| super::basename(m).to_lowercase().contains("10eros")).cloned())
+            .ok_or("本機沒有長片能用的 H3 主模型（10Eros）：到下載中心或安裝精靈裝「H3 影片」，或把「在哪拍」改成雲端")?
+    } else {
+        own
+    };
+    let needs = super::api_h3::Needs::of(tune, &model)?;
+    super::api_h3::check_local_files(app, &needs).await?;
+    super::api_h3::check_choices(app, tune).await?;
     let chunks = (crate::h3::low_vram_model(&model) && super::api_h3::local_chunk_node(app).await).then_some(8);
-    Ok(hc::GraphOpts { model, chunks, ref_node: app.comfy.object_info(hc::REF_NODE).await.is_ok(), ..Default::default() })
+    Ok(hc::GraphOpts { turbo_lora: crate::h3::official_ref2va(&model), model, te: needs.te, chunks, ref_node: app.comfy.object_info(hc::REF_NODE).await.is_ok(), ..Default::default() })
 }
 
 /// 本機 ComfyUI 沒有接續節點：把程式附帶的那份（resources\extras\h3_infinite.tar.gz，跟雲端裝的同一份）解到 custom_nodes。
@@ -533,8 +542,8 @@ async fn run_seg_local(app: &Shared, id: &str, i: usize, token: &CancellationTok
     .await?;
     let status = |m: String| emit(app, id, Some(i), "running", format!("第 {n} 段：{m}"));
     status("準備…".into());
-    let mut opts = local_opts(app).await?;
     let c = store(app).get(id).ok_or("長片不見了")?;
+    let mut opts = local_opts(app, &c).await?;
     let dit_files = hc::dit_refs(&c, i);
     if !dit_files.is_empty() && !(opts.ref_node && dit_files.iter().all(|f| app.paths.input.join(f).is_file())) {
         opts.ref_node = false;

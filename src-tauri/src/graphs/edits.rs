@@ -680,9 +680,14 @@ pub fn resolve_moss_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()
     }
     let adapters = options["adapters"].as_array().filter(|a| !a.is_empty())
         .ok_or_else(|| GraphError(format!("沒有 SnapRef-Moss 權重：到「安裝與修復」補下載 MOSS（或手動放 {SNAPREF_MOSS_ADAPTER} 到 models\\snapref_moss）")))?;
+    // 沒指定權重：Base 底模且 v4 可用就用 v4，其餘沿用 PRE1。前端 autoAdapter 用同一條規則。
+    let base = p.get("model").and_then(Value::as_str).unwrap_or("").to_lowercase().contains("moss_image_base");
+    let want = if base && options["moss_v4"] == true { ["snapref_moss_v4", "_pre1"] } else { ["_pre1", "_pre1"] };
+    let auto = want.iter().find_map(|w| adapters.iter().find(|a| a.as_str().is_some_and(|n| n.to_lowercase().contains(w))))
+        .unwrap_or(&adapters[0]);
     let cfg = p.entry("snapref").or_insert_with(|| json!({})).as_object_mut()
         .ok_or_else(|| GraphError("snapref 必須是物件".into()))?;
-    let adapter = cfg.entry("adapter").or_insert_with(|| adapters.iter().find(|a| a.as_str().is_some_and(|n|n.contains("_pre1"))).unwrap_or(&adapters[0]).clone());
+    let adapter = cfg.entry("adapter").or_insert_with(|| auto.clone());
     if !adapters.contains(adapter) {
         return err(format!("找不到指定的 SnapRef-Moss 權重：{adapter}"));
     }

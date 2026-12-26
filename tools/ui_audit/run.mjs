@@ -85,14 +85,17 @@ async function drawMask(edge, { x, y, dx, dy }) {
   if (!drawn) throw new Error('遮罩畫布缺少測試筆觸');
 }
 
-function inspect(screenshotOnly) {
+async function inspect(screenshotOnly) {
   if (screenshotOnly) return { defects: [], classes: {} };
   const classes = Object.create(null);
   for (const el of document.querySelectorAll('[class]')) {
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     for (const c of el.classList) classes[c] = (classes[c] ?? 0) + 1;
   }
-  const defects = globalThis.__uiAuditDetect();
+  // 跟站內「維修空間」用同一套掃描：看不清、太小、切掉、重疊、跑出畫面
+  const { scan } = await import('/static/js/repair/scan.js');
+  const defects = (await scan()).map(({ kind, selector, text, box, ratio, px }) => ({ kind, selector,
+    text: ratio && kind === 'contrast' ? `${text}（清楚度 ${ratio.toFixed(1)}）` : kind === 'tiny' ? `${text}（${px}px）` : text, rect: [box.x, box.y, box.width, box.height] }));
   const gen = document.querySelector('#page-gen.on');
   if (!gen) return { defects, classes };
   const monitor = gen.querySelector('.monitor'), viewer = monitor.querySelector('.viewer');
@@ -115,7 +118,6 @@ async function capture(edge, opts, report) {
   for (const url of [home, guide]) {
     if (opts.style) url.searchParams.set('style', opts.style);
   }
-  const detect = await readFile(new URL('detect.js', import.meta.url), 'utf8');
   const settle = monitorLoads(edge);
   await edge.send('Network.enable');
   await edge.send('Network.setBlockedURLs', { urls: ['*://*:8190/*'] });
@@ -129,7 +131,7 @@ async function capture(edge, opts, report) {
   const restore = 'localStorage.clear(); for (const [k,v] of ' + JSON.stringify(original) + ') localStorage.setItem(k,v);';
   const reset = await edge.send('Page.addScriptToEvaluateOnNewDocument', {
     source: 'if (self === top && location.origin === ' + JSON.stringify(home.origin) + ') {' + restore +
-      'localStorage.setItem("aw_lang",' + JSON.stringify(JSON.stringify(opts.lang)) + ');}',
+      'localStorage.setItem("aw_studioGuide1","{}");localStorage.setItem("aw_lang",' + JSON.stringify(JSON.stringify(opts.lang)) + ');}',
   });
   try {
     const { pages, tabs } = await edge.evaluate('({pages: [...document.querySelectorAll("#tabs [data-page]")].map(b => b.dataset.page), tabs: [...document.querySelectorAll("#page-director [data-t][role=tab]")].map(b => b.dataset.t)})');
@@ -164,6 +166,7 @@ async function capture(edge, opts, report) {
         if (!isGuide) await edge.evaluate('new Promise((ok, no) => { const t0 = Date.now(); (function wait() { if (document.querySelector("[data-ic] svg")) ok(true); else if (Date.now() - t0 > 15000) no(new Error("App 15 秒內沒有初始化")); else setTimeout(wait, 100); })(); })');
         await edge.evaluate('document.documentElement.setAttribute("data-theme",' + JSON.stringify(theme) + ')');
         await settle();
+        try {
         if (paste) await edge.evaluate('void (globalThis.__uiAuditImageData = ' + JSON.stringify(imageData) + ')');
         if (id === 'gen:running') await runningScene(edge, setup, home);
         else {
@@ -175,11 +178,15 @@ async function capture(edge, opts, report) {
           }
         }
         await settle();
-        await edge.evaluate(detect);
         const result = await edge.evaluate('(' + inspect.toString() + ')(' + (id === 'director:edit') + ')');
         const file = id.replace(':', '_') + '_' + theme + '_' + width + '.png';
         await edge.screenshot(path.join(opts.out, file));
         report.shots.push({ scenario: id, theme, width, file, ...result });
+        } catch (error) {
+          // 一個情境開不起來，其他的照掃，最後用結束代碼講
+          console.error(id, theme, width, error.message);
+          process.exitCode = 1;
+        }
       }
     }
   } finally {

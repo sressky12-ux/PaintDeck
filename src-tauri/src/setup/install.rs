@@ -356,6 +356,7 @@ impl Setup {
                 self.problem(format!("{label}未放入 ComfyUI，請確認 custom_nodes 的寫入權限"));
             }
         }
+        crate::setup::retire_nodes(&p.comfyui().join("custom_nodes"), &bak);
         self.sync_into(
             "workflows",
             &self.res.join("extras").join("workflows"),

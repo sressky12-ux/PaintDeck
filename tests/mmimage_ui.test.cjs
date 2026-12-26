@@ -56,6 +56,9 @@ test("生成頁把單張 SnapRef 的強度、模式與輸出尺寸送進請求",
     promptsec: { forModel: t => t }, refs: { get: () => [{ name: "character.png", strength: 0 }], check: () => null },
     viewsrc: { inputRevision: () => 0 }, layOn: () => false, editOn: () => false, lk: { withLocked: t => t },
     api: async (url, body) => { requests.push({ url, ...body.json }); return { jobs: [{ job: "fake", seed: 1 }] }; },
+    hold:fn=>fn(), currentCheck:()=>({model:controls.model.value}), snapCaps:{adapters:["v3"]},
+    featureRequest:p=>({family:p.family}), localTarget:()=>true, showCheck:async rows=>{assert.equal(rows[0].family,"anima");return true;},
+    registerSubmittedJob:j=>assert.equal(j.job,"fake"),
     renderStrip() {}, promptx: { remember() {} }, toast: message => assert.fail(message)
   };
   const functions = ["effectiveMode", "collectParams", "generate"].map(name =>

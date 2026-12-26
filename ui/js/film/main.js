@@ -13,6 +13,7 @@ import {
   sum,
   create,
   clipFor,
+  comfyMax,
   validate,
   split,
   adopt,
@@ -61,7 +62,7 @@ function draw(el, s, f) {
     h = el.height;
   g.fillStyle = "#191c21";
   g.fillRect(0, 0, w, h);
-  const image = posters.get(s.asset) || posters.get(s.first) || posters.get(s.last);
+  const image = posters.get(s.asset) || posters.get(s.first) || posters.get(s.poses?.[0]?.file) || posters.get(s.last);
   if (image?.width) {
     const k = Math.min(w / image.width, h / image.height);
     g.drawImage(image, (w - image.width * k) / 2, (h - image.height * k) / 2, image.width * k, image.height * k);
@@ -118,7 +119,7 @@ function preview() {
   syncMusic();
   multi.sync(!!timer);
   desk.position(!!timer);
-  $("emptyStage").hidden=!!(timer||s.asset||s.first||s.last||s.prompt||s.job||project.clips.length!==1||project.layers?.length||project.tracks?.length);
+  $("emptyStage").hidden=!!(timer||s.asset||s.first||s.last||s.poses?.length||s.prompt||s.job||project.clips.length!==1||project.layers?.length||project.tracks?.length);
   const fx = effects(c, frame);
   v.style.transform = "scale(" + fx.scale + ")";
   v.style.opacity = fx.opacity;
@@ -181,7 +182,6 @@ function render() {
   $("motionSizeLabel").hidden = !s.motion;
   $("motionSize").checked = !!s.motionNative;
   showSettings(s);
-  $("seconds").max = s.motion ? 14 : 15;
   $("link").options[1].disabled = !prev || prev.id === s.id;
   $("warn").textContent =
     s.link && (!prev || key(prev) !== s.link) && (!prev || prev.id !== s.id)
@@ -258,7 +258,7 @@ function render() {
   $("export").title = needsMP4() ? "多軌、字幕軌或調色請匯出 MP4" : "即時錄製 WebM";
   $("fetchTake").disabled = !s.origin?.file && !s.origin?.gallery && !s.job;
   $("returnRepair").hidden = !c.repair;
-  $("stopShoot").hidden = !s.job?.local;
+  $("stopShoot").hidden = !s.job?.local || !!s.assets?.some((a) => a.recipe?.request?.ticket === s.job.ticket);
   $("shoot").disabled = !!s.asset;
   watchTela(s);
   for (const name of ["extend", "still", "retake"]) $(name).disabled = !s.asset;
@@ -445,6 +445,11 @@ $("prompt").oninput = (e) => {
   clearTimeout(promptTimer);
   if (!e.isComposing) promptTimer = setTimeout(flushPrompt, 500);
 };
+// 選完字後瀏覽器不一定再送 input，要在這裡補排存檔。
+$("prompt").addEventListener("compositionend", () => {
+  clearTimeout(promptTimer);
+  promptTimer = setTimeout(flushPrompt, 500);
+});
 $("prompt").onchange = flushPrompt;
 $("motionSize").onchange = (e) => change(() => (shot().motionNative = e.target.checked));
 $("link").onchange = (e) =>
@@ -452,8 +457,9 @@ $("link").onchange = (e) =>
     const wasMotion = !!shot().motion;
     shot().motion = e.target.value === "2";
     if (settings(shot()).engine==="tela" && wasMotion!==shot().motion && !shot().asset) {
+      // 沒指定過長度的鏡頭沿用原本的實拍格數，免得為了 22 格重疊多一次裁尾重編碼。
       const total=shot().length+(wasMotion?motionCount:0);
-      resizeShot(shot(),telaLength(total,shot().motion));
+      if((total-5)%17===0&&total>2*motionCount)resizeShot(shot(),total-(shot().motion?motionCount:0));
     }
     shot().link = +e.target.value ? key(clips()[focusIndex - 1]) : null;
     if (shot().link) shot().first = null;
@@ -464,11 +470,10 @@ $("mix").onclick = () => {
   render();
 };
 $("seconds").onchange = (e) => {
-  const n = +e.target.value * fps,
+  const n = Math.round(+e.target.value * fps),
     s = shot(),
     refs = clips().filter((c) => c.id === s.id);
-  if (s.motion && n > 14 * fps) return invalid("動作接續最多新增 14 秒");
-  if (!Number.isInteger(n / fps) || n < 120 || n > 360) return invalid("請輸入 5 到 15 的整數。");
+  if (!(n >= 1 && n <= comfyMax)) return invalid("片長須為 0.05～149 秒");
   const whole = refs.length === 1 && current().in === 0 && current().out === s.length;
   if (!whole && refs.some((c) => c.out > n)) return invalid("新版太短，會截掉已剪片段。請先調整剪點。");
   change(() => {
@@ -594,7 +599,7 @@ async function load(p, rev = 0) {
     mixing = editing = false;
     for (const [k, b] of loaded) mount(k, b);
     if (p.music) videos.set(p.music.id, URL.createObjectURL(musicFile));
-    for (const s of p.shots) for (const k of [s.first, s.last]) if (k) poster(k);
+    for (const s of p.shots) for (const k of [s.first, s.last, s.poses?.[0]?.file]) if (k) poster(k);
     render();
     if (!rev) await save();
     else notify("已開啟 · " + p.title);
@@ -663,7 +668,7 @@ function title(defaultTitle) {
 }
 action("new", async () => {
   const t = title("未命名作品");
-  if (t) await load(create(t));
+  if (t) await load(fresh(t));
 });
 window.addEventListener("beforeunload", (e) => {
   if (dirty || (project && $("prompt").value !== shot().prompt)) {
@@ -795,7 +800,7 @@ async function addMedia(file, name, candidate, layer = false, repair = null, rec
       !s.asset &&
       !s.assets?.length &&
       !s.first &&
-      !s.last && !s.character && !s.scene && !s.prop && !s.slate && s.seed == null &&
+      !s.last && !s.character && !s.scene && !s.prop && !s.poses?.length && !s.parked?.poses && !s.slate && s.seed == null &&
       !s.origin &&
       !s.job &&
       !current().caption
@@ -1093,7 +1098,16 @@ action("fetchTake", async () => {
     const file=await response.blob();
     if(owner!==shot() || ref!==owner.job) throw Error("鏡頭已切換，請重新取回");
     if(owner.assets?.some(a=>a.recipe?.request?.ticket===ref.ticket)) return notify("此版已取回");
-    return addMedia(file,"Tela-"+ref.ticket.slice(0,8)+".mp4",true,false,null,ref.recipe);
+    const from=ref.recipe?.upscale?.from;
+    await addMedia(file,(from?"放大 "+ref.recipe.upscale.scale+" 倍-":"Tela-")+ref.ticket.slice(0,8)+".mp4",true,false,null,ref.recipe);
+    // 還停在當初送去放大的那一版才換上，使用者中途改採別版就只收進版本列。
+    const made=owner.assets.find(a=>a.recipe?.request?.ticket===ref.ticket);
+    if(from && made && owner.asset===from && clips().filter(c=>c.id===owner.id).every(c=>c.out<=made.length)) {
+      change(()=>adopt(project,owner,made));
+      // 等存檔提示過去再說，不然會被「已存」蓋掉。
+      setTimeout(()=>void queue.finally(()=>notify("放大完成，已換上。原片還在版本列，隨時能換回來。")));
+    }
+    return;
   }
   if (ref.ticket && !ref.gallery) {
     const row = await filmJob(api, ref);
@@ -1183,11 +1197,20 @@ document.addEventListener("keydown", (e) => {
     $(key).click();
   }
 });
+/** 新作品直接帶入使用者自己的預設設定組；既有作品不受影響。 */
+function fresh(name) {
+  const p = create(name), setup = starter();
+  if (!setup) return p;
+  p.shots[0].setup = setup;
+  if (setup.engine === "tela") p.clips[0].out = p.shots[0].length = 124;
+  return p;
+}
 async function init() {
   await i18n.init();
   await db.open();
   const [last] = (await db.projects()).sort((a, b) => b.updated - a.updated);
-  await load(last?.project || create("第一部作品"), last?.revision);
+  if (!last) await presetsReady;
+  await load(last?.project || fresh("第一部作品"), last?.revision);
 }
 
 import { grab, reference } from "./frames.js";
@@ -1360,6 +1383,7 @@ $("bundle").onchange = async (e) => {
     });
     const rev = await db.write(data.project, 0, data.blobs);
     await load(data.project, rev);
+    if (data.flags) notify("這份作品帶了 " + data.flags + " 項自訂引擎參數或節點調整，已先關閉。需要的話到拍攝設定打開");
   } catch (err) {
     notify("還原失敗 · " + err.message);
   } finally {
@@ -1590,27 +1614,23 @@ async function compareTail(motion) {
   $("tailDialog").showModal();
 }
 import { board as mountAdvisor } from "./board.js";
-import { settings, sizes, telaLength } from "./recipe.js";
+import { settings, storedSetup } from "./recipe.js";
 import { directing } from "./directing.js";
+import { mountFilmCheck } from "./film-check.js";
 const endpoint = "/api/film/tela";
-for(const n of sizes)if(![...$("nativeSize").options].some(x=>x.value===n))$("nativeSize").add(new Option(n,n));
 const advisor=mountAdvisor({api,shot,notify,go:()=>$("shoot").click(),apply(s,v){
   flushPrompt();
   if(s.asset||s.retakeWindow)throw Error("請選未裁切的待拍鏡頭");
-  const enhanced=v.mode&&!["classic","comfy"].includes(v.mode);
-  if(enhanced&&(s.link||s.motion||s.first||s.last||enabledRefs(s).length))throw Error("新版先支援純文字，含參考素材請選原版");
-  if(enhanced&&(current().in||current().out!==s.length||clips().filter(x=>x.id===s.id).length!==1))throw Error("請選未裁切的單鏡頭");
   change(()=>{
     if(v.loras)setSetup(s,"loras",v.loras);
     if(!v.mode)return;
-    setSetup(s,"engine",v.mode==="comfy"?"comfy":"tela");
-    s.setup.accel=null;
+    setSetup(s,"engine",v.mode);
     if(v.mode==="comfy")s.setup.h3Model=v.h3Model;
-    if(enhanced){
-      const {size,frames,budget,steps,loras,...opts}=v;
-      resizeShot(s,frames);
-      Object.assign(s.setup,{size,budget,steps,accel:opts});
-      $("retryLimit").value="0";
+    else {
+      const now=settings(s);
+      if(v.frames)resizeShot(s,v.frames);
+      s.setup=storedSetup({...now,model:v.checkpoint,...(v.device===undefined?{}:{device:v.device}),...(v.size?{size:v.size}:{}),...(v.steps?{steps:v.steps}:{}),
+        ...(v.spectral?{tune:{...now.tune,spectral:v.spectral}}:{})});
     }
     $("recipe").open=true;
   });
@@ -1618,8 +1638,9 @@ const advisor=mountAdvisor({api,shot,notify,go:()=>$("shoot").click(),apply(s,v)
 $("draftClose").onclick=()=>$("draftModal").close();
 $("draftModal").onclose=()=>{$("draftPlayer").pause();$("draftPlayer").removeAttribute("src");$("draftPlayer").load()};
 
+mountFilmCheck({button:"filmCheck",project:()=>project,focus:()=>focusIndex,videos,seek:(n)=>seek(before()+n),notify,action,enlarge:(s,how)=>enlarge(s,how)});
 directing({project:()=>project,focus:()=>focusIndex,select,change,api,endpoint,action,videos,grab,flushPrompt});
-const { showSettings, resizeShot, setSetup, telaPath, watchTela, watchStory } = createFilmShoot({
+const { enlarge, showSettings, resizeShot, setSetup, telaPath, watchTela, watchStory, starter, presetsReady } = createFilmShoot({
   action,
   addMedia,
   advisor,

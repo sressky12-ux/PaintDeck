@@ -1,8 +1,8 @@
 #awSource,#krLaunch[hidden]{display:none}
-#krLaunch{margin:6px 0;color:var(--ph-amber);width:100%}
+#krLaunch{margin:6px 0;color:var(--mx-fg);width:100%}
 #page-gen.mx #refBox:not([hidden]){display:flex;flex-direction:column;gap:7px;min-width:0}
 #page-gen.mx #refBox>*{flex:none;min-width:0}
-#page-gen.mx #refBox .ref-title{order:-10;display:flex;align-items:center;justify-content:space-between;color:var(--ph-amber);letter-spacing:.6px}
+#page-gen.mx #refBox .ref-title{order:-10;display:flex;align-items:center;justify-content:space-between;color:var(--mx-fg);letter-spacing:.6px}
 #page-gen.mx #refBox .ref-title strong{font-size:14px}
 #page-gen.mx #refBox #krefPanel:not([hidden]){display:contents}
 #refBox .kr-presets{display:flex;gap:3px;flex-wrap:wrap;order:-9}

@@ -1179,6 +1179,22 @@ fn moss_v4_branch_roundtrip() {
 }
 
 #[test]
+fn moss_auto_adapter_prefers_v4_only_on_base() {
+    let (old, v4) = ("snapref_moss_v1_pre1_fp8.safetensors", "snapref_moss_v4_fp8.safetensors");
+    let pick = |model: &str, node: bool, cfg: Value| {
+        let mut p = json!({"model":model,"snapref":cfg});
+        let options = json!({"installed":true,"adapters":[old,v4],"modes":["cs"],"moss_v4":node});
+        resolve_moss_snapref(p.as_object_mut().unwrap(), &options).unwrap();
+        p["snapref"]["adapter"].as_str().unwrap().to_owned()
+    };
+    let base = "moss_image_base_int8_convrot.safetensors";
+    assert_eq!(pick(base, true, json!({})), v4);
+    assert_eq!(pick(base, false, json!({})), old);
+    assert_eq!(pick("moss_image_sft_fp8.safetensors", true, json!({})), old);
+    assert_eq!(pick(base, true, json!({"adapter":old})), old);
+}
+
+#[test]
 fn moss_v4_contract_is_shared() {
     let mut n = json!({"input":{"optional":{"mode":[],"character_strength":[],"style_strength":[],
         "multi_character":[],"mix_roles":[],"reference_8":[]}}});

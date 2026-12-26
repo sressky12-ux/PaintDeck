@@ -33,6 +33,12 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 26.1226.3
+
+- Shoot first, review, then upscale a separate copy in Tela. Adds a pose timeline and protects unfinished drafts.
+- MOSS Base prefers SnapRef v4 when available. Missing components link directly to setup.
+- Fixes queue races and cached jobs, improves AMD training guidance and adds a contrast and layout inspector in Settings.
+
 ## What’s in 26.1224.2
 
 - In Advanced Setup, install only the MiniMax H3 Image model, encoder and optional 27B prompt expander you select. Shared and existing files count only once. The complete offline kit remains available. Triton is optional.

@@ -20,7 +20,7 @@ import * as fontscale from "./fontscale.js";
 // 恢復原廠預設勾選：圖庫、上傳暫存、預設組（LoRA 備註和設定預設不勾，免得連 Civitai 存好的觸發詞也清掉）
 const DEFAULT_PARTS = ["gallery", "uploads", "presets"];
 // 這個瀏覽器記住的東西（localStorage 前綴 aw_）
-const BROWSER_KEYS = ["form", "pe", "recent", "snippets", "snippetsMoved", "libView", "theme", "galFilters", "notify", "fontScale"];  // 介面語言（lang）恢復原廠也保留
+const BROWSER_KEYS = ["form", "pe", "recent", "snippets", "snippetsMoved", "libView", "theme", "galFilters", "notify", "fontScale", "repairPatches"];  // 介面語言（lang）恢復原廠也保留
 
 // 設定頁「接 SillyTavern／智繪姬 st-chatu8」：酒館要填的網址（就是繪匣自己的網址）、複製、檢查 A1111 相容接口（api_sdapi.rs）
 function mountTavern() {

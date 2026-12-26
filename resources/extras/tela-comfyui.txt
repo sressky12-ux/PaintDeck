@@ -1,0 +1,9 @@
+tela-comfyui：Tela 官方的 ComfyUI 節點（TelaVideoRender、TelaAdvancedOptions、TelaRefs、TelaFreeVRAM 等），原封不動附帶；
+繪匣開站時跟 paintdeck_tela（繪匣的轉接節點）一起同步到 ComfyUI\custom_nodes\tela-comfyui。
+
+來源：https://github.com/sfumato-ai/tela 的 comfyui 資料夾
+版本：commit 3185d191b652aa78399cec614f8447d1f90a3846（2026-12-24 Codex 核對過原碼雜湊一致）
+授權：Business Source License 1.1（資料夾裡的 LICENSE）：個人、非營利、或年營收／募資／預算都低於一百萬美元的個人與公司可免費正式使用；
+      嵌進自己的應用程式可以，拿去當通用推論 API 跟原廠打對台不行。
+只帶執行需要的檔：__init__.py、tela_nodes.py、LICENSE、README.md、example_workflow.json
+2026-12-25：只用 urllib 連本機或使用者指定的 tela 服務；subprocess 只在沒有 PyAV 時呼叫 ffprobe／ffmpeg 解影片；沒有額外 pip 套件

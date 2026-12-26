@@ -1,0 +1,68 @@
+{
+  "last_node_id": 3,
+  "last_link_id": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "TelaImageRender",
+      "pos": [80, 120],
+      "size": [360, 260],
+      "outputs": [
+        { "name": "image", "type": "IMAGE", "links": [1, 2], "slot_index": 0 }
+      ],
+      "widgets_values": [
+        "http://127.0.0.1:8080",
+        "Candid 35mm portrait of a barista pouring espresso in a sunlit Milanese cafe, shallow depth of field",
+        "736x1024",
+        42,
+        0,
+        0.0,
+        "",
+        "dit=w4a8"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "PreviewImage",
+      "pos": [500, 120],
+      "size": [300, 320],
+      "inputs": [
+        { "name": "images", "type": "IMAGE", "link": 1 }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "TelaVideoRender",
+      "pos": [80, 440],
+      "size": [360, 300],
+      "inputs": [
+        { "name": "ref_image", "type": "IMAGE", "link": 2 }
+      ],
+      "outputs": [
+        { "name": "video_path", "type": "STRING", "links": [], "slot_index": 0 }
+      ],
+      "widgets_values": [
+        "http://127.0.0.1:8080",
+        "Animate <Picture 1>: gentle morning light shifts across the counter as steam rises from the cup, soft espresso machine hum.",
+        "736x1024",
+        73,
+        42,
+        "generate",
+        "",
+        "dit=w4a8",
+        0,
+        0.0,
+        0.5,
+        ""
+      ]
+    }
+  ],
+  "links": [
+    [1, 1, 0, 2, 0, "IMAGE"],
+    [2, 1, 0, 3, 0, "IMAGE"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

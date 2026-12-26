@@ -69,8 +69,9 @@
       const option = el instanceof HTMLSelectElement && el.selectedOptions[0];
       const label = (option ? option.text : el.textContent || '').trim();
       function add(kind) {
-        defects.push({ kind, selector: selector(el), text: [...label].slice(0, 20).join(''),
-          rect: [box.x, box.y, box.width, box.height] });
+        // el 不列舉：工具那邊要把結果傳回 Node，元素傳不過去
+        defects.push(Object.defineProperty({ kind, selector: selector(el), text: [...label].slice(0, 20).join(''),
+          rect: [box.x, box.y, box.width, box.height] }, 'el', { value: el }));
       }
       if (overlapsText(el, box)) add('overlap');
       let clipped = !option && label && s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1;

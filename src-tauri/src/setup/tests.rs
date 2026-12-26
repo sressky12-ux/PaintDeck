@@ -590,6 +590,24 @@ fn ltx_leftovers_found_and_removed() {
 }
 
 /// 功能包：完整版每個檔都有歸包；models_basic.json 跟 BASIC_PACKS 一致；舊的 models 參數照樣能用
+/// Codex 4070 版的兩個舊節點：新的 paintdeck_tela 放好才搬，搬到備份（不刪），沒有就不動
+#[test]
+fn retired_tela_nodes_move_aside(){
+    let tmp=tempfile::tempdir().unwrap();
+    let nodes=tmp.path().join("custom_nodes");
+    let bak=tmp.path().join("bak");
+    for n in RETIRED_NODES{ std::fs::create_dir_all(nodes.join(n)).unwrap(); std::fs::write(nodes.join(n).join("__init__.py"),"x").unwrap(); }
+    assert!(retire_nodes(&nodes,&bak).is_empty(),"新的還沒放好不能搬");
+    assert!(nodes.join(RETIRED_NODES[0]).is_dir());
+    std::fs::create_dir_all(nodes.join(TELA_PAINTDECK)).unwrap();
+    std::fs::write(nodes.join(TELA_PAINTDECK).join("__init__.py"),"x").unwrap();
+    assert_eq!(retire_nodes(&nodes,&bak),RETIRED_NODES.to_vec());
+    for n in RETIRED_NODES{
+        assert!(!nodes.join(n).exists());
+        assert_eq!(std::fs::read_to_string(bak.join("custom_nodes").join(n).join("__init__.py")).unwrap(),"x");
+    }
+    assert!(retire_nodes(&nodes,&bak).is_empty());
+}
 #[test]
 fn bundled_nodes_install_in_empty_root(){
     let tmp=tempfile::tempdir().unwrap();

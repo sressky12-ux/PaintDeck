@@ -30,12 +30,16 @@ def check(cond, msg):
 def check_film_payload(payload):
     for item in ("SKILL.md", "scripts/official.cjs"):
         check((payload / "resources/extras/fablecut/paintdeck" / item).is_file(), "Missing PaintDeck skill: " + item)
+    for item in ("paintdeck_tela/__init__.py", "paintdeck_tela/engine.py", "paintdeck_tela/selection.py", "paintdeck_tela/cvlite.py", "paintdeck_tela/options.py", "paintdeck_tela/shot.py", "paintdeck_tela/fit.py", "paintdeck_tela/workflows/繪匣 Tela 萬用.json",
+                 "tela-comfyui/__init__.py", "tela-comfyui/tela_nodes.py", "tela-comfyui/LICENSE"):
+        check((payload / "resources/extras" / item).is_file(), "Missing Tela node: " + item)
     ui = payload / "ui"
     for old in ("director", "shotsheet", "h3", "h3chain", "videostage"):
         check(not (ui / "js" / (old + ".js")).exists(), "Obsolete film interface: " + old)
     for name in ("film.html", "css/film.css", "js/film/main.js", "js/film/shoot.js", "js/film/tracks.js", "js/film/finish.js", "js/film/directing.js", "js/film/retakes.js", "js/film/workspace.js", "css/workspace.css", "css/director.css", "js/film/multitrack.js",
                  "js/film/track-view.js", "js/film/track-math.js", "js/film/track-media.js", "css/track-view.css", "js/film/recipe.js",
                  "js/film/beats.js", "js/film/local.js", "js/film/project.js", "js/film/archive.js", "js/film/tela-setup.js",
+                 "js/film/poses.js", "js/film/pose-desk.js", "js/film/tela-options.js", "js/film/h3-options.js", "js/film/quality.js", "js/film/film-check.js", "js/film/enlarge.js", "css/pose-desk.css", "css/film-check.css",
                  "js/gallery/grid.js", "js/gallery/cull.js", "js/gallery/survey.js", "js/gallery/sidebar.js", "js/gallery/inspector.js",
                  "posewear/canvas.js", "posewear/compare.js", "posewear/board-export.js", "posewear/studio-styles.webp"):
         check((ui / name).is_file(), "Missing film workspace resource: " + name)

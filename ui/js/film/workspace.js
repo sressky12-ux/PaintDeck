@@ -421,28 +421,72 @@ export function workspace({ project, shot, current, stop, videos, change, flushP
   return { render, position };
 }
 
-export function graphPanel(data, api) {
+const nodeName = (x) => (typeof x === "string" ? x : x.class + (x.title ? " · " + x.title : ""));
+function nodeEdits(host, edit, apply) {
+  for (const [kind, label] of [["disable", "已停用 "], ["overrides", "已改值 "]])
+    edit[kind].forEach((x, i) => {
+      const extra = kind === "overrides" ? "（" + Object.entries(x.inputs).map((p) => p.join("＝")).join("、") + "）" : "";
+      host.append(button("↺ " + label + nodeName(x) + extra, () => apply({ [kind]: edit[kind].filter((_, n) => n !== i) }, true)));
+    });
+}
+function nodeFields(card, node, info, edit, apply) {
+  const same = (x) => x.class === node.class_type && (x.title || "") === (info.title || "");
+  const ref = { class: node.class_type, ...(info.title ? { title: info.title } : {}) };
+  if (info.can_disable) card.append(button("停用這個節點", () => apply({ disable: [...edit.disable, ref] })));
+  for (const [name, value] of Object.entries(node.inputs)) {
+    if (value === null || typeof value === "object") continue;
+    const label = document.createElement("label"), box = document.createElement("input");
+    if (typeof value === "boolean") Object.assign(box, { type: "checkbox", checked: value });
+    else Object.assign(box, { type: typeof value === "number" ? "number" : "text", step: "any", value });
+    label.append(name, box);
+    box.onchange = () => {
+      const next = box.type === "checkbox" ? box.checked : box.type === "number" ? Number(box.value) : box.value;
+      const old = edit.overrides.find(same);
+      apply({ overrides: [...edit.overrides.filter((x) => !same(x)), { ...ref, inputs: { ...old?.inputs, [name]: next } }] });
+    };
+    card.append(label);
+  }
+}
+export function graphPanel(data, api, edit) {
   const trigger = $("graphLoad"),
-    host = $("graphResult"),
-    q = data.request;
+    host = $("graphResult");
+  let q = data.request, prepare = edit?.prepare;
   const group = q.h3_mode === "board",
     temporary = !!data.context || q.items?.some((x) => x.name === "上一鏡可見尾格");
   host.replaceChildren();
   trigger.hidden = !group;
-  trigger.disabled = temporary;
+  trigger.disabled = temporary && !prepare;
   $("rawRecipe").open = !group || temporary;
   if (!group) host.textContent = "Tela 直接執行本機拍攝單，不經 ComfyUI。";
-  else if (temporary) host.textContent = "上一鏡的接續畫面會在開拍時擷取。此處檔名為示意，取回後可依紀錄重建節點。";
-  trigger.onclick = async function loadGraph() {
+  else if (temporary && !prepare) host.textContent = "上一鏡的接續畫面會在開拍時擷取。此處檔名為示意，取回後可依紀錄重建節點。";
+  const session = {};
+  graphPanel.session = session;
+  /** 改動先試組，組得起來才存；拿掉既有的調整則一定存，否則壞掉的那項永遠清不掉。 */
+  async function load(patch, force) {
     trigger.disabled = true;
     host.textContent = "正在組合節點…";
     try {
-      const graph = await api("/api/h3/preview-graph", { json: { params: q, ref_latents: data.ref_latents } });
-      if (trigger.onclick !== loadGraph) return;
+      if (prepare) {
+        q = await prepare();
+        prepare = null;
+      }
+      const next = { ...q };
+      if (edit) for (const k of ["disable", "overrides"]) {
+        const list = patch?.[k] || edit[k];
+        if (list.length) next[k] = list; else delete next[k];
+      }
+      const keep = () => { if (patch) { Object.assign(edit, patch); edit.save(patch); } q = next; };
+      if (force) keep();
+      const graph = await api("/api/h3/preview-graph", { json: { params: next, ref_latents: data.ref_latents } });
+      if (graphPanel.session !== session) return;
+      if (!force) keep();
+      if (edit) $("planText").textContent = "拍攝預覽\n" + JSON.stringify(q, null, 2);
       host.textContent =
         "預計輸出 " +
         graph.info.frames +
         " 格 · 依拍攝單重建，不會開拍。隨機種子以 0 預覽，實際節點依本機可用功能調整。";
+      if (graph.info.warnings?.length) host.append(Object.assign(document.createElement("p"), { textContent: "提醒：" + graph.info.warnings.join("；") }));
+      if (edit) nodeEdits(host, edit, load);
       for (const [i, nodes] of graph.stages.entries()) {
         const title = document.createElement("h3");
         title.textContent =
@@ -470,17 +514,24 @@ export function graphPanel(data, api) {
               card.append(jump);
             }
           }
+          if (edit) nodeFields(card, node, graph.nodes?.[i]?.[key] || {}, edit, load);
           pre.textContent = JSON.stringify(node.inputs, null, 2);
           card.append(pre);
           host.append(card);
         }
       }
     } catch (e) {
-      if (trigger.onclick === loadGraph) host.textContent = "暫時無法組圖 · " + e.message;
+      if (graphPanel.session !== session) return;
+      host.textContent = (patch && !force ? "這項修改沒有套用 · " : "暫時無法組圖 · ") + e.message;
+      if (edit) {
+        host.append(button("重新載入節點", () => load()));
+        nodeEdits(host, edit, load);
+      }
     } finally {
-      if (trigger.onclick === loadGraph) trigger.disabled = false;
+      if (graphPanel.session === session) trigger.disabled = false;
     }
-  };
+  }
+  trigger.onclick = () => load();
 }
 
 // 左右位置共用同一個 textarea，避免移動時丟掉輸入法組字、選取範圍或草稿。

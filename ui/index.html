@@ -155,9 +155,12 @@
       <p class="warnbox sm" id="healthProgress" role="status" hidden></p>
       <aside class="warnbox sm" id="releaseWelcome" hidden aria-label="新版重點">
         <details><summary>已更新至 <span id="releaseVersion"></span> · 查看重點</summary>
-        <p><strong>安裝與補件</strong>：MiniMax 圖片按主模型和編碼器選擇，已有及共用檔只計一次。Triton 改為選配。</p>
-        <p><strong>圖片生成</strong>：一張圖就能選參考或重繪。支援 SnapRef v4、MOSS 快取切換和助手自訂尺寸。</p>
-        <p><strong>影音工作台</strong>：取樣路線整合為單一選單，支援高畫質二次放大。</p>
+        <p><strong>MOSS 圖片參考</strong>：裝了 SnapRef v4 又選 MOSS Base，會自動用新版；還沒裝的話，參考圖下面有「去安裝 v4」，一按直達。</p>
+        <p><strong>影音工作台</strong>：新增姿勢時間軸、成片驗收與獨立放大。Tela 改成先拍攝，選好成片再放大。</p>
+        <p><strong>維修空間</strong>：Ctrl+K 打「維修空間」。會掃出兩個主題裡看不清、太小、被切掉的字，點一下就能當場調，也能指著畫面上任何地方改。</p>
+        <p><strong>字變清楚了</strong>：圖庫的生成秒數、圖片參考的標題、底片欄的自動收圖、助手頁上方的狀態等四十多處。</p>
+        <p><strong>A 卡訓練</strong>：偵測到 AMD 顯卡會直接教怎麼用 WSL2 接起來，不再誤報成網路問題。</p>
+        <p><strong>重畫同一張</strong>：參數沒改再按生成，不會再卡一筆永遠等待中的任務。</p>
         <p id="releaseDeps" role="status">正在檢查選配節點…</p>
         <p>升級後若使用 AI 改寫或圖片反推，請檢查共用引擎。選配模型需勾選才會下載。</p>
         <a class="akey sm" href="/setup#models">檢查模型與引擎</a>
@@ -205,6 +208,7 @@
       <div id="refQuickTools"></div>
       <p class="muted sm" id="snapStatus" role="status" hidden></p>
       <button type="button" class="akey sm" id="snapRetry" hidden>重新偵測 SnapRef</button>
+      <a class="akey sm go" id="snapInstall" href="/setup#models/moss_v4" hidden>去安裝 v4</a>
       <details id="refAdvanced">
         <summary>進階設定</summary>
         <div id="snapPanel" hidden>
@@ -1873,6 +1877,11 @@
       <div class="muted sm" id="cacheSummary" aria-live="polite"></div>
       <div id="cacheGroups"></div>
       <div class="muted sm" id="cacheResult" aria-live="polite"></div>
+    </section>
+    <section class="box" id="repairBox" data-group="system">
+      <label>維修空間</label>
+      <div class="muted sm">掃出看不清、太小、被切掉或疊在一起的字，深色淺色都檢查。點一筆就跳過去，當場調到看得清；調好的會留著，也能複製成維修單交給 AI 改。</div>
+      <div class="row gap wrap" style="margin-top:8px"><button class="akey sm" type="button" data-repair-open>打開維修空間</button></div>
     </section>
     <section class="box" id="diagnosticsBox" data-group="system">
       <label>診斷紀錄與錯誤回報</label>

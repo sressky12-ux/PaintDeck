@@ -120,8 +120,15 @@ function snapSamplerDefaults() {
 const SNAP_FAMS = ["anima", "moss"]; // Anima＝SnapRefSimple；MOSS＝SnapRef-Moss（PRE1 最多 4 張，v4 最多 8 張）
 const snapActive = () => SNAP_FAMS.includes(fam()) && S.mode === "img2img" && effectiveMode() === "multiref";
 
+const MOSS_V4 = /snapref_moss_v4/i;
+// 沒指定權重時用哪一個。MOSS 選 Base 且 v4 可用就用 v4，規則和後端 resolve_moss_snapref 相同。
+function autoAdapter() {
+  const list = snapCaps?.adapters || [];
+  const v4 = fam() === "moss" && snapCaps?.moss_v4 && /moss_image_base/i.test(F("model").value) && list.find(a => MOSS_V4.test(a));
+  return v4 || list[0] || "";
+}
 function mossV4() {
-  return fam() === "moss" && /snapref_moss_v4/i.test(snapSettings.adapter || snapCaps?.adapters?.[0] || "");
+  return fam() === "moss" && MOSS_V4.test(snapSettings.adapter || autoAdapter());
 }
 function drawSnapControls() {
   let reason = !snapCaps ? "正在讀取 SnapRef 模式…" : snapCaps.error ||
@@ -129,16 +136,16 @@ function drawSnapControls() {
   const moss = fam() === "moss";
   const adapters = snapCaps?.adapters || [];
   if (!reason && snapSettings.adapter && !adapters.includes(snapSettings.adapter)) reason = "原權重未安裝，請到進階設定選取可用權重。";
-  F("snapRetry").hidden = !snapCaps || !reason;
+  let install = "";
   const select = F("snapAdapter");
-  select.replaceChildren(el("option", { value:"" }, adapters.length ? "自動 · " + adapters[0] : "尚無可用權重"),
+  select.replaceChildren(el("option", { value:"" }, adapters.length ? "自動 · " + autoAdapter() : "尚無可用權重"),
     ...adapters.map(a=>el("option",{value:a},a)));
   if (snapSettings.adapter && !adapters.includes(snapSettings.adapter))
     select.append(el("option",{value:snapSettings.adapter},"未安裝 · " + snapSettings.adapter));
   select.value = snapSettings.adapter || "";
   const v4 = mossV4(), ready = v4 && !!snapCaps?.moss_v4;
   if (v4 && snapCaps && !ready && !reason) reason="v4 需要 SnapRef Moss 4.1.0 節點，請更新並重開 ComfyUI。";
-  const duo = snapSettings.mode !== "style" && (moss ? ready : snapCaps?.duo_adapters?.includes(select.value || adapters[0]));
+  const duo = snapSettings.mode !== "style" && (moss ? ready : snapCaps?.duo_adapters?.includes(select.value || autoAdapter()));
   if (F("mossBranch")) {
     F("mossBranch").hidden = !ready || !["cs","mix"].includes(snapSettings.mode);
     for (const [id,key] of [["mossCharacter","character_strength"],["mossStyle","style_strength"]]) {
@@ -160,12 +167,21 @@ function drawSnapControls() {
   if (moss && !reason) {
     const notes=[];
     if (v4 && !/moss_image_base/i.test(F("model").value)) notes.push("v4 建議選 MOSS Base；目前底模不是已辨識的 Base。");
-    if (!v4 && adapters.some(x=>/snapref_moss_v4/i.test(x))) notes.push("目前沿用舊版；進階設定可選 v4 參考權重。");
+    if (!v4 && adapters.some(x=>MOSS_V4.test(x))) notes.push(snapSettings.adapter
+      ? "目前指定舊版權重；進階設定改回「自動」或選 v4 即可換新版。" : "目前用舊版；底模改選 MOSS Base 會自動換成 v4。");
+    if (!adapters.some(x=>MOSS_V4.test(x))) {
+      notes.push("有新版 SnapRef v4：角色與畫風可分開調強度，最多放 8 張參考圖。");
+      install = "moss_v4";
+    }
     const m=snapCaps?.matting;
-    if (m && (!m.model || !m.onnxruntime)) notes.push("自動去背缺少 "+[!m.onnxruntime?"onnxruntime":"",!m.model?"isnetis.onnx":""].filter(Boolean).join("、")+"；可到安裝與修復補件。");
+    if (m && (!m.model || !m.onnxruntime)) notes.push("自動去背缺少 "+[!m.onnxruntime?"onnxruntime":"",!m.model?"isnetis.onnx":""].filter(Boolean).join("、")+"，參考圖的背景會一起被參考。");
+    if (m && !install && (!m.model || !m.onnxruntime)) install = "moss_cut";
+    F("snapRetry").hidden = true;
     reason=notes.join(" ");
-  }
-  F("snapRetry").hidden = !snapCaps || !reason;
+  } else F("snapRetry").hidden = !snapCaps || !reason;
+  F("snapInstall").hidden = !install;
+  F("snapInstall").href = "/setup#models/" + install;
+  F("snapInstall").textContent = install === "moss_cut" ? "去安裝自動去背" : "去安裝 v4";
   F("snapStatus").textContent = reason;
   F("snapStatus").hidden = !reason;
   for (const b of $$("[data-snap]")) {
@@ -389,6 +405,7 @@ function syncSnapPanel() {
   if (!active) {
     F("snapStatus").hidden = true;
     F("snapRetry").hidden = true;
+    F("snapInstall").hidden = true;
     if (snapVisible) ++snapRequest;
   }
   if (active && (!snapVisible || snapFamily !== fam())) {
@@ -704,7 +721,7 @@ export function init() {
   F("snapAdapter").onchange = e => {
     if (e.target.value) snapSettings.adapter = e.target.value; else delete snapSettings.adapter;
     delete snapSettings.two_characters;
-    if (["style","mix"].includes(snapSettings.mode) && !snapCaps?.style_adapters?.includes(snapSettings.adapter || snapCaps?.adapters?.[0])) snapSettings.mode = "cs";
+    if (["style","mix"].includes(snapSettings.mode) && !snapCaps?.style_adapters?.includes(snapSettings.adapter || autoAdapter())) snapSettings.mode = "cs";
     refs.render(); save();
   };
   F("snapDuo").onchange = e => { snapSettings.two_characters = e.target.checked; drawSnapControls(); save(); };
@@ -2032,7 +2049,7 @@ async function sweep(l) {
   try {
     for (const v of vals) {
       const r = await api("/api/generate", { json: { params: { ...p, loras: (v || loraParams(l).strength_clip) ? [...others, { ...loraParams(l), strength:v }] : others }, count: 1 } });
-      for (const j of r.jobs) S.pending.set(j.job, { seed: j.seed, sourceRevision });
+      for (const j of r.jobs) registerSubmittedJob(j, { seed: j.seed, sourceRevision });
     }
     S.lastSeed = p.seed;
     renderStrip();
@@ -2867,7 +2884,7 @@ async function generate() {
     const run=(ticket||requests)?{ticket,rows:[],total:r.jobs.length,sourceRevision,manual:false,
       asset:refs.get()[0]?.portraitId,model:p.model,prefs:portrait.profile(q.krea_reference),retry:!requests&&q.krea_reference.retry,threshold:q.krea_reference.threshold,request:q}:null;
     if(q.krea_reference){portraitRun=run;drawKref()}else portraitRun=null;
-    for(const [i,j] of r.jobs.entries())S.pending.set(j.job,{seed:j.seed,sourceRevision,run,ticket:requests?.[i]?.wf_overrides?.["44.ticket"]||ticket,index:i+1});
+    for(const [i,j] of r.jobs.entries())registerSubmittedJob(j,{seed:j.seed,sourceRevision,run,ticket:requests?.[i]?.wf_overrides?.["44.ticket"]||ticket,index:i+1});
     S.lastSeed = r.jobs[0]?.seed;
     if (r.jobs[0]?.job) globalThis.document?.dispatchEvent(new CustomEvent("paintdeck:submitted", { detail: r.jobs[0].job }));
     renderStrip();
@@ -2936,7 +2953,7 @@ async function experienceResult(meta,rec){
         const res=await api("/api/generate",{json:{params:retry,count:1}});
         const j=res.jobs[0];
         run.total++;run.extra=true;
-        S.pending.set(j.job,{seed:j.seed,sourceRevision:run.sourceRevision,run,index:run.total,ticket:retry.wf_overrides["44.ticket"]});
+        registerSubmittedJob(j,{seed:j.seed,sourceRevision:run.sourceRevision,run,index:run.total,ticket:retry.wf_overrides["44.ticket"]});
         toast("臉部相似度低於門檻，補抽一張");
       }
     }catch(e){toast("未能補抽："+e.message,"err")}
@@ -2948,28 +2965,119 @@ async function experienceResult(meta,rec){
     if(winner)viewsrc.select(winner.rec);
   }
 }
+const EARLY_TTL_MS = 60_000;
+const TERMINAL_JOB_STATES = new Set(["done", "success", "error", "cancelled", "canceled", "lost"]);
+// ComfyUI 快取命中或極快完成時，WS 的 image / finish 可能比 /api/generate 的 HTTP 回應早到；先暫存避免形成永遠等不到的「等待中」虛空任務
+const earlyFinished = new Map();
+const earlyImages = new Map();
+
+function pruneEarly(now = Date.now()) {
+  for (const [k, v] of earlyFinished) if (now - v.at > EARLY_TTL_MS) earlyFinished.delete(k);
+  for (const [k, v] of earlyImages) if (now - v.at > EARLY_TTL_MS) earlyImages.delete(k);
+}
+
+function noteCachedEmpty() {
+  toast("這張的參數和種子跟上一張完全相同，ComfyUI 直接沿用快取沒有重畫；要重抽請把種子清空（隨機）", "ok");
+}
+
+function recordPendingImage(meta, rec) {
+  if (!rec) return;
+  if (meta) meta.gotImage = true;
+  void experienceResult(meta, rec);
+  if (!S.results.some((x) => x.id === rec.id)) {
+    S.results.unshift(rec);
+    if (S.results.length > 200) S.results.pop();
+  }
+  if (followStrip() && !meta?.run?.manual) viewsrc.onResult(rec, meta?.sourceRevision);
+}
+
+function handleTerminalMeta(job, meta, status, error, cachedEmpty = false) {
+  if (meta?.run && status !== "done" && status !== "success" && meta.run === portraitRun && ["error", "cancelled", "canceled"].includes(status)) {
+    meta.run.total = Math.max(0, meta.run.total - 1);
+    meta.run.retry = false;
+    if (kActive()) drawKref();
+  }
+  if (job === S.running) { S.running = null; F("liveBadge").hidden = true; }
+  if (status === "error") {
+    toast("生成失敗：" + (error || "沒有收到原因：點狀態列的系統狀態看看，或看資料夾裡的 data\\logs\\comfyui.log 最後幾行"), "err");
+  } else if ((status === "done" || status === "success") && (cachedEmpty || !meta?.gotImage)) {
+    noteCachedEmpty();
+  }
+}
+
+export function registerSubmittedJob(j, meta) {
+  pruneEarly();
+  const id = j?.job;
+  if (!id) return;
+  const entry = { ...meta, gotImage: false };
+  const earlyImgs = earlyImages.get(id);
+  if (earlyImgs) {
+    earlyImages.delete(id);
+    for (const rec of earlyImgs.list) recordPendingImage(entry, rec);
+  }
+  const earlyFin = earlyFinished.get(id);
+  if (earlyFin) earlyFinished.delete(id);
+  const doneStatus = earlyFin?.status || (TERMINAL_JOB_STATES.has(j.status) ? j.status : "");
+  if (doneStatus) {
+    handleTerminalMeta(id, entry, doneStatus, earlyFin?.error || j.error || "", !!j.cached_empty);
+    return;
+  }
+  S.pending.set(id, entry);
+}
+
 export function onImage(job, rec) {
-  if (!S.pending.has(job)) return;  // 只收從生成頁送出的圖；助手、導演台、漫畫台的圖不要混進幻燈片
-  void experienceResult(S.pending.get(job),rec);
-  S.results.unshift(rec);
-  if (S.results.length > 200) S.results.pop();
-  if (followStrip()&&!S.pending.get(job).run?.manual) viewsrc.onResult(rec, S.pending.get(job).sourceRevision);
+  if (!S.pending.has(job)) {
+    if (job && rec) {
+      pruneEarly();
+      const box = earlyImages.get(job) || { list: [], at: Date.now() };
+      box.list.push(rec);
+      box.at = Date.now();
+      earlyImages.set(job, box);
+    }
+    return;  // 只收從生成頁送出的圖；助手、導演台、漫畫台的圖不要混進幻燈片
+  }
+  recordPendingImage(S.pending.get(job), rec);
   renderStrip();
 }
 
-/** ws 斷線重連後跟後端的任務清單對帳：斷線那段時間跑完的任務，finish／image 事件收不到，
- *  「等待中」的格子和「生成中」標記會永遠卡著（2026-11-10 以前只能按「全停」，那會真的清掉佇列） */
-export async function reconcile() {
-  initialTraining = refreshTraining();
+/** ws 斷線重連或佇列歸零時跟後端的任務清單對帳：漏收 finish／image 事件時清掉卡住的「等待中」格子 */
+export async function reconcile(opts = {}) {
+  const silent = !!opts?.silent;
+  if (!silent) initialTraining = refreshTraining();
   if (!S.pending.size) return;
+  // 只核對送出查詢時已有的任務，回應抵達前新送出的任務不在快照中。
+  const snapshot = [...S.pending];
   let jobs;
   try { jobs = (await api("/api/jobs?limit=300")).jobs; } catch { return; }
   const by = new Map(jobs.map((j) => [j.id, j]));
   let gone = 0;
-  for (const id of [...S.pending.keys()]) {
-    const j = by.get(id);
+  let cachedEmptyHit = false;
+  for (const [id, meta] of snapshot) {
+    if (S.pending.get(id) !== meta) continue;
+    let j = by.get(id);
+    if (!j && jobs.length >= 300) {
+      try {
+        const page = await api("/api/jobs?id=" + encodeURIComponent(id));
+        j = page.jobs.find(row => row.id === id);
+        if ((!j && page.jobs.length) || S.pending.get(id) !== meta) continue;
+      } catch { continue; }
+    }
     if (j && (j.status === "queued" || j.status === "running")) continue;
-    if(j?.status==="done"&&j.images?.[0]?.id&&S.pending.get(id)?.run)void experienceResult(S.pending.get(id),j.images[0]);
+    if (j?.status === "done") {
+      const imgIds = (j.images || []).filter((x) => x?.id && !x.deleted).map((x) => x.id);
+      if (imgIds.length) {
+        if (meta?.run) void experienceResult(meta, j.images[0]);
+        for (const iid of imgIds) {
+          if (!S.results.some((r) => r.id === iid)) {
+            const rec = await api(`/api/image/${iid}`).catch(() => null);
+            if (rec && S.pending.get(id) === meta) recordPendingImage(meta, rec);
+          } else if (meta) meta.gotImage = true;
+        }
+      } else if (!meta?.gotImage) {
+        cachedEmptyHit = true;
+      }
+    }
+    if (S.pending.get(id) !== meta) continue;
     S.pending.delete(id);
     gone++;
     if (id === S.running) S.running = null;
@@ -2977,19 +3085,21 @@ export async function reconcile() {
   if (!gone) return;
   if (!S.running) F("liveBadge").hidden = true;
   renderStrip();
-  toast("連線中斷的那段時間有任務結束了：畫好的圖在圖庫", "ok");
+  if (cachedEmptyHit) noteCachedEmpty();
+  else if (!silent) toast("連線中斷的那段時間有任務結束了：畫好的圖在圖庫", "ok");
 }
 
 export function onFinish(m) {
-  if (!S.pending.has(m.job)) return;
-  const meta=S.pending.get(m.job);
-  if(meta?.run&&m.status!=="done"&&m.status!=="success"&&meta.run===portraitRun&&["error","cancelled","canceled"].includes(m.status)){
-    meta.run.total=Math.max(0,meta.run.total-1);meta.run.retry=false;
-    if(kActive())drawKref();
+  if (!S.pending.has(m.job)) {
+    if (m?.job) {
+      pruneEarly();
+      earlyFinished.set(m.job, { status: m.status, error: m.error || "", at: Date.now() });
+    }
+    return;
   }
+  const meta = S.pending.get(m.job);
   S.pending.delete(m.job);
-  if (m.job === S.running) { S.running = null; F("liveBadge").hidden = true; }
-  if (m.status === "error") toast("生成失敗：" + (m.error || "沒有收到原因：點狀態列的系統狀態看看，或看資料夾裡的 data\\logs\\comfyui.log 最後幾行"), "err");
+  handleTerminalMeta(m.job, meta, m.status, m.error || "");
   renderStrip();
 }
 
@@ -3309,7 +3419,7 @@ F("vidGo").onclick = async () => {
       return toast("已送到雲端：H3 影片做好會進圖庫（進度在「導演 → H3 影片」）", "ok");
     }
     const res = await api("/api/generate", { json: { count: 1, params } });
-    for (const j of res.jobs) S.pending.set(j.job, { seed: j.seed });
+    for (const j of res.jobs) registerSubmittedJob(j, { seed: j.seed });
     renderStrip();
     closeModal("#vidModal");
     toast(h3 ? "H3 影片已排入：本機要跑幾分鐘，進度看右上角的任務面板" : "影片已排入", "ok");

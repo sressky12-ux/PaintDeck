@@ -807,12 +807,35 @@ impl Comfy {
                 store.job_event(pid, "execution_error", &entry["status"]);
             }
         }
+        let was_open = self
+            .db
+            .job(pid)
+            .ok()
+            .flatten()
+            .and_then(|j| j.get("status").and_then(Value::as_str).map(|s| matches!(s, "queued" | "running")))
+            .unwrap_or(false);
         let ok = entry["status"]["status_str"].as_str() == Some("success");
-        let _ = match (ok, fetch_err) {
-            (true, None) => self.db.set_job(pid, "done", None),
-            (true, Some(e)) => self.db.set_job(pid, "error", Some(&e)),
-            (false, _) => self.db.set_job(pid, "error", Some("執行失敗")),
+        let (status, err) = match (ok, fetch_err) {
+            (true, None) => ("done", None),
+            (true, Some(e)) => ("error", Some(e)),
+            (false, _) => ("error", Some("執行失敗".to_string())),
         };
+        let _ = self.db.set_job(pid, status, err.as_deref());
+        if was_open {
+            self.with_live(|l| {
+                if l.running.as_deref() == Some(pid) {
+                    l.running = None;
+                    l.progress = None;
+                }
+            });
+            self.hub.send(json!({
+                "type": "finish",
+                "job": pid,
+                "status": status,
+                "error": err,
+                "diagnostic_id": self.diagnostics.get().and_then(|s| s.job_id(pid)),
+            }));
+        }
     }
 
     /// 送出後才登記的任務如果跑得太快（例如接片不重新編碼，不到一秒），

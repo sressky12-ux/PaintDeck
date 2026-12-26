@@ -31,7 +31,7 @@ const CLOUD_WAYS = [
 ];
 const COLAB_URL = "https://colab.research.google.com/github/sressky12-ux/PaintDeck/blob/main/resources/train/paintdeck_colab.ipynb";
 
-const S = { list: [], fams: [], trainer: null, vram: 0, v: null, step: 1, target: "local", cloud: "ssh", prog: null, gpus: null, quote: null, cmp: null, traits: null, auto: null, draft: { name: "", kind: "style", family: "anima", trigger: "" }, loaded: false };
+const S = { list: [], fams: [], trainer: null, vram: 0, localGpu: null, v: null, step: 1, target: "local", cloud: "ssh", prog: null, gpus: null, quote: null, cmp: null, traits: null, auto: null, draft: { name: "", kind: "style", family: "anima", trigger: "" }, loaded: false };
 
 // ================================================================ 不靠畫面的判斷（tests/train_ui.test.cjs）
 
@@ -143,7 +143,7 @@ async function loadList() {
   const ticket = trainerTicket();
   const r = await call("/api/train");
   if (!r) return;
-  Object.assign(S, { list: r.projects, fams: r.families, vram: r.vram_gb, loaded: true });
+  Object.assign(S, { list: r.projects, fams: r.families, vram: r.vram_gb, localGpu: r.local_gpu || null, loaded: true });
   takeTrainer(r.trainer, ticket);
 }
 
@@ -633,16 +633,45 @@ function sshSteps(running) {
   ];
 }
 
+function amdGuideBox(gpu) {
+  const card = gpu?.name ? `${gpu.name}${gpu.vram_gb ? `（${gpu.vram_gb}GB）` : ""}` : "AMD 顯卡";
+  const gfxHint = gpu?.gfx ? `（預期看到 ${gpu.gfx}）` : "（例如 RX 9070 會看到 gfx1201）";
+  const openWslRemote = () => {
+    try { localStorage.setItem("trainRemoteUrl", "http://127.0.0.1:8000"); } catch {}
+    S.target = "cloud";
+    S.cloud = "remote";
+    S.quote = null;
+    render();
+  };
+  return el("details", { class: "fold box", open: true },
+    el("summary", {}, `AMD 顯卡免費本機煉丹教學：WSL2（Ubuntu）＋ ROCm 7.2 接繪匣小幫手（實驗性）`),
+    note(`偵測到 ${card}。Windows 原生訓練器（ai-toolkit／KohakuMoss）目前只支援 NVIDIA 顯卡，但 AMD 官方 ROCm 7.2.1 已支援在 Windows 11 的 WSL2（Ubuntu）用 RDNA 4 等 A 卡跑 PyTorch，並直接連回繪匣免費煉丹：`),
+    el("ol", { class: "muted sm", style: "margin:8px 0 8px 18px;line-height:1.7" },
+      el("li", {}, "確認條件：Windows 11，並更新支援 WSL2 的 AMD Adrenalin 驅動（26.x 以上）。"),
+      el("li", {}, "開啟 WSL2 Ubuntu：用系統管理員 PowerShell 執行 ", el("code", {}, "wsl --install -d Ubuntu-24.04"), "，並在 ", el("code", {}, "C:\\Users\\<帳號>\\.wslconfig"), " 調高記憶體（例：", el("code", {}, "memory=20GB"), "、", el("code", {}, "swap=32GB"), "）避免大模型訓練被系統中斷。"),
+      el("li", {}, "在 Ubuntu 裝 ROCm 7.2 與 PyTorch：依 AMD 官方 ROCm WSL 指南安裝（務必加 ", el("code", {}, "--no-dkms"), "，不要裝 Linux 核心驅動），執行 ", el("code", {}, "rocminfo"), ` 確認看得到顯卡${gfxHint}，再安裝 `, el("code", {}, "pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.2"), "。"),
+      el("li", {}, "在 Ubuntu 裝 ai-toolkit 並啟動繪匣小幫手：裝好相容 ROCm 的 ", el("code", {}, "bitsandbytes"), "（或把優化器改用 ", el("code", {}, "adafactor"), "），把繪匣資料夾裡的 ", el("code", {}, "resources/train/agent.py"), " 跑起來：", el("code", {}, "python3 agent.py --port 8000 --token 自訂口令 --work ~/work --toolkit ~/ai-toolkit"), "。"),
+      el("li", {}, "回繪匣開始煉：點下方按鈕切到「自架訓練機（小幫手）」，網址填 ", el("code", {}, "http://127.0.0.1:8000"), " 和剛剛設的口令即可（WSL2 會自動把本機 8000 埠轉給 Windows）。"),
+    ),
+    note("此為社群實驗路線（未於所有 A 卡機型實機驗證）；如果不想折騰環境，也可以直接改選上方的「雲端顯卡」、「C 站」或「魔塔」。"),
+    el("div", { class: "toolbar" },
+      el("button", { class: "akey go", type: "button", onclick: openWslRemote }, "切到自架小幫手（預填 127.0.0.1:8000）"),
+      el("button", { class: "akey", type: "button", onclick: () => { S.target = "cloud"; S.cloud = "ssh"; S.quote = null; render(); } }, "改看雲端顯卡")));
+}
+
 function step5() {
   const p = cur();
   const f = fam(p.family);
   const steps = (p.params && p.params.steps) || 0;
   const running = busyKind() === "train";
+  const gpu = S.localGpu || null;
+  const nonNvidia = !!gpu && gpu.supported === false;
   const cards = el("div", { class: "tr-targets" }, ...TARGETS.map(([id, name, tip]) => el("button", { type: "button", class: `tr-target${S.target === id ? " on" : ""}`, onclick: () => { S.target = id; S.quote = null; render(); } }, el("b", {}, name), el("span", { class: "muted sm" }, tip))));
   let detail;
   if (S.target === "local" && p.engine === "kohakumoss") {
-    detail = kohaku.engineCard(p,S.trainer?.engines?.kohakumoss,!!busyKind(), {
+    const kCard = kohaku.engineCard(p,S.trainer?.engines?.kohakumoss,!!busyKind(), {
       wait:S.waitQueue !== false, setWait:v => { S.waitQueue = v; },
+      nonNvidia,
       start:() => startTrain("local",{wait_queue:S.waitQueue !== false}, "開始新一輪本機訓練？訓練會占用顯卡，之前的版本會保留。"),
       switchEngine:async () => {
         const v = await call(`/api/train/${p.id}`,{engine:"toolkit"});
@@ -650,22 +679,49 @@ function step5() {
       },
       reloadTrainer:refreshKohakuTrainer, onChecks:checks => { S.checks = checks; },
     });
+    detail = gpu?.vendor === "amd" ? [kCard, amdGuideBox(gpu)] : kCard;
   } else if (S.target === "local") {
-    const enough = !S.vram || S.vram + 0.5 >= f.min_vram_gb;
-    const force = !enough && S.vram + 2 >= f.min_vram_gb;
-    const warning = force ? `這台 ${S.vram}GB 顯存，比煉 ${f.label} 建議的 ${f.min_vram_gb}GB 少。還是可以煉，但會很慢（8GB 實測 Anima 1550 步約 4～5 小時），訓練時顯卡會被占滿。` : "";
-    const sdxl = p.family === "sdxl" ? Object.entries((app.state && app.state.models && app.state.models.unet_family) || {}).filter(([, fm]) => fm === "sdxl").map(([n]) => n) : [];
-    const model = p.family === "sdxl" ? el("select", {}, el("option", { value: "" }, "SDXL 官方底模（第一次會下載約 7GB）"), ...sdxl.map((n) => el("option", { value: n }, n))) : null;
-    if (model && sdxl.length) model.value = sdxl[0];
-    detail = box("本機顯卡",
-      enough ? note(`這台 ${S.vram || "?"}GB 顯存，煉 ${f.label} 至少要 ${f.min_vram_gb}GB：可以。訓練的時候顯卡會被占滿，先不要生圖。`)
-        : el("div", { class: "tr-warn" }, warning || `這台 ${S.vram}GB 顯存不夠煉 ${f.label}（至少 ${f.min_vram_gb}GB）。改用雲端顯卡或 C 站。`),
-      f.gate ? el("div", { class: "tr-warn" }, `這個底模要先到 Hugging Face 按同意才能下載：${f.gate}`) : null,
-      model ? el("label", { class: "tr-f" }, "底模", model) : note(`底模：${f.base}（第一次會自動下載）`),
-      trainerBox(),
-      el("div", { class: "toolbar" }, el("button", { class: "akey go", type: "button", id: "trLocalGo", "data-lock": running || (!enough && !force) ? "1" : "0",
-        disabled: running || (!enough && !force) || !(S.trainer && S.trainer.installed && !S.trainer.busy),
-        onclick: () => startTrain("local", { model: model ? model.value : "", force: force || undefined }, force ? `${warning}\n\n確定要開始本機訓練嗎？` : "") }, "開始訓練")));
+    const backToKohaku = p.family === "moss" ? el("button", { class: "akey", type: "button", disabled: running, onclick: async () => {
+      const v = await call(`/api/train/${p.id}`, { engine: "kohakumoss" });
+      if (v && p.id === pid()) { S.auto = null; setView(v); }
+    } }, "改回 KohakuMoss 引擎（8GB 就能煉）") : null;
+    if (nonNvidia) {
+      const cardName = gpu.name ? `${gpu.name}${gpu.vram_gb ? `，${gpu.vram_gb}GB` : ""}` : "";
+      const why = gpu.vendor === "amd"
+        ? `偵測到 AMD 顯卡（${cardName || "AMD Radeon"}）。Windows 原生本機訓練器（ai-toolkit）目前只支援 NVIDIA 顯卡，無法直接安裝；建議看下方 WSL2 ＋ ROCm 7.2 教學在本機免費煉，或改選「雲端顯卡／C 站／魔塔」。`
+        : gpu.vendor === "intel"
+          ? `偵測到 Intel 顯卡（${cardName || "Intel"}）。本機訓練器（ai-toolkit）目前只支援 NVIDIA 顯卡，請改用「雲端顯卡」、「C 站」或「魔塔」。`
+          : gpu.vendor === "nvidia" && gpu.driver_missing
+            ? `偵測到 NVIDIA 顯卡（${cardName || "NVIDIA"}），但驅動還沒就緒（nvidia-smi 無回應）。請先安裝或更新 NVIDIA 驅動後重新啟動繪匣。`
+            : `這台電腦沒有偵測到可用的 NVIDIA 顯卡，無法直接在本機執行訓練；請改選「雲端顯卡」、「C 站」或「魔塔」。`;
+      const mainCard = box("本機顯卡",
+        el("div", { class: "tr-warn" }, why),
+        note(`底模：${f.base}`),
+        el("div", { class: "toolbar" },
+          el("button", { class: "akey go", type: "button", id: "trLocalGo", "data-lock": "1", disabled: true }, "開始訓練"),
+          backToKohaku));
+      detail = gpu.vendor === "amd" ? [mainCard, amdGuideBox(gpu)] : mainCard;
+    } else {
+      const enough = !S.vram || S.vram + 0.5 >= f.min_vram_gb;
+      const force = !enough && S.vram + 2 >= f.min_vram_gb;
+      const warning = force ? `這台 ${S.vram}GB 顯存，比煉 ${f.label} 建議的 ${f.min_vram_gb}GB 少。還是可以煉，但會很慢（8GB 實測 Anima 1550 步約 4～5 小時），訓練時顯卡會被占滿。` : "";
+      const sdxl = p.family === "sdxl" ? Object.entries((app.state && app.state.models && app.state.models.unet_family) || {}).filter(([, fm]) => fm === "sdxl").map(([n]) => n) : [];
+      const model = p.family === "sdxl" ? el("select", {}, el("option", { value: "" }, "SDXL 官方底模（第一次會下載約 7GB）"), ...sdxl.map((n) => el("option", { value: n }, n))) : null;
+      if (model && sdxl.length) model.value = sdxl[0];
+      const vramNote = S.vram
+        ? `這台 ${S.vram}GB 顯存，煉 ${f.label} 至少要 ${f.min_vram_gb}GB：可以。訓練的時候顯卡會被占滿，先不要生圖。`
+        : `未偵測到顯存大小（煉 ${f.label} 建議至少 ${f.min_vram_gb}GB）。訓練的時候顯卡會被占滿，先不要生圖。`;
+      detail = box("本機顯卡",
+        enough ? note(vramNote)
+          : el("div", { class: "tr-warn" }, warning || `這台 ${S.vram}GB 顯存不夠煉 ${f.label}（至少 ${f.min_vram_gb}GB）。改用雲端顯卡或 C 站。`),
+        f.gate ? el("div", { class: "tr-warn" }, `這個底模要先到 Hugging Face 按同意才能下載：${f.gate}`) : null,
+        model ? el("label", { class: "tr-f" }, "底模", model) : note(`底模：${f.base}（第一次會自動下載）`),
+        trainerBox(),
+        el("div", { class: "toolbar" }, el("button", { class: "akey go", type: "button", id: "trLocalGo", "data-lock": running || (!enough && !force) ? "1" : "0",
+          disabled: running || (!enough && !force) || !(S.trainer && S.trainer.installed && !S.trainer.busy),
+          onclick: () => startTrain("local", { model: model ? model.value : "", force: force || undefined }, force ? `${warning}\n\n確定要開始本機訓練嗎？` : "") }, "開始訓練"),
+          backToKohaku));
+    }
   } else if (S.target === "cloud") {
     const sub = el("div", { class: "tr-targets" }, ...CLOUD_WAYS.map(([id, name, tip]) => el("button", { type: "button", class: `tr-target${S.cloud === id ? " on" : ""}`, onclick: () => { S.cloud = id; render(); } }, el("b", {}, name), el("span", { class: "muted sm" }, tip))));
     if (S.cloud === "runpod") {
@@ -748,7 +804,7 @@ function step5() {
         el("button", { class: "akey", type: "button", disabled: !f.modelscope, onclick: () => startTrain("modelscope", {}, "這一步只會在你的電腦上把資料集包成壓縮檔，不會上傳、不花錢。要包嗎？") }, ms ? "重新打包" : "打包資料集"),
         ms ? el("a", { class: "akey sm", href: ms.url, target: "_blank", rel: "noopener" }, "開魔塔訓練頁") : null));
   }
-  return [box("在哪煉", cards, p.engine === "kohakumoss" && S.target !== "local" ? note(S.target === "cloud" && S.cloud === "colab" ? "Colab 可以用 KohakuMoss 煉（筆記本要勾 KOHAKUMOSS）；其他雲端用 ai-toolkit 煉" : "雲端用 ai-toolkit 煉") : null, running ? el("div", { class: "tr-warn" }, "這個專案正在訓練，到最後一步看進度。") : null), detail];
+  return [box("在哪煉", cards, p.engine === "kohakumoss" && S.target !== "local" ? note(S.target === "cloud" && S.cloud === "colab" ? "Colab 可以用 KohakuMoss 煉（筆記本要勾 KOHAKUMOSS）；其他雲端用 ai-toolkit 煉" : "雲端用 ai-toolkit 煉") : null, running ? el("div", { class: "tr-warn" }, "這個專案正在訓練，到最後一步看進度。") : null), ...(Array.isArray(detail) ? detail : [detail])];
 }
 
 // ---------------------------------------------------------------- 6 訓練與驗收

@@ -430,8 +430,16 @@ function windowControls() {
     for (const id of ["closeAsk", "closeWhy", "closeHide", "closeRememberRow"]) F(id).hidden = sure;
     for (const id of ["closeSure", "closeSureWhy"]) F(id).hidden = !sure;
     const n = +F("qcnt").textContent || 0;
-    F("closeBusy").hidden = !n;
-    F("closeBusy").textContent = n ? `ComfyUI 還有 ${n} 個任務在排隊。如果 ComfyUI 是這個程式開的，結束時會一起關掉，排隊的就不會畫了；縮到系統列會繼續畫。` : "";
+    const busy = [n ? `ComfyUI 還有 ${n} 個任務在排隊。如果 ComfyUI 是這個程式開的，結束時會一起關掉，排隊的就不會畫了；縮到系統列會繼續畫。` : ""];
+    const showBusy = () => {
+      F("closeBusy").textContent = busy.filter(Boolean).join(" ");
+      F("closeBusy").hidden = !F("closeBusy").textContent;
+    };
+    showBusy();
+    // 對話框先開再問，後端沒回應也關得掉
+    api("/api/film/tela").then((t) => {
+      if (t.shooting) { busy.push("影片拍攝中：現在結束會中斷拍攝，要從頭重拍；縮到系統列會繼續拍。"); showBusy(); }
+    }).catch(() => {});
     F("closeRemember").checked = false;
     F("closeModal").hidden = false;
     F(sure ? "closeCancel" : "closeHide").focus();

@@ -309,3 +309,51 @@ test('樣張依存檔步數分版，舊版倒數第二批與成品不混在一�
     assert.equal(pick({ n, src }, samples.slice(4), 1650).length, 0);
   }
 });
+
+test('AMD 9070 本機訓練：不誤判顯存可以、隱藏安裝器、顯示 WSL2 教學並保留切回 KohakuMoss', async () => {
+  const elements = [], requests = [];
+  let trainerBoxCalled = 0;
+  let rendered = 0;
+  const storage = {};
+  const page = {
+    S: { target: 'local', cloud: 'ssh', vram: 0, localGpu: { vendor: 'amd', name: 'AMD Radeon RX 9070', vram_gb: 16, gfx: 'gfx1201', supported: false }, trainer: { installed: false } },
+    cur: () => ({ id: 't0123456789ab', family: 'moss', engine: 'toolkit' }),
+    fam: () => ({ label: 'MOSS-Image', min_vram_gb: 16, base: 'OpenMOSS-Team/MOSS-Image-Base' }),
+    pid: () => 't0123456789ab',
+    busyKind: () => '', TARGETS: [],
+    box: (title, ...kids) => ({ tag: 'box', title, kids }),
+    note: (text) => ({ tag: 'note', text }),
+    trainerBox: () => { trainerBoxCalled++; return { tag: 'trainerBox' }; },
+    render: () => { rendered++; },
+    setView: () => {},
+    localStorage: { setItem: (k, v) => { storage[k] = v; } },
+    el(tag, attrs, ...kids) {
+      const node = { tag, attrs: attrs || {}, kids };
+      elements.push(node);
+      return node;
+    },
+    async call(path, body) { requests.push({ path, body }); return { project: { id: 't0123456789ab', family: 'moss', engine: 'kohakumoss' } }; },
+  };
+  vm.runInNewContext(
+    ['function amdGuideBox(', 'function step5('].map(grab).join('\n') + '\nstep5();',
+    page,
+  );
+  assert.equal(trainerBoxCalled, 0, 'AMD 本機不應再顯示 ai-toolkit 安裝框');
+  const warn = elements.find((n) => n.attrs.class === 'tr-warn');
+  assert.ok(warn && warn.kids[0].includes('AMD Radeon RX 9070') && warn.kids[0].includes('NVIDIA'));
+  const startBtn = elements.find((n) => n.tag === 'button' && n.kids.includes('開始訓練'));
+  assert.equal(startBtn.attrs.disabled, true);
+  const backBtn = elements.find((n) => n.tag === 'button' && n.kids.some((k) => typeof k === 'string' && k.includes('改回 KohakuMoss')));
+  assert.ok(backBtn, 'MOSS 切到 toolkit 後要有改回 KohakuMoss 按鈕');
+  await backBtn.attrs.onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ path: '/api/train/t0123456789ab', body: { engine: 'kohakumoss' } }]);
+  const wslSummary = elements.find((n) => n.tag === 'summary' && n.kids.some((k) => typeof k === 'string' && k.includes('WSL2')));
+  assert.ok(wslSummary, 'AMD 顯卡應顯示 WSL2 + ROCm 7.2 教學');
+  const wslBtn = elements.find((n) => n.tag === 'button' && n.kids.some((k) => typeof k === 'string' && k.includes('127.0.0.1:8000')));
+  assert.ok(wslBtn);
+  wslBtn.attrs.onclick();
+  assert.equal(page.S.target, 'cloud');
+  assert.equal(page.S.cloud, 'remote');
+  assert.equal(storage.trainRemoteUrl, 'http://127.0.0.1:8000');
+  assert.equal(rendered, 1);
+});

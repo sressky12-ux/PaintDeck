@@ -9,16 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../ui/js/gen.js'), 'utf8');
-const TURBO = fs.readFileSync(path.join(__dirname, '../ui/js/turbo.js'), 'utf8');
-
-// turbo.js 的 turboSteps（加速 LoRA 的步數、CFG），照原樣拿來用
-const speedup = (() => {
-  const c = vm.createContext({});
-  const fn = TURBO.slice(TURBO.indexOf('export function turboSteps('), TURBO.indexOf('\n}\n', TURBO.indexOf('export function turboSteps(')) + 2).replace(/^export /, '');
-  const iso = TURBO.split('\n').find((l) => l.startsWith('const isOfficial ='));
-  vm.runInContext(`${iso}\n${fn}\nthis.turboSteps = turboSteps;`, c);
-  return { turboSteps: c.turboSteps };
-})();
+const speedup = require('../ui/js/turbo.js');
 
 function grab(head) {
   const i = SRC.indexOf(head);

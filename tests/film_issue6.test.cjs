@@ -12,7 +12,7 @@ function element() {
 }
 test("Tela removes only the managed INT4 after confirmation and offers reinstall", async () => {
   const model = "eros-v1-int4.safetensors";
-  const state = {model, managed_int4:true, missing:[], engine:{installed:true}, busy:true};
+  const state = {model:"mine-int8.safetensors", builtin:model, available:true, managed_int4:true, missing:[], engine:{installed:true}, busy:true};
   let agree = false, calls = 0;
   const ctx = vm.createContext({
     document:{createElement:element}, confirm:()=>agree,

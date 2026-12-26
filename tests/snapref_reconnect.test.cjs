@@ -40,7 +40,11 @@ for (const family of ["anima", "moss"]) for (const count of [1, 2]) {
     assert.equal(F("snapRetry").hidden, true);
     requests[1].resolve(caps);
     await tick();
-    assert.equal(F("snapStatus").hidden, true);
+    if (family === "moss") {
+      assert.match(F("snapStatus").textContent, /新版 SnapRef v4/);
+      assert.equal(F("snapInstall").href, "/setup#models/moss_v4");
+      assert.equal(F("snapRetry").hidden, true);
+    } else assert.equal(F("snapStatus").hidden, true);
     assert.match(F("snapAdapter").items[0], /v3/);
     assert.equal(F("steps").value, "27");
     ctx.S.mode = "txt2img";

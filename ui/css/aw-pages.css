@@ -5,7 +5,7 @@ html[data-aw] :is(.settings section,.settings fieldset,.llm-card,.cm-card,.tr-ca
 html[data-aw] :is(.lib-scroll,.settings,.dock-zbody,.dock-body,.cap-body,.form-toc,.modal){scrollbar-width:thin;scrollbar-color:var(--label-dim) transparent}
 html[data-aw] .page :is(label,button,select,input){line-height:1.38}
 html[data-aw] .page .muted{color:var(--label-dim)}
-html[data-aw] .page :is(.scr,.vfd) .muted{color:#b1c7bb}
+html[data-aw] :is(.page :is(.scr,.vfd),#csStart) .muted,html[data-aw] .page #frEmpty{color:#b1c7bb}
 html[data-aw] .page :is(.lib-scroll,.settings,.tr,.cm,.lib,.settings>section,.dock-grp,.dock-panel,.row,.form-wrap,.field,.group,.cm-cols,.piano){min-width:0}
 html[data-aw] #setTavern .row,html[data-aw] #setModels .row{flex-wrap:wrap}
 html[data-aw] .settings :is(code,pre,.muted){overflow-wrap:anywhere;white-space:pre-wrap;max-width:100%}

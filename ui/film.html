@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="css/track-view.css" />
   <link rel="stylesheet" href="css/workspace.css" />
   <link rel="stylesheet" href="css/film-guide.css" />
+  <link rel="stylesheet" href="css/pose-desk.css" />
+  <link rel="stylesheet" href="css/film-check.css" />
   <body inert>
     <header>
       <div class="deskGroup">
@@ -91,6 +93,7 @@
           <div class="space"></div>
           <output id="time"></output>
         </div>
+        <div id="poseDesk" hidden></div>
         <div id="monitorVersions"><div id="versionDock"><div id="takeRow"></div><button id="compare" title="並排比較兩個版本">比較</button><button id="candidate">＋ 候選影片</button></div></div>
         <div id="promptBelow"></div>
       </article>
@@ -107,25 +110,68 @@
           <small id="labSummary"></small>
           <details id="recipe">
             <summary>拍攝設定 · <span id="recipeLabel"></span></summary>
-            <select id="engine" aria-label="生成引擎"><option value="comfy">ComfyUI · H3</option><option value="tela">Tela · 本機 INT4</option></select>
+            <select id="engine" aria-label="生成引擎"><option value="comfy">ComfyUI · H3</option><option value="tela">Tela · 本機</option></select>
             <div id="telaFields" hidden>
               <small id="telaStatus"></small><div id="telaEngine" class="tela-engine"></div>
-              <label>原生尺寸<select id="nativeSize"><option>864x480</option><option selected>960x544</option><option>1344x768</option><option>1920x1088</option></select></label>
-              <label>生成總格數<select id="totalFrames"></select></label><small id="netFrames"></small>
-              <label>顯存預算（MB）<input id="vram" type="number" min="3000" max="24000" step="100" /></label>
+              <div class="opt-size"><label>寬<input id="sizeW" type="number" min="128" max="8192" step="32" /></label><button id="sizeSwap" type="button" title="寬高對調">⇄</button><label>高<input id="sizeH" type="number" min="128" max="8192" step="32" /></label></div>
+              <label>常用尺寸<select id="nativeSize"></select></label>
+              <div class="opt-pair"><label>成片秒數<input id="telaSecs" type="number" min="0.05" step="any" /></label><label>成片格數<input id="totalFrames" type="number" min="1" step="1" /></label></div><small id="netFrames"></small>
+              <label>底模<select id="telaModel"></select></label>
+              <div class="row"><button id="modelDefault" type="button">設為我的預設</button><button id="modelRefresh" type="button">重新掃描</button></div><small id="telaModelHint"></small>
+              <label>加速（Spectral）<select id="tuneSpectral"><option value="">關閉</option><option value="on">開啟 · 約省三分之一時間</option><option value="speed">再快一點 · 參考圖也縮小</option></select></label>
+              <div id="spectralHint" hidden><small id="spectralWhy"></small><label><input id="spectralPins" type="checkbox" />仍要開啟</label></div>
+              <label><input id="telaSilent" type="checkbox" />不生成聲音</label>
+              <button id="poseOpen" type="button">姿勢時間軸 · 未使用</button>
+              <details class="opt"><summary>速度與顯存</summary>
+                <label>顯存預算（MB）<input id="vram" type="number" min="0" step="100" placeholder="自動，依目前顯卡餘量" /></label>
+                <label><input id="spark" type="checkbox" />Spark 稀疏注意力（較快）</label>
+                <label>使用的顯卡<select id="telaDevice"><option value="">系統預設</option></select></label>
+                <label><input id="telaWarm" type="checkbox" />連拍時保留模型 90 秒（只有文字的鏡頭）</label>
+              </details>
+              <details class="opt"><summary>取樣</summary>
+                <label>取樣器<input id="tuneSampler" list="telaSamplers" /></label><datalist id="telaSamplers"><option value="lcm"></option><option value="euler"></option><option value="piflow"></option><option value="res_2s"></option><option value="euler_ancestral"></option><option value="res_multistep"></option><option value="dpmpp_2m"></option><option value="dpmpp_2m_sde"></option><option value="dpmpp_3m_sde"></option><option value="er_sde"></option></datalist>
+                <div class="opt-pair"><label>Shift 影像/聲音<input id="tuneShift" /></label><label>CFG<input id="tuneCfg" type="number" min="0" max="100" step="0.1" /></label></div>
+                <label>負向提示詞（CFG 大於 1 才有用）<textarea id="tuneNegative" rows="2"></textarea></label>
+              </details>
+              <details class="opt"><summary>長片分窗 · <span id="windowLabel"></span></summary>
+                <label>分窗方式<select id="windowMode"><option value="auto">自動，超過 362 格才分</option><option value="custom">自己設定</option><option value="off">交給 Tela 決定</option></select></label>
+                <div id="windowFields">
+                  <div class="opt-pair"><label>每窗格數<input id="windowFrames" type="number" min="1" step="1" /></label><label>重疊格數<input id="windowOverlap" type="number" min="0" step="1" /></label></div>
+                  <div class="opt-pair"><label>接合方式<input id="windowBlend" list="telaBlends" /></label><datalist id="telaBlends"><option value="warmup:4:22"></option><option value="average"></option><option value="pin:22"></option><option value="auto"></option></datalist><label>時間軸<select id="windowRope"><option value="local">各窗獨立</option><option value="global">整片連續</option></select></label></div>
+                </div>
+              </details>
+              <details class="opt"><summary>模型載入與輸出</summary>
+                <label>底模載入方式<input id="tuneQuant" list="telaQuants" placeholder="自動，依檔名判斷" /></label><datalist id="telaQuants"><option value="int8"></option><option value="w4a8"></option><option value="w4a4"></option><option value="nvfp4"></option><option value="nvfp4a8"></option><option value="bf16"></option></datalist>
+                <label>文字編碼器<select id="tuneText"></select></label>
+                <label>輸出品質 CRF（越小越清楚）<input id="tuneCrf" type="number" min="0" max="51" step="1" /></label>
+              </details>
+              <details class="opt"><summary>自訂 Tela 參數 · <span id="extraCount"></span></summary>
+                <small>Tela 有的旗標都能加，關掉勾選就暫時不送。繪匣已經有欄位的（尺寸、格數、LoRA…）請用上面的欄位。</small>
+                <div id="extraList"></div><datalist id="telaFlags"></datalist>
+                <button id="extraAdd" type="button">＋ 加一項</button>
+              </details>
               <label>片尾停格重拍 · 實驗
                 <select id="retryLimit"><option value="0">關閉</option><option value="1">最多重拍 1 次</option><option value="2">最多重拍 2 次</option><option value="3">最多重拍 3 次</option></select>
               </label>
               <small>只用於動作鏡頭。依最後 10 格的畫面變化判斷，每次更換種子，各版都保留。</small>
-              <label><input id="spark" type="checkbox" />Spark 稀疏注意力</label>
             </div>
             <div id="comfyFields">
               <label>生成畫質<select id="genQuality"><option value="fast">快速 · 0.40 MP</option><option value="standard">標準 · 0.60 MP</option><option value="high">細緻 · 0.98 MP</option></select></label>
-              <label>取樣器<select id="sampler"><option>res_multistep</option><option>euler</option><option>lcm</option></select></label>
+              <label>指定尺寸（留空照畫質）<input id="h3Size" list="boardSizes" placeholder="例如 960x544" /></label><datalist id="boardSizes"></datalist>
+              <label>底模<select id="h3Pick"></select></label>
+              <label>取樣器<input id="sampler" list="h3Samplers" /></label><datalist id="h3Samplers"></datalist>
               <label>取樣路線<select id="samplePath"><option value="direct">一般取樣</option><option value="lift">優先 SelfLift（缺件用一般）</option><option value="hq">高畫質二次放大（文生／一般參考）</option></select></label>
               <label><input id="speedup" type="checkbox" />INT8 與稀疏注意力</label>
+              <label><input id="h3Silent" type="checkbox" />不生成聲音</label>
+              <details class="opt"><summary>H3 進階</summary>
+                <div class="opt-pair"><label>排程器<input id="h3Scheduler" list="h3Schedulers" /></label><datalist id="h3Schedulers"></datalist><label>CFG<input id="h3Cfg" type="number" min="0" max="100" step="0.1" /></label></div>
+                <div class="opt-pair"><label>影像 Shift<input id="h3ShiftV" type="number" min="0.01" max="100" step="any" placeholder="自動" /></label><label>聲音 Shift<input id="h3ShiftA" type="number" min="0.01" max="100" step="any" placeholder="自動" /></label></div>
+                <label>負向提示詞（CFG 大於 1 才有用）<textarea id="h3Negative" rows="2"></textarea></label>
+              </details>
+              <div class="row"><button id="h3Nodes" type="button">節點開關與數值 · 未調整</button><button id="h3NodesReset" type="button" title="清掉所有節點調整">還原</button></div>
+              <button id="h3Held" type="button" hidden></button>
             </div>
-            <label>取樣步數（二次放大時為首段）<input id="sampleSteps" type="number" min="4" max="16" /></label>
+            <label>取樣步數（二次放大時為首段）<input id="sampleSteps" type="number" min="1" max="200" /></label>
             <div id="loraBox">
               <div class="row"><label for="loraPick" style="margin:0">影片 LoRA</label><span class="space"></span><button id="loraRefresh" type="button">重新整理</button></div>
               <input type="search" id="filmLoraSearch" placeholder="搜尋影片 LoRA · 顯示前 120 筆" aria-label="搜尋影片 LoRA" />
@@ -133,9 +179,14 @@
               <div id="loraList"></div>
               <small id="loraHint">放進 ComfyUI 的 models\loras 就會出現在這裡；同時支援 ComfyUI H3 與 Tela。</small>
             </div>
+            <div id="presetBox">
+              <label>我的設定組<select id="presetPick"></select></label>
+              <div class="row"><button id="presetApply" type="button">套用</button><button id="presetSave" type="button">存成設定組</button><button id="presetStar" type="button">設為新作品預設</button><button id="presetDrop" type="button">刪除</button></div>
+              <small id="presetHint">存下引擎、尺寸、模型、LoRA 和進階設定，不含提示詞和圖片。</small>
+            </div>
             <div class="row"><button id="inspectRecipe">檢查拍攝單</button><button id="reuseRecipe">複製此版重拍</button></div>
           </details>
-          <div class="row"><button id="shotPlan">全片檢查</button><button id="cues">分時提示</button><button id="library">資產庫</button></div>
+          <div class="row"><button id="filmCheck">成片驗收</button><button id="shotPlan">全片檢查</button><button id="cues">分時提示</button><button id="library">資產庫</button></div>
           <div id="promptSide">
             <div id="promptDock">
               <div id="promptGrip" tabindex="0" role="separator" aria-orientation="horizontal" aria-label="提示詞高度" title="拖曳調整高度，雙擊恢復自動"></div>
@@ -185,7 +236,7 @@
           </details>
           <input type="file" id="picture" accept="image/png,image/jpeg,image/webp" hidden /><label for="seconds"
             >拍攝長度（秒）</label
-          ><input id="seconds" type="number" min="5" max="15" />
+          ><input id="seconds" type="number" min="0.05" max="149" step="any" />
         </div>
         <div id="editor">
           <label>來源範圍（幀，終點不含）</label>
@@ -455,16 +506,12 @@
       <div id="labContent">
         <section id="plan">
           <div class="labCard"><b id="boardTitle">讀取本機設定中…</b><p id="boardStats"></p><div class="labRow"><select id="boardGPU" aria-label="使用的顯卡"><option value="">系統預設</option></select><button id="probeAgain">重新偵測</button></div></div>
-          <label>拍攝模式<select id="boardMode"><option value="balanced">均衡 · 初稿＋RelayVSR 兩倍放大</option><option value="fast">極速 · 初稿直接交片</option><option value="refine">精修 · 原生 3D 二次取樣</option><option value="comfy">ComfyUI · H3</option><option value="classic">原版 Tela</option></select></label>
+          <label>生成引擎<select id="boardMode"><option value="tela">Tela</option><option value="comfy">ComfyUI · H3</option></select></label>
           <label>底模<select id="boardModel"></select></label>
           <small id="boardHelp"></small>
           <div id="boardOptions">
-            <div class="labGrid"><label>片長<select id="boardTime"><option value="124">5 秒</option><option value="243">10 秒</option><option value="362">15 秒</option></select></label><label>起稿尺寸<select id="boardSize"></select></label></div>
-            <div class="labGrid"><label>顯存預算（MB）<input id="boardBudget" type="number" min="3000" max="24000" placeholder="自動" /></label><label>取樣步數<input id="boardSteps" type="number" min="4" max="16" /></label></div>
-            <label><input type="checkbox" id="boardSpectral" /> Spectral 漸進生成</label>
-            <label><input type="checkbox" id="boardWarm" /> 使用本機服務，極速連拍時保留 90 秒</label>
-            <label>下載與安裝<select id="boardInstall"><option value="ask">有缺件時確認一次</option><option value="auto">自動補齊已同意的套件</option><option value="offline">只用本機檔案</option></select></label>
-            <p id="boardMissing"></p><small>安裝包含所選 Tela、必要模型與放大器。<a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">H3 授權</a> · <a href="https://github.com/sfumato-ai/tela" target="_blank" rel="noopener">Tela 授權</a></small>
+            <label>缺件處理<select id="boardInstall"><option value="ask">有缺件時確認一次</option><option value="auto">自動補齊已同意的套件</option><option value="offline">只用本機檔案</option></select></label>
+            <p id="boardMissing"></p><small>放大模型只有按「放大這支」時才需要。<a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">H3 授權</a> · <a href="https://github.com/sfumato-ai/tela" target="_blank" rel="noopener">Tela 授權</a></small>
           </div>
           <div id="boardResult"></div>
           <div class="labRow"><button id="boardOnly">只安裝</button><button id="boardUse">套用到這一鏡</button><button id="boardGo" class="labHot">套用並開拍</button></div>
