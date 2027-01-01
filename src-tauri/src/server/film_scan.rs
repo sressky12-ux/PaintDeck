@@ -1,5 +1,5 @@
-//! 只回傳所選範圍的 64×36 RGB 縮圖。沿用匯出的解碼限制及單一工作槽。
-use super::{bad, command, input_options, internal, ApiResult, Multipart, Shared, State, SLOT};
+//! 回傳選取區間的縮圖或立體聲樣本峰值。沿用匯出的解碼限制及單一工作槽。
+use super::{ApiResult, Multipart, SLOT, Shared, State, bad, command, input_options, internal};
 use axum::{extract::Query, response::IntoResponse};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -8,6 +8,21 @@ use tokio::io::AsyncWriteExt;
 pub struct Range {
     start: u32,
     frames: u32,
+    #[serde(default)]
+    audio: bool,
+}
+
+fn peak_result(buf: &[u8]) -> Option<serde_json::Value> {
+    let raw = std::str::from_utf8(buf)
+        .ok()?
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("lavfi.astats.Overall.Peak_level="))?;
+    if raw == "-inf" {
+        return Some(serde_json::json!({"peak_db":null,"silent":true}));
+    }
+    let db = raw.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    Some(serde_json::json!({"peak_db":db,"silent":false}))
 }
 
 pub async fn analyze(
@@ -42,6 +57,31 @@ pub async fn analyze(
     }
     out.flush().await.map_err(internal)?;
     drop(out);
+    if range.audio {
+        // Mirror film_graph::audio: resample, stereo, then trim by sample. Never sum L+R for a peak.
+        // astats is cumulative; regrouping bounds the metadata output to 3000 records in 5 min.
+        let first = u64::from(range.start) * 2000;
+        let end = first + u64::from(range.frames) * 2000;
+        let filter = format!(
+            "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample={first}:end_sample={end},asetnsamples=n=4800:p=0,astats=metadata=1:reset=0:measure_perchannel=none:measure_overall=Peak_level,ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-"
+        );
+        let scan = tokio::time::timeout(
+            Duration::from_secs(180),
+            command(&ff, tmp.path())
+                .args(["-nostdin", "-threads", "2"])
+                .args(input_options("source"))
+                .args(["-map", "0:a:0", "-vn", "-af", &filter, "-f", "null", "-"])
+                .output(),
+        )
+        .await
+        .map_err(|_| bad("聲音掃描逾時"))?
+        .map_err(internal)?;
+        if !scan.status.success() {
+            return Err(bad("片段沒有可解碼的音軌，或 FFmpeg 不支援峰值掃描"));
+        }
+        let peak = peak_result(&scan.stdout).ok_or_else(|| bad("選取範圍沒有聲音樣本"))?;
+        return Ok(([("cache-control", "no-store")], axum::Json(peak)).into_response());
+    }
     let result = tokio::time::timeout(
         Duration::from_secs(180),
         command(&ff, tmp.path())
@@ -83,4 +123,25 @@ pub async fn analyze(
         result.stdout,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn audio_query_is_opt_in() {
+        let range: Range = serde_json::from_str(r#"{"start":1,"frames":2}"#).unwrap();
+        assert!(!range.audio);
+    }
+    #[test]
+    fn last_peak_and_silence() {
+        let line = b"frame:0\nlavfi.astats.Overall.Peak_level=-8.2\r\nframe:1\nlavfi.astats.Overall.Peak_level=0.34\r\n";
+        assert_eq!(peak_result(line).unwrap()["peak_db"], 0.34);
+        assert_eq!(
+            peak_result(b"lavfi.astats.Overall.Peak_level=-inf").unwrap()["silent"],
+            true
+        );
+        assert!(peak_result(b"lavfi.astats.Overall.Peak_level=NaN").is_none());
+        assert!(peak_result(b"").is_none());
+    }
 }

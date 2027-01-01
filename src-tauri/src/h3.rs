@@ -478,7 +478,7 @@ fn legacy_plan(p: &Value, mode: &str, length: i64) -> R<Plan> {
         pl.refs.images.extend(keys.iter().map(|(img, _)| img.clone()));
         pl.pins = keys;
     }
-    // 動作控制：有首幀、沒參考素材 → 圖生影片＋控制（預演台）；其餘照舊走參考生影片
+    // 動作控制：有首幀、沒參考素材 → 圖生影片＋控制（動作控制）；其餘照舊走參考生影片
     let control_i2v = mode == "control" && !first.is_empty() && pl.refs.images.is_empty() && pl.refs.videos.is_empty();
     pl.uses_refs = matches!(mode, "ref2v" | "keys" | "swap" | "vfx" | "style" | "live") || (mode == "control" && !control_i2v);
     pl.first = first.to_string();
@@ -905,7 +905,7 @@ fn add_control(g: &mut G, p: &Value, prep: &Prepared, mut model: Value, vae: &Va
             "MiniMaxH3FunControlNetApply",
             json!({"model": model, "model_patch": patch.clone(), "vae": vae, "strength": strength, "start_percent": 0.0, "end_percent": 1.0, "control_video": ctl}),
         );
-        // 第二支控制影片（預演台：深度＋骨架），串在後面、共用同一個 patch
+        // 第二支控制影片（動作控制：深度＋骨架），串在後面、共用同一個 patch
         let second = s(p, "control2");
         if !second.is_empty() {
             let src = g.add("LoadVideo", json!({"file": second}));
@@ -2018,7 +2018,7 @@ mod tests {
 
     #[test]
     fn control_with_first_uses_i2v() {
-        // 預演台：首幀＋深度控制走圖生影片（2026-10-31 PB／PD 實測就是這樣接的）；沒首幀照舊走參考生影片
+        // 動作控制：首幀＋深度控制走圖生影片（2026-10-31 PB／PD 實測就是這樣接的）；沒首幀照舊走參考生影片
         let d = std::env::temp_dir().join(format!("h3_ctl_first_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         image::RgbImage::new(96, 64).save(d.join("h3_first.png")).unwrap();
@@ -2034,7 +2034,7 @@ mod tests {
 
     #[test]
     fn control_chains_second_video() {
-        // 預演台：深度 0.3＋骨架 0.7 兩支控制影片串接，共用同一個 patch
+        // 動作控制：深度 0.3＋骨架 0.7 兩支控制影片串接，共用同一個 patch
         let p = json!({"h3_mode": "control", "prompt": "x", "source": "d.mp4", "control_type": "none", "control_strength": 0.3,
                        "control2": "p.mp4", "control2_strength": 0.7});
         let (n, _) = build(&p, &dir(), 0).unwrap();

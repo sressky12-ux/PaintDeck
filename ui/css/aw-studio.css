@@ -39,7 +39,8 @@ html[data-aw] :where(input,select,textarea){max-width:100%}
 #page-gen.stage-split .mx-switch{display:inline-flex;align-items:center;min-height:26px}
 #page-gen.mx.stage-split:not(.studio-focus){
  --mx-left:min(40%,max(29%,var(--studio-left,340px)));--mx-right:min(32%,max(22%,calc(var(--studio-right,340px) - 48px)));
- grid-template:"m m m sr tabs" 39px "m m m sr r" minmax(0,1fr) "rail rail rail rail rail" 45px "l sl b b b" clamp(200px,var(--mx-height,29vh),48%) / var(--mx-left) 10px minmax(0,1fr) 10px var(--mx-right);gap:0;min-height:0}
+ --mx-row:clamp(214px,var(--mx-height,35vh),65%);
+ grid-template:"m m m sr tabs" 39px "m m m sr r" minmax(0,1fr) "rail rail rail rail rail" 45px "l sl b b b" var(--mx-row) / var(--mx-left) 10px minmax(0,1fr) 10px var(--mx-right);gap:0;min-height:0}
 #page-gen.mx.stage-split:not(.studio-focus):has([data-zone=left].collapsed){--mx-left:32px}
 #page-gen.mx.stage-split:not(.studio-focus):has([data-dock=compose].expanded){--mx-height:47%}
 #page-gen.mx.stage-split:not(.studio-focus)>.dock-main{display:contents}

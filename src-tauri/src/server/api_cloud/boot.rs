@@ -55,26 +55,14 @@ pub(super) async fn start_run(app: &Shared, token: &CancellationToken) -> Result
             let key = cloud.st().gpu.clone();
             let opt = cloud.choice(&key).ok_or_else(|| format!("顯卡清單裡找不到選的那張卡（{key}）：按顯卡清單旁的 ↻ 再選一次"))?;
             cloud.set(app, "starting", format!("租 {}…", opt.name));
-            let body = json!({
-                "name": POD_NAME, "imageName": IMAGE, "gpuTypeIds": opt.ids, "gpuCount": 1, "cloudType": "SECURE",
-                "containerDiskInGb": cloud.packs().container_gb(), "volumeInGb": 0, "ports": ["22/tcp"], "env": {"PUBLIC_KEY": pubk},
-            });
-            // 卡被租光時 RunPod 回 500（no instances currently available／does not have the resources）：講人話，請使用者等一下或換卡
-            let r = cloud.api(reqwest::Method::POST, "/pods", Some(&body)).await.map_err(|e| {
-                if e.contains("no instances") || e.contains("does not have the resources") {
-                    format!("RunPod 現在租不到 {}（被租光了，沒有開出機器、不會計費）。等幾分鐘再按一次，或換一張卡", opt.name)
-                } else {
-                    e
-                }
-            })?;
-            let id = tx(&r["id"]);
-            if id.is_empty() {
-                return Err(format!("RunPod 沒有回機器編號：{}", r.to_string().chars().take(200).collect::<String>()));
-            }
+            let gpu = opt.ids.first().ok_or("請重新整理 RunPod 顯卡清單")?;
+            let body = runpod::boot_body(gpu,cloud.packs().container_gb(),pubk);
+            let r = cloud.api(reqwest::Method::POST,"/pods",Some(&body)).await?;
+            let id=tx(&r["id"]);
             let p = Pod {
                 kind: "runpod".into(),
                 id,
-                price: r["costPerHr"].as_f64().unwrap_or(opt.price_hi),
+                price: r["cost"].as_f64().unwrap_or(opt.price_hi),
                 created: now(),
                 gpu: gpu_name_of(&r).unwrap_or_else(|| opt.name.to_string()),
                 user: "root".into(),
@@ -101,15 +89,13 @@ pub(super) async fn start_run(app: &Shared, token: &CancellationToken) -> Result
         }
         cloud.set(app, "starting", "等機器開機…");
         let r = cloud.api(reqwest::Method::GET, &format!("/pods/{}", pod.id), None).await?;
-        if let Some(p) = r["costPerHr"].as_f64() {
+        if let Some(p) = r["cost"].as_f64() {
             pod.price = p;
         }
         if let Some(g) = gpu_name_of(&r) {
             pod.gpu = g;
         }
-        let ip = tx(&r["publicIp"]);
-        let port = r["portMappings"]["22"].as_u64().unwrap_or(0) as u16;
-        if !ip.is_empty() && port > 0 {
+        if let Some((ip,port))=runpod::ssh(&r)? {
             pod.ip = ip;
             pod.port = port;
             cloud.st().pod = Some(pod.clone());
@@ -269,8 +255,6 @@ pub(super) async fn terminate(app: &Shared) -> Result<(), String> {
             cloud.set(app, "stopping", "關機中…");
             match cloud.api(reqwest::Method::DELETE, &format!("/pods/{}", p.id), None).await {
                 Ok(_) => {}
-                // 已經不在了（自己在網站上刪掉）也算關好
-                Err(e) if runpod_gone(&e) => {}
                 Err(e) => {
                     cloud.set(app, "error", format!("關機失敗：{e}。請到 RunPod 網站確認機器 {} 已刪除", p.id));
                     return Err(e);
@@ -460,7 +444,8 @@ pub async fn ssh_check(State(app): State<Shared>, Body(b): Body) -> ApiResult {
 /// {confirm: true, gpu?: GpuChoice 的 key}：RunPod 要網頁已經讓使用者看過那張卡的每小時價格並按了確認
 pub async fn start(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let cloud = &app.agent.cloud;
-    let renting = cloud.st().pod.is_none() && cloud.provider() == "runpod";
+    let is_runpod=cloud.provider()=="runpod";
+    let renting = cloud.st().pod.is_none() && is_runpod;
     // 網頁選單選不到東西時會送空字串：當成沒送，用上次選的
     let key = match b.get("gpu").and_then(Value::as_str).filter(|k| !k.is_empty()) {
         Some(k) => k.to_string(),
@@ -488,6 +473,9 @@ pub async fn start(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             if matches!(s.phase, "starting" | "ready" | "stopping") {
                 return Err(bad("雲端已經在開或開好了"));
             }
+            if s.pod.is_none() && !renting && is_runpod {
+                return Err(bad("連線紀錄剛變更。沒有另外租機，請重新確認。"));
+            }
             // 上次留下的機器（接回來）就用它原本那張卡
             if s.pod.is_none() {
                 s.gpu = opt.key.clone();
@@ -505,7 +493,7 @@ pub async fn start(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         *a.agent.cloud.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Err(e) = r {
             let kind = a.agent.cloud.st().pod.as_ref().map(|p| p.kind.clone());
-            // RunPod 開不起來（或開到一半按了關機）就刪機，免得一直計費。按關機時那邊也會刪，重複刪會拿到 404，當成已經刪好
+            // RunPod 開不起來（或開到一半按了關機）就刪機，免得一直計費。v2 的 404 也可能是無權查閱，不再當作已刪除
             // 自己的主機：只斷線（裝到一半的檔案留著，下次接著裝）
             let tail = match kind.as_deref() {
                 Some("runpod") => {
@@ -541,6 +529,37 @@ pub async fn stop(State(app): State<Shared>) -> ApiResult {
     }
     terminate(&app).await.map_err(bad)?;
     ok(app.agent.cloud.status())
+}
+
+pub async fn ack_removed(State(app): State<Shared>, Body(b): Body) -> ApiResult {
+    let cloud = &app.agent.cloud;
+    let saved = || {
+        let s = cloud.st();
+        s.pod
+            .as_ref()
+            .filter(|p| p.kind == "runpod" && s.phase == "error")
+            .map(|p| p.id.clone())
+    };
+    let id = saved().ok_or_else(|| bad("沒有要核對的 RunPod 關機失敗紀錄。"))?;
+    cloud.confirm_absent(&id, &b).await.map_err(bad)?;
+    {
+        let mut s = cloud.st();
+        if s.phase != "error" || !s.pod.as_ref().is_some_and(|p| p.kind == "runpod" && p.id == id) {
+            return Err(bad("機器狀態已改變，未解除紀錄。"));
+        }
+        match std::fs::remove_file(cloud.dir.join("pod.json")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(bad(format!("無法解除本機紀錄：{e}"))),
+        }
+        s.pod = None;
+        s.loras.clear();
+        s.inputs.clear();
+        s.phase = "off";
+        s.msg = "已依確認解除本機紀錄。雲端計費狀態以 RunPod 控制台為準。".into();
+    }
+    app.hub.send(json!({"type":"agent_cloud","status":cloud.status()}));
+    ok(cloud.status())
 }
 
 /// {minutes}：閒置幾分鐘自動關機（5～240）

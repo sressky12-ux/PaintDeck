@@ -110,105 +110,30 @@ pub async fn stop(State(app): State<Shared>) -> ApiResult {
     ok(json!({"stopped": stopped}))
 }
 
-/// 升級換模型做完的記號（在 data 資料夾）：有這個檔就不再做
-pub const RETIRE_MARK: &str = "llm_switch_2610.done";
+/// 舊版會在初次開站時刪除模型並改寫節點。沿用完成標記，回退到舊版也不應再做這件事。
+const RETIRE_MARK: &str = "llm_switch_2610.done";
 
-/// 2026-10-30 使用者：「把PE版的改寫模型在下一個版本直接砍掉，砍死，再也不見……讓下一個更新的人，自動把舊模型真刪除」。
-/// 升級後開站時做一次：
-/// 1. 站找得到的官方 PE（LLM 資料夾＋外部模型資料夾）真刪除
-/// 2. 已經有 Defiant Fable 9B 的人，程式以前發的 Huihui 9B 也真刪除
-///
-/// 2026-12-12 起 9B 退場、AI 改寫包換成 Qwen4 35B（約 33GB），這裡不再自動下載語言模型：PE 刪了又沒有別的通用模型，
-/// 就叫使用者去「安裝與修復」或 API 頁。Defiant Fable 9B 由使用者在精靈裡自己按刪（setup.rs NINE_B_LEFTOVERS）。
-///
-/// 全部做完寫 data\llm_switch_2610.done。進度放在 AI 改寫狀態的 retire（/api/state 的 pe.retire），網頁在改寫框裡顯示
-pub async fn retire_old_models(app: Shared) {
-    let mark = app.paths.data.join(RETIRE_MARK);
+fn upgrade_notice(core: &crate::pe::Core, data: &std::path::Path) -> Option<&'static str> {
+    let mark = data.join(RETIRE_MARK);
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&mark) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return None,
+        Err(e) => eprintln!("無法寫入舊版相容標記 {}：{e}", mark.display()),
+    }
+    // 只讀這一站的目錄；不搜尋其他模型庫，也不停止任何服務。
+    let legacy_node = std::fs::read_to_string(core.dir.join("pe_core.py"))
+        .is_ok_and(|s| s.contains("pe_{kind}_heretic"));
+    if !legacy_node && !core.legacy_models_here() {
+        return None;
+    }
+    Some("偵測到舊版 AI 改寫元件，已保留原檔。需要新版時，請到「安裝與修復」選擇 AI 創作助手；更新節點請用「自訂安裝」的「維護繪圖環境」。")
+}
+
+pub fn check_legacy_upgrade(app: Shared) {
     let Some(core) = app.pe.core() else { return };
-    if mark.exists() {
-        return;
+    if let Some(msg) = upgrade_notice(&core, &app.paths.data) {
+        app.pe.set_retire(json!({"phase": "notice", "msg": msg}));
     }
-    // 用環境變數 ANIMA_ROOT 開的開發／測試站（正式程式不設，見 main.rs env_config）沒指定 ANIMA_PE_MODELS：
-    // 找的多半是使用者真的語言模型資料夾（測試區 fakecomfy\models\LLM 是 junction 過去的），不自動刪檔
-    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    if set("ANIMA_ROOT") && !set("ANIMA_PE_MODELS") {
-        eprintln!("[換模型] 測試站（ANIMA_ROOT）沒設 ANIMA_PE_MODELS，不自動刪舊模型");
-        return;
-    }
-    let gb = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
-    refresh_node(&core.dir, &app.paths.res);
-    let plan = core.retire_plan();
-    // 舊版留下的 llama-server 還載著 PE：先關掉，不然檔案刪不掉
-    if matches!(core.read_state().get("kind").and_then(Value::as_str), Some("t2i" | "i2i")) {
-        let _ = app.pe.stop("官方 PE 改寫模型要刪掉了").await;
-    }
-    let (freed, mut fails) = remove_all(&plan.pe);
-    let gone = if plan.pe.is_empty() { String::new() } else { format!("以前的官方 PE 改寫模型已經不再支援，刪掉了（空出 {}）。", gb(freed)) };
-    if plan.has_fable && !plan.old.is_empty() {
-        let loaded = core.read_state().get("model").and_then(Value::as_str).map(str::to_string);
-        let is_old = |m: &str| plan.old.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(m)));
-        if loaded.as_deref().is_some_and(is_old) {
-            let _ = app.pe.stop("舊的 9B 要刪掉了").await;
-        }
-        fails.extend(remove_all(&plan.old).1);
-    }
-    if !fails.is_empty() {
-        app.pe.set_retire(json!({"phase": "error", "msg": format!(
-            "{gone}有幾個舊的改寫模型檔刪不掉（可能正被別的程式開著）：{}。下次開啟繪匣會再試。",
-            fails.join("；")
-        )}));
-        return;
-    }
-    if let Err(e) = std::fs::write(&mark, b"") {
-        eprintln!("寫入 {} 失敗：{e}", mark.display());
-    }
-    if !plan.pe.is_empty() {
-        let msg = if core.model_files("adult", None).is_ok() {
-            format!("{gone}AI 改寫照樣用你的通用模型。")
-        } else {
-            format!("{gone}AI 改寫要換通用模型：到「安裝與修復」勾「AI 改寫、生圖助手」（Qwen4 35B，約 33GB，要 32GB 記憶體），或在 API 頁接外部模型。")
-        };
-        app.pe.set_retire(json!({"phase": "done", "msg": msg}));
-    }
-}
-
-/// ComfyUI 裡的「Anima Prompt Enhance」節點：安裝精靈遇到已經有的節點資料夾就跳過，舊安裝的 pe_core.py 還在找官方 PE，
-/// PE 刪掉它就壞。認得出是舊版（還在找 pe_{kind}_heretic）才換成程式附帶的新版，舊檔留一份 <檔名>.old_pe
-fn refresh_node(node: &std::path::Path, res: &std::path::Path) {
-    let old = std::fs::read_to_string(node.join("pe_core.py")).unwrap_or_default();
-    if !old.contains("pe_{kind}_heretic") {
-        return;
-    }
-    let src = res.join("extras").join("anima_prompt_enhancer");
-    for f in ["pe_core.py", "__init__.py"] {
-        let (from, to) = (src.join(f), node.join(f));
-        if !from.is_file() {
-            continue;
-        }
-        if to.is_file() {
-            let _ = std::fs::copy(&to, node.join(format!("{f}.old_pe")));
-        }
-        match std::fs::copy(&from, &to) {
-            Ok(_) => eprintln!("[換模型] 節點換新 {}", to.display()),
-            Err(e) => eprintln!("[換模型] 節點換新 {} 失敗：{e}", to.display()),
-        }
-    }
-}
-
-/// 真刪除這些檔（不進資源回收筒）：回傳（空出的位元組, 刪不掉的原因）
-fn remove_all(files: &[std::path::PathBuf]) -> (u64, Vec<String>) {
-    let (mut freed, mut fails) = (0, vec![]);
-    for f in files {
-        let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-        match std::fs::remove_file(f) {
-            Ok(()) => {
-                freed += size;
-                eprintln!("[換模型] 刪掉 {}", f.display());
-            }
-            Err(e) => fails.push(format!("{}（{e}）", f.display())),
-        }
-    }
-    (freed, fails)
 }
 
 /// 「下載讀圖檔」：生圖助手、導演台看圖要的 mmproj 不見了，從安裝清單查網址下載到語言模型資料夾。
@@ -302,32 +227,50 @@ mod tests {
         assert_eq!(numbered_lines("沒有編號", 2), vec![None, None]);
     }
 
-    /// 舊安裝的 ComfyUI 節點（pe_core.py 還在找 pe_{kind}_heretic）升級時換成程式附帶的新版，舊檔留 .old_pe；
-    /// 已經是新版、或使用者自己改成別的，不動
     #[test]
-    fn refresh_node_replaces_only_the_old_pe_version() {
-        let base = std::env::temp_dir().join(format!("anima_refresh_node_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let node = base.join("custom_nodes").join("anima_prompt_enhancer");
-        let src = base.join("res").join("extras").join("anima_prompt_enhancer");
-        std::fs::create_dir_all(&node).unwrap();
-        std::fs::create_dir_all(&src).unwrap();
-        let old = "p = f\"pe_{kind}_heretic-{q}.gguf\"\n";
-        std::fs::write(node.join("pe_core.py"), old).unwrap();
-        std::fs::write(node.join("__init__.py"), "# old init\n").unwrap();
-        std::fs::write(src.join("pe_core.py"), "# general model\n").unwrap();
-        std::fs::write(src.join("__init__.py"), "# new init\n").unwrap();
-        let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
-        refresh_node(&node, &base.join("res"));
-        assert_eq!(read(&node.join("pe_core.py")), "# general model\n");
-        assert_eq!(read(&node.join("__init__.py")), "# new init\n");
-        assert_eq!(read(&node.join("pe_core.py.old_pe")), old);
-        assert_eq!(read(&node.join("__init__.py.old_pe")), "# old init\n");
-        // 新版、使用者改過的：不蓋
-        std::fs::write(node.join("pe_core.py"), "# my own edit\n").unwrap();
-        refresh_node(&node, &base.join("res"));
-        assert_eq!(read(&node.join("pe_core.py")), "# my own edit\n");
-        std::fs::remove_dir_all(base).unwrap();
+    fn first_launch_preserves_models_custom_node_and_previous_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let models = root.join("models");
+        let node = root.join("node");
+        let data = root.join("data");
+        for dir in [&models, &node, &data] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let core = crate::pe::Core::with_dirs(&node, &node, &models);
+        let files = [
+            (models.join("pe_i2i_heretic-Q6_K.gguf"), "original"),
+            (models.join("Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"), "legacy"),
+            (models.join("Qwen3.5-9B-The-Defiant-Fable-test.gguf"), "current"),
+            (node.join("pe_core.py"), "custom pe_{kind}_heretic model"),
+            (node.join("__init__.py"), "hand-edited"),
+            (node.join("pe_core.py.old_pe"), "previous backup"),
+        ];
+        for (path, content) in &files {
+            std::fs::write(path, content).unwrap();
+        }
+        assert!(core.legacy_models_here());
+        assert!(upgrade_notice(&core, &data).unwrap().contains("保留原檔"));
+        assert!(data.join(RETIRE_MARK).is_file());
+        assert!(upgrade_notice(&core, &data).is_none());
+        for (path, content) in files {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn fresh_launch_skips_other_libraries_and_old_markers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let other = root.join("external");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("pe_t2i_heretic-6.gguf"), b"other library").unwrap();
+        let core = crate::pe::Core::with_dirs(root, root, root);
+        assert!(upgrade_notice(&core, root).is_none());
+        std::fs::write(root.join(RETIRE_MARK), b"older install").unwrap();
+        std::fs::write(root.join("pe_core.py"), b"pe_{kind}_heretic").unwrap();
+        assert!(upgrade_notice(&core, root).is_none());
+        assert_eq!(std::fs::read(root.join(RETIRE_MARK)).unwrap(), b"older install");
     }
 }
 

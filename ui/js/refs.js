@@ -159,12 +159,14 @@ async function fromAssets(target = null) {
 function remapPrompt(map) {
   const t = ctx.prompt;
   let lost = false;
+  const before = t.value;
   t.value = t.value.replace(/<(?:image|Picture )(\d+)>/g, (m, n) => {
     const to = map[+n - 1];
     if (to === undefined) return m;
     if (to === null) { lost = true; return "<image?>"; }
     return tag(to);
   });
+  ctx.onRemap?.({ before, after:t.value });
   if (lost) toast("提示詞裡提到被移除的那張圖（已標成 <image?>），記得改一下", "err");
 }
 

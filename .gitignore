@@ -29,3 +29,8 @@ settings.json
 # 腦力激盪的網頁草圖（superpowers 視覺助手）
 .superpowers/
 /work/health/
+
+# 開發、交接與臨時驗收不進公開來源樹
+/work/
+/HANDOFF.md
+/HANDOFF_歷史.md

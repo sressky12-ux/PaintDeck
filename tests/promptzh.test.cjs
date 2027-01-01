@@ -138,3 +138,34 @@ test('兩個實例互不干擾：各自的切段、開關，快取共用不重�
   assert.deepEqual(plain(a2.units).map((x) => x.zh), ['某設定的專有名詞']);
   assert.deepEqual(plain(b2.units).map((x) => x.zh), ['某設定的專有名詞', '藍色']);
 });
+
+test('AI 翻句子：預設不帶 brain，指定時帶 brain', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../ui/js/promptzh.js'), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  const translateCalls = [];
+  const context = vm.createContext({
+    console,
+    store: { get: (k, d) => d, set() {} },
+    debounce: (fn) => fn,
+    current: () => 'zh-TW',
+    toast() {},
+    el: (tag, attrs, ...kids) => ({ tag, attrs, kids }),
+    api: async (url, { json }) => {
+      if (url === '/api/pe/translate') {
+        translateCalls.push(json);
+        return { zh: json.texts.map(() => '已翻') };
+      }
+      return { zh: {} };
+    },
+  });
+  vm.runInContext(source + '\nglobalThis.run = { create, update, translate };', context);
+  const btn = { classList: { toggle() {} }, setAttribute() {}, hidden: false, onclick: null };
+  const inst = context.run.create({ value: 'A woman sits quietly on a rooftop.', addEventListener() {} }, { replaceChildren() {} }, btn, 'promptZh');
+  await context.run.update(inst);
+  await context.run.translate(inst);
+  assert.equal('brain' in translateCalls[0], false);
+  inst.brain = '9b';
+  inst.units = [{ kind: 'sent', a: 0, b: 10, en: 'New line here.', zh: null, need: ['New line here.'] }];
+  await context.run.translate(inst);
+  assert.equal(translateCalls[1].brain, '9b');
+});

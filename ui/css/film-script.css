@@ -1,0 +1,44 @@
+body dialog.script-desk {
+  width: min(930px, 96vw);
+  padding: 14px;
+  overflow: hidden;
+}
+.script-desk[open] { display: flex; flex-direction: column; gap: 10px; }
+.script-desk .sd-page { display: grid; gap: 12px; overflow: auto; padding: 2px 6px 6px 2px; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
+.script-desk .sd-row, .video-review .row, .script-desk .take-cmp-head,
+.script-desk .take-cmp-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.script-desk .sd-row > *, .script-desk .row > * { min-width: 0; max-width: 100%; }
+.script-desk label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--type); }
+.script-desk .sd-fill { flex: 1 1 170px; }
+.script-desk .sd-fill input { flex: 1; }
+.script-desk input[type=number] { width: 78px; }
+.script-desk label.sd-wide { flex: 1 1 270px; display: grid; }
+.script-desk :is(.sd-wide, .sd-fill, .sd-check) { white-space: nowrap; }
+.script-desk :is(label, textarea, select) { min-width: 0; max-width: 100%; }
+.script-desk textarea { width: 100%; height: 120px; resize: vertical; }
+.script-desk :is(details, .sd-beat) { border: 1px solid var(--line); border-radius: 9px; padding: 10px; background: var(--paper); }
+.script-desk :is(details, .sd-beat) > * + * { margin-top: 9px; }
+.script-desk summary { font-weight: 600; cursor: pointer; }
+.script-desk :is(summary, .sd-report button, .sd-note, .pe-status) { white-space: normal; overflow-wrap: anywhere; }
+.script-desk .sd-row img { width: 60px; height: 54px; object-fit: contain; background: var(--well); }
+.script-desk :is(.sd-note,.muted), .video-review .muted { color: var(--muted); }
+.script-desk .sd-report { display: grid; gap: 6px; max-height: 160px; overflow: auto; }
+.script-desk .sd-report button { text-align: start; }
+.script-desk :is(.sd-report,.sd-note,.sd-templates):empty { display:none; }
+.script-desk .sd-report button.sd-error, .script-desk .sd-error { color: var(--amber); }
+.script-desk video { width: 100%; max-height: 48vh; background: var(--well); }
+.script-desk .take-cmp-mask { position: fixed; inset: 0; background: #000b; display: grid; place-items: center; z-index: 2; }
+.script-desk .take-cmp { width: min(1110px, 95vw); max-height: 90dvh; overflow: auto; background: var(--paper); padding: 14px; border-radius: 10px; }
+.script-desk .take-cmp-body { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 12px; margin-block: 12px; }
+.script-desk .take-cmp-col { display: grid; gap: 6px; min-width: 0; }
+.script-desk .take-cmp-range { flex: 1 1 200px; }
+.script-desk .take-cmp-title, .video-review .grow { flex: 1; }
+body dialog.video-review { width: min(1000px, 95vw); }
+.video-review-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,195px),1fr)); gap: 10px; margin-top: 12px; }
+.video-review-frame img { width: 100%; height: 155px; object-fit: contain; background: var(--well); }
+@media (max-width: 550px) {
+  body dialog.script-desk { padding: 9px; }
+  .script-desk .sd-row { gap: 6px; }
+  .script-desk .sd-fill { flex-basis: 100%; }
+  .script-desk .sd-page { padding-inline: 0; }
+}

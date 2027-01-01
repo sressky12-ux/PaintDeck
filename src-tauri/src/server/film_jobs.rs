@@ -1,4 +1,6 @@
 //! 本機文字影片工作。安裝和推論都在收件後執行，舊版 ticket 仍能取片。
+#[path = "film_perf.rs"]
+mod perf;
 use super::*;
 use crate::server::{api_models, file_response};
 use serde_json::Value;
@@ -102,20 +104,6 @@ pub(super) fn request_stop(id: &str) -> bool {
         false
     }
 }
-/// 底模的 DiT 量化跟著檔案走：INT8 檔用 int8；NVFP4 交給 Tela 自己判斷；其餘是預先量化的 4 位元（W4A8）。
-/// 以前一律寫 w4a8，選 INT8 底模會用錯方式載入；沒量化過的（BF16／FP16）Tela 也不收 w4a8，讓它自己挑。
-pub(super) fn dit_quant(name: &str) -> Option<&'static str> {
-    let l = name.to_ascii_lowercase();
-    if l.contains("nvfp4") {
-        None
-    } else if l.contains("int8") {
-        Some("dit=int8")
-    } else if ["bf16", "fp16", "fp32"].iter().any(|k| l.contains(k)) && !l.contains("int4") && !l.contains("w4a") {
-        None
-    } else {
-        Some("dit=w4a8")
-    }
-}
 /// 這張單用哪顆底模：單子指定的 → 鏡頭指定的 → 目前預設
 fn base_model(app: &Shared, o: &Order) -> String {
     o.checkpoint.clone().or_else(|| o.shot.checkpoint.clone()).unwrap_or_else(|| crate::tela::default_model(&root(app), &models(app)))
@@ -188,28 +176,91 @@ fn absent(app: &Shared, wanted: &[(&str, &str)]) -> R<Vec<Asset>> {
     }
     Ok(out)
 }
-fn engine_for(gpus: &[Value]) -> Release {
-    let mut pin = crate::tela::pinned();
-    let new = gpus
-        .iter()
-        .filter_map(|g| g["driver"].as_str()?.split('.').next()?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0)
-        >= 580;
-    if new && cfg!(windows) {
-        pin.url = pin.url.replace("cu128", "cu134");
-        pin.size = 482604509;
-        pin.sha256 = "615f7e5f58e0d6904fac2bbacbe83673f0e14868e56e6690ee2eb0c481d4b80f".into();
-    }
-    pin
-}
+use crate::tela::engine_for;
 fn ready(r: &Path) -> bool {
     let state = crate::tela::load(r);
     crate::tela::exe(r).is_file()
         && state.version.is_some_and(|v| {
-            v == crate::tela::PIN_TAG || crate::tela::newer(&v, crate::tela::PIN_TAG)
+            v == crate::tela::MIN_TAG || crate::tela::newer(&v, crate::tela::MIN_TAG)
         })
 }
+// Plan exactly the selected pair. Do not subtract a guessed filename from the default plan.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Selection {
+    checkpoint: String,
+    text_encoder: String,
+    mode: Option<Mode>,
+}
+#[derive(Serialize)]
+struct Requirements {
+    checkpoint: String,
+    text_encoder: String,
+    precision: crate::tela::catalog::Precision,
+    control: bool,
+    missing: Vec<Asset>,
+    engine: u64,
+    ffmpeg: bool,
+}
+impl Requirements {
+    fn check(&self, install: bool) -> R<()> {
+        if !install {
+            let mut names: Vec<_> = self.missing.iter().map(|f| f.name.as_str()).collect();
+            if self.engine > 0 {
+                names.push("Tela")
+            }
+            if self.ffmpeg {
+                names.push("FFmpeg")
+            }
+            if !names.is_empty() {
+                return Err(format!("缺少 {}，請先補齊再拍。", names.join("、")));
+            }
+        }
+        Ok(())
+    }
+}
+fn plan(app: &Shared, sel: Selection) -> R<Requirements> {
+    use crate::tela::catalog;
+    let (r, m) = (root(app), models(app));
+    let name = if sel.checkpoint.is_empty() {
+        crate::tela::default_model(&r, &m)
+    } else {
+        sel.checkpoint
+    };
+    let text = if sel.text_encoder.is_empty() {
+        TEXT.into()
+    } else {
+        sel.text_encoder
+    };
+    if !catalog::valid(&name) || !crate::tela::model_name(&text) {
+        return Err("底模或文字編碼器名稱無效".into());
+    }
+    let precision = if name == CHECKPOINT && catalog::path(&r, &m, &name).is_none() {
+        catalog::Precision::Int4
+    } else {
+        catalog::verify(&r, &m, &name)?.1
+    };
+    let missing = assets(app, &name, &text, sel.mode.unwrap_or(Mode::Fast))?;
+    let engine = if ready(&r) {
+        0
+    } else {
+        engine_for(&crate::gpu::detect(false).0).size
+    };
+    Ok(Requirements {
+        checkpoint: name,
+        text_encoder: text,
+        precision,
+        control: precision.control(),
+        missing,
+        engine,
+        ffmpeg: crate::studio::tools(&app.paths.data).ffmpeg.is_none(),
+    })
+}
+pub(crate) async fn requirements(State(app): State<Shared>, Json(sel): Json<Selection>) -> ApiResult {
+    let plan = blocking(move || plan(&app, sel)).await.map_err(bad)?;
+    Ok(Json(plan).into_response())
+}
+
 pub(crate) async fn capabilities(State(app): State<Shared>) -> ApiResult {
     let vram = crate::gpu::nvidia_vram()
         .await
@@ -220,12 +271,12 @@ pub(crate) async fn capabilities(State(app): State<Shared>) -> ApiResult {
  let r=root(&app);let m=models(&app);
  let (devices,detected)=crate::gpu::detect(false);
  let engine=engine_for(&devices);
- let default=crate::tela::default_model(&r,&m);
- // 內建推薦還沒裝也列出來：這條路可以自動下載
- let choices=crate::tela::installed(&r,&m).into_iter().chain([CHECKPOINT.to_string()]).collect::<std::collections::BTreeSet<_>>();
+ let inventory=crate::tela::catalog::scan(&r,&m);
+ let default=&inventory.default;
+ let choices=inventory.choices();
  let texts=crate::tela::text_encoders(&r,&m);
- let needed=|mode|assets(&app,&default,TEXT,mode).map(|items|json!(items)).unwrap_or_else(|e|json!({"error":e}));
- json!({"model_free":crate::maint::disk_usage(&m).map(|x|x.0),"data_free":crate::maint::disk_usage(&app.paths.data).map(|x|x.0),"ram_free":crate::setup::ram_available(),"devices":devices,"detected":detected,"vram":vram,"ram":crate::setup::ram_total(),"choices":choices,"default":default,"text_encoders":texts,"engine":engine.tag,"engine_size":if ready(&r){0}else{engine.size},"cuda":if engine.url.contains("cu134"){"cu134"}else{"cu128"},"ffmpeg":crate::studio::tools(&app.paths.data).ffmpeg.is_some(),"fast":needed(Mode::Fast),"balanced":needed(Mode::Balanced),"refine":needed(Mode::Refine),"upscale":absent(&app,&UPSCALE).map(|items|json!(items)).unwrap_or_else(|e|json!({"error":e}))})
+ let needed=|mode|assets(&app,default,TEXT,mode).map(|items|json!(items)).unwrap_or_else(|e|json!({"error":e}));
+ json!({"catalog":inventory,"model_free":crate::maint::disk_usage(&m).map(|x|x.0),"data_free":crate::maint::disk_usage(&app.paths.data).map(|x|x.0),"ram_free":crate::setup::ram_available(),"devices":devices,"detected":detected,"vram":vram,"ram":crate::setup::ram_total(),"choices":choices,"default":default,"text_encoders":texts,"engine":engine.tag,"engine_size":if ready(&r){0}else{engine.size},"cuda":if engine.url.contains("cu134"){"cu134"}else{"cu128"},"ffmpeg":crate::studio::tools(&app.paths.data).ffmpeg.is_some(),"fast":needed(Mode::Fast),"balanced":needed(Mode::Balanced),"refine":needed(Mode::Refine),"upscale":absent(&app,&UPSCALE).map(|items|json!(items)).unwrap_or_else(|e|json!({"error":e}))})
  }).await;
     Ok(Json(report).into_response())
 }
@@ -302,10 +353,83 @@ fn log_to(c: &mut Command, d: &Path, n: &str) -> R<()> {
     c.stdout(f.try_clone().map_err(err)?).stderr(f);
     Ok(())
 }
-/// 要一次性 render 的鏡頭：常駐服務的請求只帶提示詞和尺寸，帶不了圖片、分窗、無聲和進階設定
+/// 要一次性 render 的鏡頭：未開保活、Refine（雙輪放大）、或 extra 含純開關／非標準旗標時走一次性 render。
+/// 其餘（純文字、首尾幀、參考圖、釘格、22 格動作接續、無聲、分窗、負向詞、LoRA、進階取樣）皆可走常駐 serve。
 fn one_shot(o: &Order) -> bool {
     let s = &o.shot;
-    !o.keep || o.mode == Mode::Refine || s.inputs().next().is_some() || s.silent || s.tune.is_some() || s.window().is_some()
+    !o.keep
+        || s.media.is_some()
+        || o.mode == Mode::Refine
+        || o.upscale.is_some()
+        || s.tune().extra.iter().any(|(f, v)| !f.starts_with("--") || v.is_empty())
+}
+fn mime_for(name: &str) -> &'static str {
+    match Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "mp4" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+fn data_uri(path: &Path, mime: &str) -> R<String> {
+    use base64::Engine;
+    let bytes = std::fs::read(path).map_err(|e| format!("讀取素材 {} 失敗：{e}", path.display()))?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+/// 組成 `POST /v1/videos` JSON 請求體：媒體一律以 data URI 送出，無須開放 `--allow-local-paths`。
+fn serve_body(s: &Shot, d: &Path, input: &Path, preview: bool) -> R<Value> {
+    let mut body = json!({
+        "prompt": s.prompt,
+        "frames": s.frames,
+        "seed": s.seed,
+        "size": s.size,
+        "steps": s.steps,
+        "audio": if s.silent { "none" } else { "generate" },
+    });
+    if let Some(neg) = s.negative() {
+        body["prompt_neg"] = json!(neg);
+    }
+    if preview {
+        body["preview"] = json!("on");
+    }
+    if !s.refs.is_empty() {
+        let mut refs = Vec::with_capacity(s.refs.len());
+        for f in &s.refs {
+            refs.push(data_uri(&input.join(f), mime_for(f))?);
+        }
+        body["refs"] = json!(refs);
+    }
+    let mut opts: Vec<String> = vec![];
+    if let Some(f) = &s.first {
+        opts.push(format!("first-frame={}", data_uri(&input.join(f), mime_for(f))?));
+    }
+    if let Some(f) = &s.last {
+        opts.push(format!("last-frame={}", data_uri(&input.join(f), mime_for(f))?));
+    }
+    if !s.motion.is_empty() {
+        opts.push(format!("extend={}:{MOTION}:no-audio", data_uri(&d.join("tail.mp4"), "video/mp4")?));
+    }
+    if s.pins.iter().any(Option::is_some) {
+        let csv = s.pins.iter().map(|p| p.map_or("none".into(), |n| n.to_string())).collect::<Vec<_>>().join(",");
+        opts.push(format!("pins={csv}"));
+    }
+    if let Some((frames, overlap, blend, rope)) = s.window() {
+        opts.push(format!("window-frames={frames}"));
+        opts.push(format!("window-overlap={overlap}"));
+        opts.push(format!("window-blend={blend}"));
+        opts.push(format!("window-rope={rope}"));
+    }
+    for (flag, value) in &s.tune().extra {
+        let k = flag.trim_start_matches('-');
+        if !k.is_empty() && !value.is_empty() {
+            opts.push(format!("{k}={value}"));
+        }
+    }
+    if !opts.is_empty() {
+        body["options"] = json!(opts);
+    }
+    Ok(body)
 }
 /// 引擎參數；budget 另外給，常駐服務要用「使用者選的預算」當重用依據，不是當下算出來的數字
 fn arguments(app: &Shared, o: &Order, budget: &str) -> R<Vec<String>> {
@@ -340,13 +464,44 @@ struct Server {
     base: String,
     token: String,
     log_dir: PathBuf,
-    key: (Vec<String>, Option<u16>, PathBuf),
+    model_name: String,
+    lora_names: Vec<String>,
+    idle_secs: u32,
+    preview_on: bool,
+    native_idle: bool,
+    key: (Vec<String>, Option<u16>, PathBuf, u32, bool),
 }
 static WARM: tokio::sync::Mutex<Option<Server>> = tokio::sync::Mutex::const_new(None);
 pub(crate) async fn cool() {
     if let Some(mut s) = WARM.lock().await.take() {
         let _ = s.process.kill().await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.process.wait()).await;
     }
+}
+pub(crate) async fn warm_status() -> Value {
+    let mut guard = WARM.lock().await;
+    if let Some(s) = guard.as_mut() {
+        if s.process.try_wait().ok().flatten().is_some() {
+            *guard = None;
+        }
+    }
+    match guard.as_ref() {
+        Some(s) => json!({
+            "active": true,
+            "model": s.model_name,
+            "loras": s.lora_names,
+            "idle_unload_seconds": s.idle_secs,
+            "preview": s.preview_on,
+            "native_idle": s.native_idle,
+        }),
+        None => json!({"active": false}),
+    }
+}
+fn clear_preview(d: &Path) {
+    let _ = std::fs::remove_file(d.join("preview.png"));
+    let _ = std::fs::remove_file(d.join("preview.meta"));
+    let _ = std::fs::remove_file(d.join("preview.png.tmp"));
+    let _ = std::fs::remove_file(d.join("preview.meta.tmp"));
 }
 impl Server {
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
@@ -354,7 +509,7 @@ impl Server {
             .get(format!("{}{path}", self.base))
             .bearer_auth(&self.token)
     }
-    async fn serve(app: &Shared, o: &Order, d: &Path, key: Vec<String>) -> R<Self> {
+    async fn serve(app: &Shared, o: &Order, d: &Path, key: Vec<String>, idle_secs: u32, caps: crate::tela::ServeCaps) -> R<Self> {
         let args = arguments(app, o, &budget_arg(&o.shot, o.device.unwrap_or(0).into()).await)?;
         let socket = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?;
         let address = socket.local_addr().map_err(err)?.to_string();
@@ -364,6 +519,12 @@ impl Server {
         c.env("TELA_API_KEY", &token)
             .args(["serve", "--listen", &address])
             .args(&args);
+        if caps.preview {
+            c.args(["--preview", "on"]);
+        }
+        if caps.idle_unload && idle_secs > 0 {
+            c.args(["--idle-unload-seconds", &idle_secs.to_string()]);
+        }
         drop(socket);
         let process = c.spawn().map_err(err)?;
         bind(&process);
@@ -371,13 +532,18 @@ impl Server {
             process,
             client: reqwest::Client::builder()
                 .no_proxy()
-                .timeout(Duration::from_secs(30))
+                .timeout(Duration::from_secs(60))
                 .build()
                 .map_err(err)?,
             base: format!("http://{address}"),
             token,
             log_dir: d.to_owned(),
-            key: (key, o.device, root(app)),
+            model_name: base_model(app, o),
+            lora_names: o.shot.loras.iter().map(|l| l.name.clone()).collect(),
+            idle_secs,
+            preview_on: caps.preview,
+            native_idle: caps.idle_unload,
+            key: (key, o.device, root(app), idle_secs, caps.preview),
         };
         let since = Instant::now();
         while since.elapsed() < Duration::from_secs(300) {
@@ -395,10 +561,24 @@ impl Server {
         }
         Err("等待 Tela 就緒逾時".into())
     }
-    async fn generate(&self, s: &Shot, d: &Path) -> R<()> {
-        let res=self.client.post(format!("{}/v1/videos",self.base)).bearer_auth(&self.token).json(&json!({"prompt":s.prompt,"frames":s.frames,"seed":s.seed,"size":s.size,"steps":s.steps,"audio":"generate"})).send().await.map_err(err)?.error_for_status().map_err(err)?.json::<Value>().await.map_err(err)?;
+    async fn generate(&self, body: Value, d: &Path) -> R<()> {
+        let res = self
+            .client
+            .post(format!("{}/v1/videos", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(err)?
+            .error_for_status()
+            .map_err(err)?
+            .json::<Value>()
+            .await
+            .map_err(err)?;
         let id = res["id"].as_str().ok_or("Tela 沒有回傳任務編號")?;
         let route = format!("/v1/videos/{id}");
+        let mut last_seq: Option<String> = None;
+        let mut last_pv = Instant::now() - Duration::from_secs(2);
         loop {
             let state = self
                 .get(&route)
@@ -417,9 +597,38 @@ impl Server {
                         d,
                         &format!("生成中 · {}%", state["progress"].as_u64().unwrap_or(0)),
                     )
-                    .await?
+                    .await?;
+                    if self.preview_on && last_pv.elapsed() >= Duration::from_secs(1) {
+                        last_pv = Instant::now();
+                        if let Ok(pr) = self.get(&format!("{route}/preview")).timeout(Duration::from_secs(4)).send().await {
+                            if pr.status().is_success() {
+                                let seq = pr.headers().get("x-tela-preview-seq").and_then(|v| v.to_str().ok()).map(str::to_owned);
+                                if seq.is_none() || seq != last_seq {
+                                    let step = pr.headers().get("x-tela-preview-step").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u32>().ok());
+                                    let steps = pr.headers().get("x-tela-preview-steps").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u32>().ok());
+                                    if let Ok(bytes) = pr.bytes().await {
+                                        if bytes.len() > 64 {
+                                            let tmp = d.join("preview.png.tmp");
+                                            if fs::write(&tmp, &bytes).await.is_ok() {
+                                                let _ = fs::rename(&tmp, d.join("preview.png")).await;
+                                            }
+                                            let meta = json!({"step": step, "steps": steps, "seq": seq});
+                                            let mtmp = d.join("preview.meta.tmp");
+                                            if fs::write(&mtmp, serde_json::to_vec(&meta).unwrap_or_default()).await.is_ok() {
+                                                let _ = fs::rename(&mtmp, d.join("preview.meta")).await;
+                                            }
+                                            last_seq = seq;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                _ => return Err("Tela 服務生成失敗，請查看服務記錄".into()),
+                _ => {
+                    clear_preview(d);
+                    return Err("Tela 服務生成失敗，請查看服務記錄".into());
+                }
             }
             tokio::time::sleep(Duration::from_millis(550)).await;
         }
@@ -434,6 +643,7 @@ impl Server {
             .await
             .map_err(err)?;
         fs::write(d.join("work.mp4"), bytes).await.map_err(err)?;
+        clear_preview(d);
         let _ = self
             .client
             .delete(format!("{}{route}", self.base))
@@ -473,40 +683,73 @@ async fn generate(app: &Shared, o: &Order, d: &Path, ff: &Path) -> R<()> {
     let s = &o.shot;
     if !one_shot(o) {
         let key = arguments(app, o, &s.budget.to_string())?;
+        let r = root(app);
+        let (caps, idle_secs) = blocking(move || {
+            let st = crate::tela::load(&r);
+            (crate::tela::serve_caps(&r), crate::tela::idle_unload(&st))
+        })
+        .await;
+        motion_tail(ff, d, s, &app.paths.input).await?;
+        let d_body = d.to_owned();
+        let inp_body = app.paths.input.clone();
+        let body = {
+            let s_bytes = serde_json::to_vec(s).map_err(err)?;
+            blocking(move || {
+                let s_copy: Shot = serde_json::from_slice(&s_bytes).map_err(err)?;
+                serve_body(&s_copy, &d_body, &inp_body, caps.preview)
+            })
+            .await?
+        };
         let mut srv = WARM.lock().await.take();
         if let Some(prev) = srv.as_mut() {
             if prev.key.0 != key
                 || prev.key.1 != o.device
                 || prev.key.2 != root(app)
+                || prev.key.3 != idle_secs
+                || prev.key.4 != caps.preview
                 || prev.process.try_wait().map_err(err)?.is_some()
             {
                 let _ = prev.process.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), prev.process.wait()).await;
                 srv = None;
             }
         }
+        let reused = srv.is_some();
         let mut server = match srv {
             Some(p) => p,
             None => {
                 stage(d, "載入 Tela 服務").await?;
-                Server::serve(app, o, d, key).await?
+                Server::serve(app, o, d, key, idle_secs, caps).await?
             }
         };
-        server.generate(s, d).await
+        server
+            .generate(body, d)
+            .await
             .map_err(|e| render_error(&server.log_dir, "serve.log", e, s))?;
+        // A shared service log contains multiple tickets. Do not attribute its last timing to this one.
+        let timing = json!({"kind": if reused {"service_reused"} else {"service_started"}});
+        let _ = fs::write(d.join("timing.json"), timing.to_string()).await;
         if o.mode == Mode::Fast {
             let token = server.token.clone();
+            let native_idle = server.native_idle;
             *WARM.lock().await = Some(server);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(90)).await;
-                let mut w = WARM.lock().await;
-                if w.as_ref().is_some_and(|v| v.token == token) {
-                    if let Some(mut old) = w.take() {
-                        let _ = old.process.kill().await;
+            // 舊版 Tela 沒有 --idle-unload-seconds 時，沿用 90 秒後結束常駐進程的保底策略
+            if !native_idle && idle_secs > 0 {
+                let wait_secs = idle_secs.min(90) as u64;
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    let mut w = WARM.lock().await;
+                    if w.as_ref().is_some_and(|v| v.token == token) {
+                        if let Some(mut old) = w.take() {
+                            let _ = old.process.kill().await;
+                            let _ = tokio::time::timeout(Duration::from_secs(5), old.process.wait()).await;
+                        }
                     }
-                }
-            });
+                });
+            }
         } else {
             let _ = server.process.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), server.process.wait()).await;
         }
     } else {
         cool().await;
@@ -522,6 +765,8 @@ async fn generate(app: &Shared, o: &Order, d: &Path, ff: &Path) -> R<()> {
             let _ = fs::remove_file(d.join("tail.mp4")).await;
         }
         done.map_err(|e| render_error(d, "render.log", e, s))?;
+        let timing = perf::from_log(d).await;
+        let _ = fs::write(d.join("timing.json"), timing.to_string()).await;
     }
     Ok(())
 }
@@ -699,6 +944,11 @@ async fn work(app: &Shared, o: &Order, d: &Path, cancel: &CancellationToken) -> 
     } else {
         0
     };
+    if let Some(model)=s.media.as_ref().and_then(|m|m.controlnet.as_deref()) {
+        if !crate::tela::model_name(model) || crate::tela::locate(&root(app),&models(app),"model_patches",model).is_none(){
+            return Err("找不到指定的 H3 ControlNet，請重新掃描".into());
+        }
+    }
     if s.inputs().any(|n| !app.paths.input.join(n).is_file()) {
         return Err("拍攝素材已遺失，請重新選取".into());
     }
@@ -834,7 +1084,10 @@ fn validate_order(o: &Order) -> R<()> {
     if o.mode == Mode::Refine && (o.spectral || o.shot.tune().spectral.as_deref().is_some_and(|v| v != "off")) {
         return Err("原生精修不能開啟 Spectral".into());
     }
-    if o.checkpoint.as_deref().is_some_and(|c| !crate::tela::model_name(c)) {
+    if matches!((&o.checkpoint,&o.shot.checkpoint),(Some(a),Some(b)) if a!=b) {
+        return Err("拍攝單和鏡頭指定了不同底模，請重新選擇。".into());
+    }
+    if o.checkpoint.as_deref().is_some_and(|c| !crate::tela::catalog::valid(c)) {
         return Err("底模名稱無效".into());
     }
     Ok(())
@@ -925,30 +1178,65 @@ pub(crate) fn recover(app: Shared) {
         }
     });
 }
-pub(crate) async fn submit(State(app): State<Shared>, Json(o): Json<Order>) -> ApiResult {
+fn same_order(bytes: &[u8], o: &Order, inherited: bool) -> bool {
+    let Ok(mut saved) = serde_json::from_slice::<Order>(bytes) else {
+        return false;
+    };
+    if inherited {
+        saved.shot.checkpoint.clone_from(&o.shot.checkpoint);
+    }
+    match (serde_json::to_value(saved), serde_json::to_value(o)) {
+        (Ok(before), Ok(after)) => before == after,
+        _ => false,
+    }
+}
+pub(crate) async fn submit(State(app): State<Shared>, Json(mut o): Json<Order>) -> ApiResult {
     validate_order(&o).map_err(bad)?;
     let id = o.shot.ticket.clone();
     let d = path(&app, &id);
+    let inherited = o.checkpoint.is_none() && o.shot.checkpoint.is_none();
+    // Replays use the persisted selection, even if the default changed, the
+    // original file went offline, or the caller lost the first HTTP response.
+    if let Ok(saved) = fs::read(d.join("order.json")).await {
+        if same_order(&saved, &o, inherited) {
+            return Ok((axum::http::StatusCode::ACCEPTED, Json(json!({"ticket":id}))).into_response());
+        }
+        return Err(bad("任務編號已存在，請確認原拍攝單"));
+    }
+    if o.upscale.is_none() {
+        let selected = Selection {
+            checkpoint: o.checkpoint.clone().or_else(|| o.shot.checkpoint.clone()).unwrap_or_default(),
+            text_encoder: o.shot.text_encoder().to_owned(),
+            mode: Some(o.mode),
+        };
+        let check = app.clone();
+        let needed = blocking(move || plan(&check, selected)).await.map_err(bad)?;
+        needed.check(o.install).map_err(bad)?;
+        if !o.install_only {
+            check_precision(&o.shot, needed.precision).map_err(bad)?;
+        }
+        if inherited {
+            o.shot.checkpoint = Some(needed.checkpoint);
+        }
+    }
+
     let bytes = serde_json::to_vec(&o).map_err(internal)?;
     static ACCEPT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _accept = ACCEPT.lock().await;
-    fs::create_dir_all(d.parent().unwrap())
-        .await
-        .map_err(internal)?;
+    fs::create_dir_all(d.parent().unwrap()).await.map_err(internal)?;
     match fs::create_dir(&d).await {
         Ok(()) => {
-            fs::write(d.join("order.tmp"), bytes)
-                .await
-                .map_err(internal)?;
-            fs::rename(d.join("order.tmp"), d.join("order.json"))
-                .await
-                .map_err(internal)?;
+            fs::write(d.join("order.tmp"), bytes).await.map_err(internal)?;
+            fs::rename(d.join("order.tmp"), d.join("order.json")).await.map_err(internal)?;
             stage(&d, "排隊中").await.map_err(bad)?;
             fs::write(d.join("pending"), "1").await.map_err(internal)?;
             launch(app, o, d, false).map_err(bad)?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if fs::read(d.join("order.json")).await.ok().as_ref() != Some(&bytes) {
+            if !fs::read(d.join("order.json"))
+                .await
+                .is_ok_and(|prev| same_order(&prev, &o, inherited))
+            {
                 return Err(bad("任務編號已存在，請確認原拍攝單"));
             }
         }
@@ -956,6 +1244,7 @@ pub(crate) async fn submit(State(app): State<Shared>, Json(o): Json<Order>) -> A
     }
     Ok((axum::http::StatusCode::ACCEPTED, Json(json!({"ticket":id}))).into_response())
 }
+
 #[derive(Deserialize)]
 pub(crate) struct Enlarge {
     ticket: String,
@@ -1076,7 +1365,27 @@ pub(crate) async fn progress(State(app): State<Shared>, Id(id): Id<String>) -> A
     } else {
         Some(read("error.txt").unwrap_or_else(|| "程序中斷，可繼續".into()))
     };
-    Ok(Json(json!({"ticket":id,"running":running,"done":done,"phase":phase,"error":error,"draft":d.join("draft.mp4").is_file(),"first_ms":read("first.ms"),"total_ms":read("total.ms")})).into_response())
+    let pv_meta = read("preview.meta").and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    Ok(Json(json!({
+        "ticket": id,
+        "running": running,
+        "done": done,
+        "phase": phase,
+        "error": error,
+        "draft": d.join("draft.mp4").is_file(),
+        "preview": running && d.join("preview.png").is_file(),
+        "preview_step": pv_meta["step"],
+        "preview_steps": pv_meta["steps"],
+        "preview_seq": pv_meta["seq"],
+        "first_ms": read("first.ms"),
+        "total_ms": read("total.ms"),
+        "timing": if done {read("timing.json").and_then(|s|serde_json::from_str::<Value>(&s).ok())} else {None},
+    }))
+    .into_response())
+}
+pub(crate) async fn preview(State(app): State<Shared>, Id(id): Id<String>) -> ApiResult {
+    let d = checked(&app, &id).map_err(bad)?;
+    file_response(d.join("preview.png"), Some("no-store")).await
 }
 pub(crate) async fn cancel(Id(id): Id<String>) -> ApiResult {
     Ok(Json(json!({"cancelled":request_stop(&id)})).into_response())
@@ -1143,15 +1452,28 @@ mod tests {
         assert!(resumable("RelayVSR 兩倍放大", true));
     }
     #[test]
+    fn ticket_replay_keeps_original_model_without_relaunch() {
+        let a="a.safetensors"; let b="b.safetensors";
+        let saved=serde_json::to_vec(&order(json!({"shot":{"checkpoint":a}}))).unwrap();
+        let other=order(json!({"shot":{"checkpoint":b}}));
+        assert!(same_order(&saved,&order(json!({})),true));
+        assert!(same_order(&saved,&other,true)); // racing auto-selection
+        assert!(!same_order(&saved,&other,false));
+        assert!(!same_order(&saved,&order(json!({"shot":{"seed":9137}})),true));
+        assert!(!same_order(b"{}",&other,true));
+        assert!(validate_order(&order(json!({"checkpoint":a,"shot":{"checkpoint":b}}))).is_err());
+    }
+    #[test]
     fn dimensions() {
         for ok in ["352x608", "448x800", "544x960", "640x480", "128x8192", "3840x2176"] {
             assert!(valid_size(ok), "{ok}");
         }
-        assert_eq!(dit_quant(CHECKPOINT), Some("dit=w4a8"));
-        assert_eq!(dit_quant("10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"), Some("dit=int8"));
-        assert_eq!(dit_quant("someone_h3_NVFP4.safetensors"), None);
-        assert_eq!(dit_quant("someone_h3_bf16.safetensors"), None);
-        assert_eq!(dit_quant("from_fp16_int4.safetensors"), Some("dit=w4a8"));
+        use crate::tela::catalog::Precision;
+        assert_eq!(Precision::Int4.argument(), Some("dit=w4a8"));
+        assert_eq!(Precision::Int8.argument(), Some("dit=int8"));
+        for p in [Precision::Nvfp4, Precision::Bf16, Precision::Fp16, Precision::Fp32, Precision::Auto] {
+            assert_eq!(p.argument(), None);
+        }
         for bad in ["--help", "352x../", "32x64", "0x0", "352x604", "8224x128", "0352x608", "352x608x2"] {
             assert!(!valid_size(bad))
         }
@@ -1186,21 +1508,59 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
     #[test]
-    fn warm_service_only_for_plain_text_shots() {
+    fn warm_service_supports_refs_motion_and_window_shots() {
         assert!(!one_shot(&order(json!({}))));
         assert!(!one_shot(&order(json!({"mode":"balanced","shot":{"keep":100,"frames":362}}))));
         for x in [
-            json!({"keep":false}),
-            json!({"mode":"refine"}),
             json!({"shot":{"first":"h3_a1.png"}}),
             json!({"shot":{"last":"h3_a1.png"}}),
             json!({"shot":{"refs":["h3_a1.png"],"pins":[null]}}),
             json!({"shot":{"silent":true}}),
             json!({"shot":{"tune":{"crf":18}}}),
             json!({"shot":{"frames":379}}),
+            json!({"shot":{"motion":vec!["h3_a1.png"; 22]}}),
+            json!({"shot":{"tune":{"extra":[["--shift","10/2"]]}}}),
+        ] {
+            assert!(!one_shot(&order(x.clone())), "{x}");
+        }
+        for x in [
+            json!({"keep":false}),
+            json!({"mode":"refine"}),
+            json!({"shot":{"tune":{"extra":[["--facefix",""]]}}}),
         ] {
             assert!(one_shot(&order(x.clone())), "{x}");
         }
+    }
+    #[test]
+    fn serve_body_encodes_media_options_and_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let inp = dir.path().join("in");
+        let work = dir.path().join("job");
+        std::fs::create_dir_all(&inp).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(inp.join("h3_a1.png"), b"png1").unwrap();
+        std::fs::write(inp.join("h3_a2.png"), b"png2").unwrap();
+        std::fs::write(work.join("tail.mp4"), b"mp4tail").unwrap();
+        let o = order(json!({"shot":{
+            "last":"h3_a1.png",
+            "refs":["h3_a2.png"],
+            "pins":[12],
+            "motion":vec!["h3_a1.png"; 22],
+            "silent":true,
+            "frames":379,
+            "tune":{"negative":"blur","extra":[["--guidance","apg"]]}
+        }}));
+        let body = serve_body(&o.shot, &work, &inp, true).unwrap();
+        assert_eq!(body["audio"], "none");
+        assert_eq!(body["preview"], "on");
+        assert_eq!(body["prompt_neg"], "blur");
+        assert!(body["refs"][0].as_str().unwrap().starts_with("data:image/png;base64,"));
+        let opts = body["options"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        assert!(opts.iter().any(|s| s.starts_with("last-frame=data:image/png;base64,")));
+        assert!(opts.iter().any(|s| s.starts_with("extend=data:video/mp4;base64,") && s.ends_with(":22:no-audio")));
+        assert!(opts.contains(&"pins=12"));
+        assert!(opts.contains(&"window-frames=362"));
+        assert!(opts.contains(&"guidance=apg"));
     }
     #[test]
     fn one_way_takes_pictures_and_motion() {
@@ -1210,7 +1570,7 @@ mod tests {
         }
         let motion = vec!["h3_a1.png"; 22];
         assert!(validate_order(&order(json!({"shot":{"motion":motion}}))).is_ok());
-        assert!(one_shot(&order(json!({"shot":{"motion":motion}}))));
+        assert!(!one_shot(&order(json!({"shot":{"motion":motion}}))));
         assert!(validate_order(&order(json!({"mode":"balanced","shot":{"motion":motion}}))).is_err());
         assert!(validate_order(&order(json!({"mode":"refine","spectral":true}))).is_err());
         assert!(validate_order(&order(json!({"mode":"refine","shot":{"tune":{"spectral":"speed"}}}))).is_err());

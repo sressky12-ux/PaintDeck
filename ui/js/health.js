@@ -11,6 +11,8 @@ const ai = p => ["joy","pe","pe_35b"].includes(p.id);
 const size = n => n >= 1e9 ? (n/1e9).toFixed(2)+" GB" : Math.ceil(n/1e6)+" MB";
 export function summary(r) {
   const packs = r.packs.filter(p=>!p.id.startsWith("lite_")).map(p=>{
+    if(p.id==="tela" && p.alternative && p.missing.missing===1 && p.missing.parts?.[0]?.[0]===p.alternative.rel)
+      return {...p,localAlternative:true,missing:{...p.missing,missing:0}};
     if(p.id!=="mmimage" || !p.recipes?.length) return p;
     // An installed INT8/BF16 route must not be reported as an incomplete W4A8 kit.
     const usable=p.recipes.filter(x=>!x.missing.missing);
@@ -18,13 +20,14 @@ export function summary(r) {
     const count=usable.filter(x=>!x.recipe.pe).length;
     return {...usable[0],id:p.id,label:"MiniMax H3 Image · "+count+" 種主模型與編碼器組合"+(usable.some(x=>x.recipe.pe)?" · 27B PE":"")};
   });
-  const ready = packs.filter(p=>p.tool && !p.missing.missing);
+  const ready = packs.filter(p=>p.tool && !p.missing.missing && !p.nodes?.length);
+  const components = packs.filter(p=>p.tool && !p.missing.missing && p.nodes?.length);
   const affected = packs.filter(p=>ai(p) && p.files > 0 && !p.missing.missing && !r.llama);
   const partial = packs.filter(p=>p.missing.missing && p.missing.missing < p.files && !p.optional);
-  return {ready,affected,partial};
+  return {ready,affected,partial,components};
 }
 function paint(r) {
-  const {ready,affected,partial} = summary(r);
+  const {ready,affected,partial,components} = summary(r);
   api("/api/system").then(s=>{
     const g = 2**30, vram = s.vram?.total/g, ram = s.ram?.total/g;
     get("healthAdvice").textContent = [s.vram?.name, vram && Math.round(vram)+" GB 顯存",
@@ -39,9 +42,12 @@ function paint(r) {
     engine, ready.length+" 項檔案齊全"].join(" · ");
   const list = get("healthList");
   list.replaceChildren();
-  for (const p of [...affected,...partial,...ready]) {
+  for (const p of [...affected,...components,...partial,...ready]) {
     const item = document.createElement("li");
-    item.textContent = p.label + "　" + (p.missing.missing ? "缺 "+p.missing.missing+" 個檔案" : p.tool ? "檔案齊全" : "需要共用引擎");
+    const state=p.missing.missing?"缺 "+p.missing.missing+" 個檔案":!p.tool?"需要共用引擎":
+      p.nodes?.length?"請確認節點："+p.nodes.join("、"):p.localAlternative?"使用本機替代模型："+p.alternative.name:
+      p.id==="h3_hq"?"權重已在，請確認 H3 放大節點":p.id==="moss_cut"?"權重已在，需確認 onnxruntime":"檔案齊全";
+    item.textContent=p.label+"　"+state;
     list.append(item);
   }
   const fix = get("healthFix");
@@ -127,7 +133,7 @@ function initVersions(){
    actions.replaceChildren();
    if(!st){info.textContent="版本資訊未取得";button("重新整理",refresh);return}
    info.textContent=["執行中："+(live||"未連線")+"　／　下次啟動："+name(st.selected),
-      "繪匣推薦："+st.recommended+(latest?"　／　官方最新版："+latest.version+"（試用）":"")].join("\n");
+      "繪匣推薦："+st.recommended+(latest?"　／　官方最新版："+latest.version+(latest.version===st.recommended?"":"（試用）"):"")].join("\n");
    const installed=new Set([st.base,...st.installed]);
    const download=(label,version,bytes,primary)=>{
      if(!bytes||installed.has(version))return;
@@ -140,7 +146,8 @@ function initVersions(){
    download("推薦版",st.recommended,st.bytes,true);
    button("查詢官方最新版",async()=>{
      latest=await request("check");
-     note.textContent=installed.has(latest.version)?"官方最新版已安裝。":"試用版尚未經繪匣完整驗證，若不相容可切回原版。";
+     note.textContent=installed.has(latest.version)?"官方最新版已安裝。":
+       latest.version===st.recommended?"官方最新版就是推薦版，按「下載推薦版」即可。":"試用版尚未經繪匣完整驗證，若不相容可切回原版。";
    });
    if(latest&&latest.version!==st.recommended)download("官方試用版",latest.version,latest.bytes,false);
    const choose=id=>async()=>{

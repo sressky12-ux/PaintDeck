@@ -1547,11 +1547,9 @@ mod tests {
     fn bundled_turbo_boost() {
         let r = bundled("Anima_turbo11_boost");
         assert_eq!(r.source, "ui");
-        // Turbo LoRA（節點 2）被跳過：Highres Boost 直接接 UNET
-        assert!(r.graph.get("2").is_none() && r.graph.get("12").is_none());
-        assert_eq!(r.graph["3"]["inputs"]["model"], json!(["1", 0]));
-        assert_eq!(r.graph["3"]["inputs"]["strength_model"], 0.6);
-        assert_eq!(r.graph["9"]["inputs"]["model"], json!(["3", 0]));
+        // Turbo 與 Highres Boost 都是選配，預設直接接底模。
+        assert!(["2", "3", "12"].iter().all(|&id| r.graph.get(id).is_none()));
+        assert_eq!(r.graph["9"]["inputs"]["model"], json!(["1", 0]));
         let ks = &r.graph["9"]["inputs"];
         assert_eq!((ks["seed"].clone(), ks["steps"].clone()), (json!(777001), json!(8)));
         assert_eq!(ks["cfg"].as_f64(), Some(1.0));
@@ -1575,7 +1573,31 @@ mod tests {
         assert_eq!(r.graph["13"]["inputs"]["steps"], 8);
         assert_eq!(r.graph["13"]["inputs"]["latent_image"], json!(["12", 0]));
         assert!(r.graph.get("999").is_none());
-        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(r.graph.get("2").is_none());
+        assert_eq!(r.graph["10"]["inputs"]["model"], json!(["1", 0]));
+        assert_eq!(r.graph["13"]["inputs"]["model"], json!(["10", 0]));
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].contains("Bypass"), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn bundled_optional_boost_keeps_strength_and_model_links() {
+        for (file, boost, next) in [("Anima_turbo11_boost", 3, "9"), ("Anima_inpaint_uncensor", 2, "10")] {
+            let src = BUNDLED.iter().find(|(name, _)| *name == file).unwrap().1;
+            let mut workflow = json_of(src);
+            let node = workflow["nodes"].as_array_mut().unwrap().iter_mut()
+                .find(|node| node["id"] == boost).unwrap();
+            assert_eq!(node["mode"], 4);
+            node["mode"] = json!(0);
+            let out = convert(&workflow).unwrap();
+            let id = boost.to_string();
+            let inputs = &out.graph[&id]["inputs"];
+            assert_eq!(inputs["model"], json!(["1", 0]));
+            assert_eq!(inputs["lora_name"], "anima-highres-aesthetic-boost.safetensors");
+            assert_eq!(inputs["strength_model"], 0.6);
+            assert_eq!(out.graph[next]["inputs"]["model"], json!([id, 0]));
+            assert_eq!(out.warnings.len(), usize::from(boost == 3));
+        }
     }
 
     #[test]

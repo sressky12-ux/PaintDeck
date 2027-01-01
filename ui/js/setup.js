@@ -1,7 +1,7 @@
 // 第一次啟動精靈（也是「安裝與修復」）：檢查電腦 → 資料與 ComfyUI 位置 → 生圖模型 → 安裝。後端是 src-tauri\src\setup.rs
 import { $, $$, api as baseApi, store, fmtBytes, debounce } from "./util.js";
 import {setupViewer} from "./setup-showcase.js";
-import {gallery,restorePlan} from "./setup-studio.js";
+import {cardIds,gallery,restorePlan,setupPackTitle} from "./setup-studio.js";
 import { setIc, appIcon } from "./deck.js";
 import * as i18n from "./i18n.js";
 import { mountNet } from "./net.js";
@@ -18,7 +18,16 @@ let scan = null, chk = null, page = 0, poll = null, finished = false, usable = f
 // failedRun：這次安裝有失敗或被停止（按鈕變「重試」）；scanHint：第一頁「下一步」按不了的原因
 let failedRun = false, scanHint = "正在檢查這台電腦…";
 // /setup#models：主畫面的「下載模型…」「去下載模型」。位置照目前的設定自動填好，檢查過就直接跳到「要下載哪些模型」
-const requestedPack = location.hash.startsWith("#models/") ? location.hash.slice(8) : "";
+const modelRoute = () => location.hash==="#models/tela-standard" ? "tela" : location.hash.startsWith("#models/") ? location.hash.slice(8) : "";
+let requestedPack = modelRoute();
+window.addEventListener("hashchange",()=>{
+  if(page===3 || !location.hash.startsWith("#models/"))return;
+  requestedPack=modelRoute();anonymousSelection="";
+  pick.packs=null;routeProblem="";review=false;
+  pick.triton=false;pick.maintain=false;pick.standardTela=false;pick.conflicts="keep";
+  if(page===2 && chk)go(2);
+  else jumpModels=true;
+});
 let jumpModels = location.hash === "#models" || !!requestedPack;
 // packs：勾選的功能包（Set，第三頁第一次打開時預設基本版）；gpu、amd_gfx：第二頁的 ComfyUI 版本、A 卡架構（gpu.rs，存在 comfy.json）
 const pick = { data: null, dataNew: "", dataManual: "", comfy: null, comfyNew: "", comfyManual: "", packs: null, gpu: "auto", amd_gfx: "", python: "", external: false };
@@ -57,27 +66,28 @@ if (tauri?.window) {
   tauri.event.listen("anima-close", close);
 }
 
-let guided=!inMain,review=false,autoPlaces=false,record=null,checking=false,runSeq=0;
+let guided=true,review=false,autoPlaces=false,record=null,checking=false,runSeq=0;
+let verifyOnly=false, routeProblem="", autoStart=true, manualRetry=false;
 function route(value){
   guided=value;
   document.body.classList.toggle("simple",guided);
   F("easy").setAttribute("aria-pressed",String(value));
   F("expert").setAttribute("aria-pressed",String(!value));
-  F("machine").open=!guided;
-  const labels=guided?["開始","創作用途","確認安裝","安裝與驗收"]:["檢查電腦","位置與環境","選擇模型","安裝與驗收"];
-  $$(".step").forEach((n,i)=>{n.lastChild.textContent=labels[i]});
-  if(page===0)F("nextBtn").textContent=guided?"選擇創作用途 →":"設定安裝位置 →";
+  if(page===0)F("nextBtn").textContent="選擇功能";
 }
 F("easy").onclick=()=>route(true);
 F("expert").onclick=()=>route(false);
 F("toggleRoute").onclick=()=>{
   route(!guided);pick.lite=guided;review=false;renderModels();
-  if(!guided)autoScan();
+  if(!guided)showScope();
   F("body").scrollTop=0;
 };
 route(guided);
 function lamp(n){
-  $$(".step").forEach((s,i)=>{s.classList.toggle("on",i===n);s.classList.toggle("done",i<n)});
+  $$(".step").forEach((s,i)=>{
+    s.classList.toggle("on",i===n);s.classList.toggle("done",i<n);
+    if(i===n)s.setAttribute("aria-current","step");else s.removeAttribute("aria-current");
+  });
 }
 // ---------------------------------------------------------------- 換頁
 function go(n, resume=false) {
@@ -89,11 +99,12 @@ function go(n, resume=false) {
   F("totalChoice").textContent="";
   F("continueSetup").hidden=n!==0||!record;
   $$("[data-page]").forEach((p) => (p.hidden = +p.dataset.page !== n));
-  $$(".step").forEach((s) => {
-    s.classList.toggle("on", +s.dataset.s === n);
-    s.classList.toggle("done", +s.dataset.s < n);
-  });
-  F("prevBtn").hidden = n === 0 || n === 3;
+  lamp(n===3?2:review?1:0);
+  F("settingsBtn").hidden=n===0||n===3;
+  F("prevBtn").hidden=n===0||n===3;
+  F("prevBtn").textContent=n===2&&!review?"安裝位置":"上一步";
+  F("background").hidden=true;
+  if(n!==3)verifyOnly=false;
   F("cancelBtn").hidden = true;
   F("skipBtn").hidden = true;
   // 第一頁：電腦還沒檢查完（或檢查失敗）之前不能按「下一步」，不然第二頁是空白的
@@ -107,30 +118,36 @@ function go(n, resume=false) {
     renderPlaces();
     if(autoPlaces)F("navHint").textContent="確認安裝位置中…";
   }else F("body").classList.remove("autoPlaces");
-  if (n === 2) { renderModels(); if(!guided)autoScan(); }
+  if (n === 2) {
+    renderModels();
+    if(!guided)showScope();
+    F("purposeTitle").focus({preventScroll:true});
+  }
   if (n === 3) startRun(resume);
 }
 F("prevBtn").onclick = () => {
   if(page===2&&review){review=false;go(2);return}
   if(page===3&&(!chk||!pick.packs)){go(scan?1:0);return}
-  go(page===2&&guided?0:page-1);
+  if(page===3){backToChoices();return;}
+  go(page-1);
 };
 F("nextBtn").onclick = () => {
   if (page === 0 && !scan) return;
-  if(page===0&&guided){
+  if(page===0){
     autoPlaces=!!pick.data&&pick.data!=="manual"&&pick.comfy!=="manual"&&!(pick.data==="new"&&(scan.data.length||scan.current));
     go(1);return;
   }
   if(page===2){
     if(blocked())return;
     if(!review){review=true;go(2);return}
-    if(!pick.packs.size&&!confirm("這次只安裝環境，不下載繪圖模型。確定繼續？"))return;
+    if(!pick.packs.size && !chk.comfy.ok && !confirm("只準備繪圖環境，不下載繪圖模型。確定繼續？"))return;
   }
   if(page===1&&(!placesReady()||checking))return;
   if (page === 2 && pick.data === "new" && (scan.current || scan.data.length) &&
       !confirm("你選擇建立空白圖庫，舊資料不會搬移或刪除。確定要全新開始，而不是沿用原資料嗎？")) return;
   if (page === 3) {
     if (!finished) return;
+    if(verifyOnly || manualRetry){backToChoices();return;}
     if (failedRun) retryPlan(); // 有失敗或停止：用剛才的選擇再跑一次（已經下載的不會重抓）
     else finish();
     return;
@@ -140,7 +157,7 @@ F("nextBtn").onclick = () => {
 F("skipBtn").onclick = () => { if (finished && usable) finish(); };
 
 // ---------------------------------------------------------------- 1. 檢查電腦
-const gb = (n) => n == null ? "—" : n > 0 && n < 1e8 ? fmtBytes(n) : `${(n / 1e9).toFixed(n >= 1e11 ? 1 : 2)} GB`;
+const gb = (n) => n == null ? "—" : !n ? "0 MB" : n < 1e6 ? Math.ceil(n/1e3)+" KB" : n < 1e9 ? Math.round(n/1e6)+" MB" : `${(n / 1e9).toFixed(n >= 1e11 ? 1 : 2)} GB`;
 // RX 6000 這一族（gfx1030～1036）裝的是 gfx103X 專用 PyTorch，不是多架構 ROCm 10（gpu.rs gfx103_family）
 const rx6000 = (gfx) => !!gfx && String(gfx).split(",").every((g) => g.trim().startsWith("gfx103"));
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -161,14 +178,14 @@ function scanFailed(e) {
   if (page === 0) { F("nextBtn").disabled = true; F("navHint").textContent = scanHint; }
 }
 
-async function loadScan() {
+async function loadScan(wide=false) {
   scan = null;
   scanHint = "正在檢查這台電腦…";
   F("sysScreen").textContent = "正在檢查這台電腦…";
   F("sysWarn").innerHTML = "";
   if (page === 0) { F("nextBtn").disabled = true; F("navHint").textContent = scanHint; }
   try {
-    scan = await api("/api/setup/scan", { timeout: 240000 }); // 會掃每顆硬碟找舊的安裝，硬碟大時可能很久（最多等 4 分鐘）
+    scan = await api("/api/setup/scan"+(wide?"?scope=all":""), {timeout:wide?240000:70000});
   } catch (e) {
     return scanFailed(e);
   }
@@ -222,11 +239,19 @@ async function loadScan() {
   if (!scan.vcredist.ok) warn.push("這台電腦缺少（或太舊）Visual C++ 執行階段，ComfyUI 少了它會開不起來。安裝時精靈會從微軟官網下載（約 18MB）幫你裝，到時候會跳出系統確認視窗，請按「是」。");
   F("sysWarn").innerHTML = warn.map((w) => `<div class="warnbox">${w.html ?? esc(w)}</div>`).join("");
   presetPicks();
+  F("checkTitle").textContent="電腦與網路";
   F("quickSystem").textContent=[gpus[0]?.name||"未找到可用顯示卡",gpus[0]?.vram_mb?Math.round(gpus[0].vram_mb/1024)+" GB 顯示記憶體":"",scan.lite?.ram?Math.round(scan.lite.ram/2**30)+" GB 記憶體":"",scan.current||scan.data.length?"偵測到已有圖庫":""].filter(Boolean).join("　·　");
   if (page === 0) { F("nextBtn").disabled = false; F("navHint").textContent = ""; } // 檢查完了才能按「下一步」
 }
-// 網路（net.js）：一打開就測一次，連不上的來源先講清楚（大陸使用者要開梯子）
-mountNet(F("netBox"), { autoTest: true });
+// 不在一開頁就連線測速。需要排除問題時再檢測。
+mountNet(F("netBox"), { autoTest:false });
+F("settingsBtn").onclick=()=>{go(0);F("machine").open=true;};
+F("findOld").onclick=async()=>{
+  if(!confirm("搜尋各硬碟上常見位置與三層內的舊安裝？不讀取圖片，也不會移動檔案。"))return;
+  go(0);F("checkTitle").textContent="正在搜尋舊安裝…";
+  await loadScan(true);
+  if(scan)go(1);
+};
 
 // 原設定優先；沒有設定且找到多份資料時，必須自己選，不以圖片數決定。
 function presetPicks() {
@@ -421,6 +446,7 @@ const checkPlaces = debounce(async (seq, request) => {
   }
   if (seq !== checkSeq) return;
   chk = r;
+  pick.conflicts="keep";pick.standardTela=false;
   F("body").classList.remove("autoPlaces");
   renderCheck();
   F("nextBtn").disabled = !placesReady();
@@ -469,9 +495,9 @@ function torchNote(c) {
 }
 
 // 沿用的 ComfyUI 比生圖站測過的版本舊：內建功能可能缺節點
-// 官方免安裝版比生圖站要的新版舊（setup.rs comfy_upgradable）：安裝時會自動升級
+// 可升級的官方免安裝版：只有使用者勾選維護時才在精靈升級。
 const oldNote = (c) => c.comfy.upgrade_to
-  ? `<div class="muted sm">⬆ 開始安裝時會把這份 ComfyUI 從 ${esc(c.comfy.version)} 升級到 ${esc(c.comfy.upgrade_to)}（包含 MiniMax H3 圖片支援；模型、圖片、外掛不動，換掉的檔會備份）</div>`
+  ? `<div class="muted sm">勾選「維護繪圖環境」可把 ComfyUI 從 ${esc(c.comfy.version)} 升級到 ${esc(c.comfy.upgrade_to)}（包含 MiniMax H3 圖片支援；模型、圖片、外掛不動，換掉的檔會備份）</div>`
   : c.comfy.old
   ? `<div class="st-err sm">這份 ComfyUI 是 ${esc(c.comfy.version)} 版，比生圖站測過的 ${esc(c.comfy.min_version)} 舊，有些內建功能會缺節點：建議改選「自動下載」，或先把它更新到新版</div>` : "";
 
@@ -497,13 +523,13 @@ function renderCheck() {
     ["ComfyUI", c.comfy.ok ? `<span class="st-ok">✓ ${esc(c.comfy.version || "可以用")}</span>${c.comfy.portable === false ? `<div class="muted sm">整合包或自己安裝的 ComfyUI（用它自己的 Python 開）</div>` : ""}${c.comfy.external ? `<div class="muted sm">你自己開這份 ComfyUI，生圖站只連過去</div>` : ""}${oldNote(c)}${torchNote(c)}`
       : c.comfy.exists ? `<span class="st-err">✗ 這個資料夾不能用</span><div class="muted sm">${esc(c.comfy.problem || "")}</div>${inner()}`
       : comfyDownload(c)],
-    ["AI 改寫節點", yes(c.node)],
+    ["AI 改寫節點", yes(c.node,"已在","選用本機助手時確認")],
     ["llama.cpp（AI 改寫用）", yes(c.llama, "已經有了", vulkan ? "勾「AI 改寫」會下載 Vulkan 版，約 40MB" : "勾「AI 改寫」會下載約 0.8GB")],
-    ["反推模型", yes(c.tagger, "已經有了", "會下載約 1.2GB")],
+    ["圖片轉標籤", yes(c.tagger,"檔案已在","只有選擇 WD 反推才會下載")],
     isLinux() ? null : ["Visual C++ 執行階段", yes(c.vcredist, "已經有了", "會下載約 18MB 並安裝（會跳出系統確認視窗）")],
     ["影音工作台工具（Node.js、ffmpeg）", yes(c.studio_tools, "已經有了", "勾「影音工作台」會下載約 150MB")],
-    ["ComfyUI 工作流程", yes(!c.workflows_missing, "已經有了", `會放入 ${c.workflows_missing} 個`)],
-    c.loras_bundled ? ["程式附帶的畫風 LoRA", yes(!c.loras_missing, "已經有了", `會放入 ${c.loras_missing} 個`)] : null,
+    ["ComfyUI 工作流程", yes(!c.workflows_missing, "已經有了", `建立或維護環境時補 ${c.workflows_missing} 個`)],
+    c.loras_bundled ? ["程式附帶的畫風 LoRA", yes(!c.loras_missing, "已經有了", `建立或維護環境時補 ${c.loras_missing} 個`)] : null,
     ["Civitai API key", c.data.has_key ? `<span class="st-ok">✓ 已填</span>` : `<span class="muted">沒填（常用 LoRA 有些要它）</span>`],
     ["硬碟可用空間", `資料 ${gb(c.data.free)}・ComfyUI ${gb(c.comfy.free)}`],
   ];
@@ -516,8 +542,8 @@ function renderCheck() {
 
 // ---------------------------------------------------------------- 3. 模型（功能包打勾自選；每一包的內容在 setup.rs 的 PACKS）
 // 已經齊全的包固定打勾、不能取消（取消也不會刪檔）。勾了要「先有」別包的，那包跟著勾；取消一包，靠它的也跟著取消
-const packDone = (p) => p.id !== "moss_cut" && !p.missing.missing && p.tool;
-const wanted = (p) => packDone(p) || pick.packs.has(p.id);
+const packDone = (p) => p.id !== "moss_cut" && !p.missing.missing && p.tool && !p.nodes?.length;
+const wanted = (p) => pick.packs.has(p.id);
 
 
 // Only the server owns model paths. The wizard persists one whitelisted recipe ID.
@@ -577,10 +603,12 @@ function miniPanel(check, picked, lite, reviewing) {
 
 function packLine(p) {
   // 模型檔齊了不代表能畫：ComfyUI 的程式沒有 MOSS 支援時（setup.rs moss_support），卡片上直接講（2026-10-30 有人因此一直重下模型）
+  if(p.reuse && !p.missing.bytes)return '<span class="sm">已有替代底模，可選擇另裝標準版。</span>';
   if (p.id==="moss_cut" && !p.missing.missing) return '<span class="sm">去背權重已在，仍可勾選檢查或補裝受管 Python 的 onnxruntime。</span>';
-  if (p.id==="h3_hq" && packDone(p)) return '<span class="sm">放大權重已在，請到環境健檢確認二次取樣節點。</span>';
+  if (p.id==="h3_hq" && !p.missing.missing) return '<span class="sm">放大權重已在，請到環境健檢確認二次取樣節點。</span>';
   const moss = ["moss","moss_v4"].includes(p.id) && chk.comfy.moss_problem ? `<div class="st-err sm">⚠ ${esc(chk.comfy.moss_problem)}</div>` : "";
-  if (packDone(p)) return moss ? `<span class="st-ok">✓ 模型檔已經有了</span>${moss}` : `<span class="st-ok">✓ 已經有了</span>`;
+  if (p.nodes?.length&&!p.missing.bytes)return "還需節點："+esc(p.nodes.join("、"));
+  if (packDone(p)) return moss ? `<span class="st-ok">✓ 模型檔已經有了</span>${moss}` : `<span class="st-ok">✓ 檔案已在</span>`;
   return packMissing(p) + moss;
 }
 
@@ -596,8 +624,127 @@ function packMissing(p) {
   let s = m.missing ? `缺 ${m.missing} 個模型檔，約 ${gb(bytes)}` : shared ? "✓ 模型檔已齊" : `工具尚需約 ${gb(bytes)}`;
   if (shared) s += `<br>${m.missing ? "另需" : "只需"}補裝或更新共用 llama.cpp（安裝約 ${gb(m.tool_bytes)}，多包合計一次）`;
   // Civitai 那段另外包一層：英文介面一段一段查字典比較準
-  if (m.civitai) s += `<span>${(chk.data.has_key || F("wizCivitaiKey").value.trim()) ? `（其中 ${m.civitai} 個來自 Civitai）` : `（其中 ${m.civitai} 個來自 Civitai，要先填 API key）`}</span>`;
+  if (m.civitai) s += `<span>${(chk.data.has_key || F("wizCivitaiKey").value.trim()) ? `（其中 ${m.civitai} 個來自 Civitai）` : `（其中 ${m.civitai} 個來自 Civitai，部分需登入）`}</span>`;
   return s;
+}
+
+// 路由、兩種選單與確認頁共用同一份清單。自動加的相依會跟著主項移除。
+const autoRequirements=new Set();
+const variants=[["lite_anima","anima"],["lite_krea","krea2"],["lite_h3","h3"],["lite_moss9","moss"]];
+function reconcile(){
+  const selected=pick.packs, defs=planPacks(chk);
+  const needed=new Set(defs.filter(p=>selected.has(p.id)&&p.requires).map(p=>p.requires));
+  for(const req of autoRequirements)if(!needed.has(req)){selected.delete(req);autoRequirements.delete(req);}
+  for(const req of needed)if(!selected.has(req)){selected.add(req);autoRequirements.add(req);}
+}
+function togglePack(id, on) {
+  const selected=pick.packs;
+  autoRequirements.delete(id);
+  if(on){
+    const group=variants.find(g=>g.includes(id));
+    if(group)for(const key of group)selected.delete(key);
+    if(id==="lite_qwen"){selected.delete("qwen");selected.delete("qwen_pose");}
+    if(["qwen","qwen_pose"].includes(id))selected.delete("lite_qwen");
+    if(["lite_moss4","lite_moss9"].includes(id)){
+      pick.small=id==="lite_moss4";selected.delete(pick.small?"lite_moss9":"lite_moss4");
+    }
+    if(isMini(id))chooseMini(selected,id);
+    else selected.add(id);
+  }else{
+    selected.delete(id);
+    for(const p of planPacks(chk))if(p.requires===id)selected.delete(p.id);
+  }
+  routeProblem="";
+  reconcile();
+  renderModels();
+}
+
+function changeEnvironment(){
+  const prefs=scan?.prefs||{}, q=chosen();
+  return q.gpu!==(prefs.gpu||"auto")||q.amd_gfx!==(prefs.amd_gfx||"")||q.python!==(prefs.python||"")||q.external!==!!prefs.external;
+}
+function existingStation(){
+  return chk.comfy.ok && samePath(chk.comfy.path,scan?.current?.comfy_dir)&&samePath(chk.data.path,scan?.current?.data_root);
+}
+function conflictConsent(){
+  const local=chk.components?.filter(x=>x.action==="local")||[];
+  if(!pick.maintain||!local.length||pick.conflicts==="keep")return {};
+  if(pick.conflicts==="copy")return {conflicts:"copy"};
+  return pick.conflicts==="update"?{conflicts:"update",approved:Object.fromEntries(local.map(x=>[x.id,x.digest]))}:{};
+}
+// Only the optional Civitai packs need this choice. Keep every other pack intact.
+let anonymousSelection="";
+function civSelection() {
+  return chk.packs.filter(p=>pick.packs.has(p.id)&&p.missing?.civitai)
+    .map(p=>p.id+":"+p.missing.civitai).sort().join("|");
+}
+function civKey() {return !!(chk.data.has_key || F("wizCivitaiKey").value.trim());}
+function setupOptions(plan){
+  const t=chk.packs.find(p=>p.id==="tela");
+  const want=pick.packs.has("tela");
+  const box=F("selectionOptions");
+  const a=t?.alternative;
+  const tags=[];
+  if(plan.civ){
+    const hasKey=civKey(), group=civSelection();
+    if(group!==anonymousSelection || hasKey)anonymousSelection="";
+    const consent=!hasKey&&review?'<label class="check"><input type="checkbox" id="tryAnonymous" '+(anonymousSelection?"checked":"")+'>先試免登入下載，受限檔案稍後再補</label>':"";
+    tags.push(`<div class="warnbox"><b>${plan.civ} 個選配檔案來自 Civitai</b>
+      <p>${hasKey?"使用已提供的金鑰，部分檔案仍需作者授權。":"部分檔案需要登入或作者授權，沒有備援來源。略過這些常用 LoRA 不影響主模型和加速包。"} </p>
+      ${consent}<div class="row wrap"><button type="button" id="omitCiv">略過 Civitai 選配包</button><button type="button" id="authEdit">設定金鑰</button></div></div>`);
+  }else anonymousSelection="";
+  if(want && a)tags.push(`<div class="note"><b>找到本機 Tela 底模</b>
+    <p class="path" translate="no">${esc(a.name)}</p><p>沿用本機版本，進入影片頁後確認相容性。</p>
+    <label class="check"><input type="checkbox" id="standardTela" ${pick.standardTela?"checked":""}>另裝標準底模（${gb(a.bytes)}）</label></div>`);
+  if(want)tags.push('<p class="muted sm">Tela 使用 BUSL-1.1 授權。下載前請確認 MiniMax H3 社群授權與使用條件。</p>');
+  if(pick.packs.has("h3_hq"))tags.push('<p class="note">這裡只裝 H3 放大權重，還需要在環境健檢確認放大節點。</p>');
+  const local=chk.components?.filter(x=>x.action==="local")||[];
+  if(pick.maintain && local.length){
+    tags.push(`<div class="note conflicts"><b>有 ${local.length} 個檔案和隨附版本不同</b>
+    <details><summary>查看本機修改</summary>${local.map(x=>'<div class="path" translate="no">'+esc(x.id)+'</div>').join("")}</details>
+    <label>處理方式 <select id="chooseConflict">
+      <option value="keep">保留本機版</option>
+      <option value="copy">保留本機版，另存新版</option>
+      <option value="update">備份後換成隨附版</option>
+    </select></label><p class="sm">${pick.conflicts==="update"?"舊版會備份到 ComfyUI 的「待刪除」。確認後才更新，Git 目錄、連結和模型不動。":pick.conflicts==="copy"?"另存到 ComfyUI 的「繪匣新版附檔」，不會自動載入。":"不覆蓋自己編輯過的檔案。"}</p></div>`);
+  }
+  box.innerHTML=tags.join("");
+  if(F("chooseConflict")){
+    F("chooseConflict").value=pick.conflicts||"keep";
+    F("chooseConflict").onchange=e=>{pick.conflicts=e.target.value;renderModels();F("chooseConflict")?.focus({preventScroll:true});};
+  }
+  box.hidden=!tags.length;
+  if(F("standardTela"))F("standardTela").onchange=e=>{pick.standardTela=e.target.checked;renderModels();};
+  if(F("tryAnonymous"))F("tryAnonymous").onchange=e=>{
+    anonymousSelection=e.target.checked?civSelection():"";updateActions();
+  };
+  if(F("omitCiv"))F("omitCiv").onclick=()=>{
+    for(const p of chk.packs)if(p.missing.civitai && pick.packs.has(p.id)){
+      pick.packs.delete(p.id);
+      if(p.requires)autoRequirements.delete(p.requires);
+    }
+    F("wizCivitaiKey").value="";anonymousSelection="";
+    reconcile();review=false;go(2);
+  };
+  if(F("authEdit"))F("authEdit").onclick=()=>{
+    route(false);review=false;go(2);F("authBox").open=true;F("wizCivitaiKey").focus();
+  };
+}
+
+function filterPacks(){
+  const query=F("findPack").value.toLocaleLowerCase().trim();
+  const selected=F("onlySelected").getAttribute("aria-pressed")==="true";
+  const matches=p=>p && (!selected||pick.packs.has(p.id)) && (!query || [p.label,p.id,p.desc,...(p.assets||p.missing.parts||[]).map(f=>f[0])].join(" ").toLocaleLowerCase().includes(query));
+  for(const legacy of $$("#modelOpts .legacy"))legacy.hidden=selected||!!query;
+  let count=0;
+  for(const r of $$("#modelOpts [data-entry]")){
+    r.hidden=!matches(chk.packs.find(p=>p.id===r.dataset.entry));
+    if(!r.hidden)count++;
+  }
+  for(const g of $$("#modelOpts .packGroup"))g.hidden=!g.querySelector("[data-entry]:not([hidden])");
+  const mini=planPacks(chk).some(p=>isMini(p.id)&&matches(p));
+  F("miniPanel").hidden=guided||review||!miniRecipes(chk).length||!mini;
+  F("noMatch").hidden=count>0||!F("miniPanel").hidden;
 }
 
 function renderModels() {
@@ -605,8 +752,8 @@ function renderModels() {
     <p>${chk.comfy.ok ? "沿用 ComfyUI 與模型" : "下載新的 ComfyUI"}：<span class="path" translate="no">${esc(chk.comfy.path)}</span></p>
     <p class="muted sm">資料留在原位置，下面只補勾選項目缺少的檔案；確認位置後再開始。</p>`;
   F("wizCivitaiSaved").textContent = chk.data.has_key ? "這個資料位置已儲存金鑰；留空即可沿用。" : "尚未儲存 Civitai 金鑰；沒有金鑰也可以繼續安裝其他項目。";
-  F("wizCivitaiKey").oninput = renderModels;
-  const packs = chk.packs.filter(p => !p.id.startsWith("lite_")), basic = chk.basic_packs;
+  F("wizCivitaiKey").oninput=()=>{setupOptions(buildPlan(chk,pick.packs));updateActions()};
+  const packs = chk.packs.filter(p => !p.id.startsWith("lite_")).map(p=>displayPack(p)), basic = chk.basic_packs;
   // 沒有能用的顯示卡：預設全不選，免得白下載好幾十 GB（沿用老手的 ZLUDA／DirectML 版就照常：舊 A 卡靠它們也能畫）
   // 選「用我自己的 ComfyUI」也照常（生圖站不會替它加 --cpu）
   const cpu = chk.variant === "cpu" && !chk.gpu.own && !(chk.comfy.ok && ["zluda", "directml", "rocm", "xpu"].includes(chk.comfy.backend));
@@ -614,10 +761,29 @@ function renderModels() {
   // 只在首次進入時預選；改路徑、返回上頁或切換介面都沿用原選擇。
   const reuse = !!chk.data.valid;
   if (!pick.packs) {
-    const target = [...packs,...miniRecipes(chk)].find(p => p.id === requestedPack);
-    pick.lite = guided && !target;
-    pick.packs = new Set(target ? [target.id, target.requires].filter(Boolean) : pick.lite&&!cpu ? ["lite_anima"] : []);
+    const target = planPacks(chk).find(p=>p.id===requestedPack);
+    autoRequirements.clear();
+    if(target){
+      route(cardIds.has(target.id));
+      pick.packs=new Set([target.id]);
+      if(target.id==="tela"&&location.hash==="#models/tela-standard")pick.standardTela=true;
+      if(target.id.startsWith("lite_moss"))pick.small=target.id==="lite_moss4";
+    } else if(requestedPack){
+      routeProblem=requestedPack==="moss_legacy"
+        ?"PRE1 已停止提供。如需 v4，請選「多人與畫風參考」。未加入任何下載。"
+        :"找不到指定功能，請重新選擇。未加入任何下載。";
+      pick.packs=new Set();
+    } else pick.packs=new Set(guided&&!cpu&&!inMain&&!reuse&&!chk.comfy.ok?["lite_anima"]:[]);
   }
+  reconcile();
+  const managed=chk.comfy.ok && !chosen().external && !chosen().python && !chk.comfy.desktop;
+  if(!managed)pick.maintain=false;
+  F("maintainRow").hidden=!managed;
+  F("maintainNote").textContent=(chk.comfy.upgrade_to?"更新至 ComfyUI "+chk.comfy.upgrade_to+"，":"")+"補節點、範例與相依套件。自訂檔和 Git 管理的節點不覆寫。";
+  F("maintain").checked=!!pick.maintain;
+  F("maintain").onchange=e=>{pick.maintain=e.target.checked;pick.conflicts="keep";renderModels();};
+  F("routeAlert").textContent=routeProblem;
+  F("routeAlert").hidden=!routeProblem;
   pick.lite=guided;
   const repairs = engineRepairs(packs);
   if (repairs.length && !pick.lite) {
@@ -650,11 +816,12 @@ function renderModels() {
       F("locationSummary").append(line);
     }
   }
-  renderStudio(cpu);
-  miniPanel(chk,pick.packs,pick.lite,review);
   const accelOk = !isLinux() && chk.variant==="nvidia" && !chk.gpu.legacy && !pick.external && !pick.python;
   if(!accelOk) pick.triton=false;
+  renderStudio(cpu);
+  miniPanel(chk,pick.packs,pick.lite,review);
   F("accelRow").hidden = !accelOk || (pick.lite && !pick.triton);
+  F("maintainRow").previousElementSibling.hidden=F("accelRow").hidden && F("maintainRow").hidden;
   F("wantTriton").checked = !!pick.triton;
   F("wantTriton").onchange=e=>{pick.triton=e.target.checked;renderModels();};
   F("modelOpts").hidden = !!pick.lite;
@@ -664,27 +831,33 @@ function renderModels() {
     if (!files.length) return "";
     return `<details class="sm" style="margin:0 0 10px 2rem;overflow-wrap:anywhere"><summary>查看待下載的 ${files.length} 個檔案</summary>${files.map(([rel,bytes])=>`<div translate="no">${esc(rel)} · ${gb(bytes)}</div>`).join("")}</details>`;
   };
-  const row = (p) => `<label class="opt"><input type="checkbox" data-pack="${esc(p.id)}"${wanted(p) ? " checked" : ""}${packDone(p) ? " disabled" : ""}>
-    <div><b>${esc(p.label)}</b>${p.requires ? ` <span class="muted sm">要先有：</span><span class="muted sm">${esc(label[p.requires])}</span>` : ""}
-    <div class="muted sm">${esc(p.desc)}</div><div class="sm">${packLine(p)}</div></div></label>${detail(p)}`;
-  F("modelOpts").innerHTML = (cpu ? `<div class="warnbox">這台電腦沒有能用的顯示卡（ComfyUI 會用 CPU 跑）：生圖模型預設全不選，免得白下載好幾十 GB。想試試 CPU 畫圖可以自己勾，畫一張要好幾分鐘。</div>` : "") +
-    ltxNote() + nineNote() +
-    `<div class="lbl">基本版：三種畫風的生圖功能</div>` + packs.filter((p) => basic.includes(p.id)).map(row).join("") +
-    `<div class="lbl" style="margin-top:6px">其他功能與選配</div>` + packs.filter((p) => !basic.includes(p.id) && (!miniRecipes(chk).length || !isMini(p.id))).map(row).join("");
-  if (F("ltxDel")) F("ltxDel").onclick = removeLtx;
-  if (F("nineDel")) F("nineDel").onclick = removeNine;
-  $$("#modelOpts input[data-pack]").forEach((c) => (c.onchange = () => {
-    const id = c.dataset.pack;
-    if (c.checked) {
-      pick.packs.add(id);
-      const req = packs.find((p) => p.id === id).requires;
-      if (req) pick.packs.add(req);
-    } else {
-      pick.packs.delete(id);
-      for (const p of packs) if (p.requires === id) pick.packs.delete(p.id);
-    }
-    renderModels();
-  }));
+  const row=p=>`<div data-entry="${esc(p.id)}"><label class="opt"><input type="checkbox" data-pack="${esc(p.id)}"${wanted(p)?" checked":""}>
+    <div><b>${esc(p.label)}</b>${p.total>0?' <span class="fullSize">整組 '+gb(p.total)+'</span>':""}${p.requires?` <span class="muted sm">需搭配 ${esc(label[p.requires])}</span>`:""}
+    ${p.desc.length>92?"":`<div class="muted sm">${esc(p.desc)}</div>`}<div class="sm">${packLine(p)}</div></div></label>
+    ${p.desc.length>92?`<details class="sm"><summary>用途與需求</summary>${esc(p.desc)}</details>`:""}${detail(p)}</div>`;
+  const group=(title,list)=>list.length?`<section class="packGroup"><h3>${title}</h3>${list.map(row).join("")}</section>`:"";
+  const by=id=>packs.find(p=>p.id===id);
+  const special=["moss_4b","moss_cut","moss_loras","anima_loras","qwen_turbo_lora","qwen_loras"];
+  const film=["tela","h3","h3_hq","studio"];
+  const other=packs.filter(p=>!basic.includes(p.id)&&![...film,...special].includes(p.id)&&(!miniRecipes(chk).length||!isMini(p.id)));
+  F("modelOpts").innerHTML=(cpu?'<div class="warnbox">將使用 CPU 繪圖，產生一張圖片可能要幾分鐘。</div>':"")+
+    group("繪圖與編輯",basic.map(by).filter(Boolean))+
+    group("影片與剪輯",film.map(by).filter(Boolean))+
+    group("助手與其他工具",other)+group("編碼器、畫風與舊作相容",special.map(by).filter(Boolean))+
+    legacyNote("ltx",chk.ltx_leftovers)+legacyNote("9b",chk.nine_b_leftovers);
+  F("findPack").oninput=filterPacks;
+  F("onlySelected").onclick=e=>{
+    const btn=e.currentTarget;
+    btn.setAttribute("aria-pressed",String(btn.getAttribute("aria-pressed")!=="true"));
+    filterPacks();
+  };
+  filterPacks();
+  if (F("ltxDel")) F("ltxDel").onclick = e=>removeLegacy(e.currentTarget,"ltx",chk.ltx_leftovers);
+  if (F("nineDel")) F("nineDel").onclick = e=>removeLegacy(e.currentTarget,"9b",chk.nine_b_leftovers);
+  $$("#modelOpts input[data-pack]").forEach(c=>c.onchange=()=>{
+    togglePack(c.dataset.pack,c.checked);
+    F("modelOpts").querySelector('[data-pack="'+c.dataset.pack+'"]')?.focus({preventScroll:true});
+  });
   // 快速鈕：目前勾的剛好是哪一組就按下去（基本版都裝齊時「基本版」跟「全不選」一樣，只亮前面那顆）
   const ids = packs.filter((p) => !packDone(p)).map((p) => p.id);
   const now = ids.filter((id) => pick.packs.has(id)).sort().join();
@@ -694,6 +867,8 @@ function renderModels() {
   // 「全不選的話…」只在什麼都沒勾時顯示；Civitai 那句只跟自訂清單的 LoRA 有關，量身精簡不顯示
   F("packNote").hidden = !!pick.lite;
   F("packNoteNone").hidden = pick.packs.size > 0;
+  F("packNoteNone").textContent=chk.comfy.ok?"":"只準備環境仍需下載繪圖引擎。";
+  F("packQuick").querySelector('[data-set="none"]').textContent=chk.comfy.ok?"清除選擇":"只準備環境";
   diskWarn();
   renderPlan();
   updateActions();
@@ -702,128 +877,174 @@ function renderModels() {
 function renderStudio(cpu){
   const small=pick.small??(!!scan.lite?.lite||!scan.lite?.vram_mb);
   const chosen=pick.packs;
-  const selected=planPacks(chk).filter(p=>chosen.has(p.id));
-  const cards=F("studioGallery"),summary=F("studioReview");
+  const selected=planPacks(chk).filter(p=>chosen.has(p.id)).map(p=>displayPack(p));
+  const cards=F("studioGallery"),summary=F("studioReview"),plan=buildPlan(chk,chosen);
   F("advancedTools").hidden=guided||review;
   cards.hidden=!guided||review;
   summary.hidden=!review;
   F("toggleRoute").hidden=review;
-  F("toggleRoute").textContent=guided?"進階設定":"回到輕鬆模式";
-  F("purposeTitle").textContent=review?"確認你的創作工具":guided?"想用繪匣做什麼？":"自訂安裝";
-  F("planDetails").open=!guided&&!review;
+  F("toggleRoute").textContent=guided?"自訂安裝":"依用途選擇";
+  F("verifyBtn").hidden=review || !chk.comfy.ok;
+  F("verifyBtn").onclick=beginVerification;
+  F("purposeTitle").textContent=review?"確認安裝內容":guided?"想用繪匣做什麼？":"自訂安裝";
+  F("purposeNote").textContent=review?(chk.data.valid?"沿用現有圖庫，保留作品與設定。":"將建立新圖庫，不搬移舊作品。"):
+    guided?(chk.comfy.ok?"可多選，只補缺少的檔案。想確認現有模型是否完整，請選「檢查檔案」。":"選擇一項或多項，之後隨時可以加裝。點圖片可預覽作品。"):
+    "逐項選擇模型和工具。取消勾選不會移除電腦上的檔案。";
   F("planDetails").hidden=guided&&!review;
-  F("diskWarn").hidden=guided||review;
+  F("diskWarn").hidden=review;
   F("liteOpts").hidden=true;
-  lamp(review?2:guided?1:2);
-  const retained=selected.filter(p=>guided?!p.id.startsWith("lite_")&&!["joy","pe"].includes(p.id):p.id.startsWith("lite_"));
+  const resume=F("continueSetup");
+  F("resumeHere").append(resume);
+  resume.hidden=review||!record?.packs;
+  lamp(review?1:0);
+  const retained=selected.filter(p=>guided?!cardIds.has(p.id)&&!autoRequirements.has(p.id):p.id.startsWith("lite_"));
+  const direct=selected.find(p=>p.id===requestedPack);
+  if(!review&&direct&&!retained.includes(direct))retained.unshift(direct);
+  if(guided&&pick.maintain)retained.push({id:"_maintain",label:"維護繪圖環境"});
+  if(guided&&pick.triton)retained.push({id:"_triton",label:"安裝 Triton 加速套件"});
   const kept=F("keptPacks");
   kept.hidden=!retained.length||review;
-  kept.innerHTML="<b>已保留的選擇</b> "+retained.map(p=>`<button type="button" class="akey sm" data-remove="${esc(p.id)}">${esc(p.label)} ×</button>`).join(" ");
+  kept.innerHTML="<b>已保留的選擇</b> "+retained.map(p=>`<button type="button" data-remove="${esc(p.id)}">${esc(p.label)} ×</button>`).join(" ");
   kept.onclick=e=>{
     const id=e.target.closest("[data-remove]")?.dataset.remove;
-    if(!id)return;
-    chosen.delete(id);for(const p of selected)if(p.requires===id)chosen.delete(p.id);
-    renderModels();
+    if(id==="_maintain"){pick.maintain=false;pick.conflicts="keep";renderModels();}
+    else if(id==="_triton"){pick.triton=false;renderModels();}
+    else if(id)togglePack(id,false);
   };
-  if(guided)cards.after(kept);else F("modelOpts").before(kept);
+  F("resumeHere").after(kept);
   if(!cards.hidden){
-    cards.innerHTML=gallery(chk.packs,chosen,small,gb,esc);
-    if(cpu||scan.lite?.tiny_ram||[...chosen].some(id=>id.startsWith("lite_h3"))&&(!scan.lite?.ram||scan.lite.ram<30*2**30))
-      cards.insertAdjacentHTML("afterbegin",`<div class="warnbox">${cpu?"目前只用處理器繪圖，速度較慢，建議先選動漫與插畫。":"記憶體有限，建議先選輕量工具，影片與大型助手稍後再裝。"}</div>`);
+    cards.innerHTML=gallery(chk.packs.map(p=>displayPack(p)),chosen,small,gb,esc,F("moreTools")?.open);
+    if(cpu||scan.lite?.tiny_ram||[...chosen].some(id=>["lite_h3","tela","pe"].includes(id))&&(!scan.lite?.ram||scan.lite.ram<30*2**30))
+      cards.insertAdjacentHTML("afterbegin",`<div class="warnbox">${cpu?"目前只用處理器繪圖，速度較慢，建議先選動漫插畫。":"記憶體有限，建議先選輕量工具，影片與大型助手稍後再裝。"}</div>`);
     cards.onchange=e=>{
       const t=e.target;
       if(t.type!=="checkbox")return;
-      if(t.id==="mossChoice"){
-        pick.small=t.checked;
-        chosen.delete(t.checked?"lite_moss9":"lite_moss4");
-        chosen.add(t.checked?"lite_moss4":"lite_moss9");
-      }else if(t.checked&&isMini(t.value))chooseMini(chosen,t.value);
-      else if(t.checked)chosen.add(t.value);
-      else chosen.delete(t.value);
-      renderModels();
+      if(t.id==="mossChoice") togglePack(t.checked?"lite_moss4":"lite_moss9",true);
+      else togglePack(t.value,t.checked);
       cards.querySelector(t.id?"#mossChoice":'input[value="'+t.value+'"]')?.focus({preventScroll:true});
     };
   }
+  setupOptions(plan);
+  const options=F("selectionOptions");
   if(review){
-    const plan=buildPlan(chk,chosen);
-    summary.innerHTML=`<div class="receipt"><h3>這次選擇</h3>${selected.map(p=>`<div class="cost"><b>${esc(p.label)}</b><span>${packDone(p)?"已備齊":gb(plan.install.find(x=>x.id===p.id)?.bytes||0)}</span></div>`).join("")||"<p>只安裝環境，不含繪圖模型。</p>"}
-    ${pick.triton?"<p>選配：檢查並補裝 Triton（容量另計）</p>":""}
-    <h3>安裝位置</h3><p>圖庫與設定　${esc(chk.data.path)}</p><p>繪圖引擎　${esc(chk.comfy.path)}</p>
-    ${chk.comfy.upgrade_to?oldNote(chk):selected.some(p=>isMini(p.id))&&chk.comfy.ok&&/^0\.(?:[0-9]|[1-3][0-9]|4[0-4])\./.test(chk.comfy.version||"")?'<div class="warnbox">這份舊版 ComfyUI 可能缺少 MiniMax H3 圖片功能。請用原本的更新工具升級，或變更位置並選自動下載。已裝模型不用重抓。</div>':""}
-    <button type="button" id="editPath" class="akey sm">變更位置</button>
-    <h3>可用空間</h3>${plan.disk.checks.map(([label,need,free])=>`<p>${esc(label)}　需 ${gb(need)} ／ 可用 ${gb(free)}</p><meter min="0" max="${Math.max(1,free||need)}" value="${need}"></meter>`).join("")}
-    <p>共用檔案只計一次，已有的會略過。安裝後會先驗檔，再進入主畫面確認引擎能讀取。</p></div>`;
-    F("editPath").onclick=()=>go(1);
+    renderReview(summary,selected,plan);
+    summary.querySelector(".budget").after(options);
+  }else F("diskWarn").before(options);
+}
+
+function renderReview(summary, selected, plan) {
+  const {disk}=plan;
+  const managed=!chk.comfy.ok||pick.maintain;
+  const details=selected.map(p=>{
+    const cost=plan.install.find(x=>x.id===p.id)?.bytes;
+    const state=p.reuse&&!cost?"沿用本機":packDone(p)?"保留並核對":cost?gb(cost):p.id==="moss_cut"?"檢查相依套件":p.nodes?.length?"補節點":"共用檔案";
+    return `<div class="cost"><b>${esc(p.label)}${autoRequirements.has(p.id)?'<small>必要工具</small>':""}</b><span>${state}</span></div>`;
+  }).join("");
+  const location=(label,path)=>`<div class="dest"><span>${label}</span><span class="path" translate="no">${esc(path)}</span></div>`;
+  const engineVersion=chk.comfy.ok?(pick.maintain&&chk.comfy.upgrade_to||chk.comfy.version):scan?.comfy_download?.version;
+  const changes=plan.extras.filter(s=>!s.startsWith("下載 ComfyUI"));
+  if(chk.comfy.ok && !managed && selected.some(p=>isMini(p.id)) && /^0\.(?:[0-9]|[1-3][0-9]|4[0-4])\./.test(chk.comfy.version||"")){
+    changes.push("舊版 ComfyUI 可能缺少 MiniMax H3 圖片節點。"+(chk.comfy.upgrade_to?"可到自訂安裝勾選維護，升級到 "+chk.comfy.upgrade_to+"。":"請用原本的更新工具升級。"));
   }
+  const warning=disk.short.length?'<div class="warnbox">磁碟空間吃緊，請預留解壓縮空間。</div>':"";
+  summary.innerHTML=`<div class="receipt">
+    <div class="budget">
+      <div><span>預計下載</span><strong>${gb(disk.download)}</strong></div>
+      <div><span>預留空間</span><strong>${gb(disk.total)}</strong></div>
+      <div><span>保留現有模型</span><strong>${plan.keep.size} 個檔案</strong></div>
+    </div>
+    <div class="reviewCols"><div class="section"><h3>這次選擇</h3>
+    ${details||"<p>只準備環境，不下載繪圖模型。</p>"}
+    ${disk.archive?`<div class="cost"><b>繪圖引擎 ComfyUI</b><span>${gb(disk.archive)}</span></div>`:""}
+    ${changes.length?"<ul>"+changes.map(t=>"<li>"+esc(t)+"</li>").join("")+"</ul>":""}
+    ${!managed?'<p class="muted sm">不升級 ComfyUI，也不改寫範例工作流。</p>':""}
+    ${changeEnvironment()?'<p class="warnbox">同時套用剛才選擇的引擎設定。</p>':""}
+    </div><div class="section"><div class="routeHead"><h3>安裝位置</h3><button type="button" id="editPath" class="flat">變更</button></div>
+    ${location("圖庫與設定",chk.data.path)}${location(engineVersion?"繪圖引擎 · ComfyUI "+engineVersion:"繪圖引擎",chk.comfy.path)}
+    ${disk.checks.map(([label,need,free])=>`<p class="drive">${esc(label)}　需 ${gb(need)} ／ ${free==null?"無法取得剩餘空間":"可用 "+gb(free)}</p>
+      ${free==null?"":`<meter min="0" max="${Math.max(1,free)}" value="${need}"></meter>`}`).join("")}
+    ${warning}<p class="muted sm">共用檔案只算一次。容量包含安裝壓縮檔，實際用量可能略有差異。</p>
+    </div></div></div>`;
+  F("editPath").onclick=()=>go(1);
 }
 function blocked(){
   const plan=buildPlan(chk,pick.packs);
-  return plan.blockers[0]|| (plan.disk.short.some(([,need,free])=>need>free)?"空間不足，請變更位置或減少選擇。":"") ||
-    (guided&&!pick.packs.size?"請選一項用途，或到進階設定只裝環境。":"");
+  if(routeProblem)return routeProblem;
+  if(review&&plan.civ&&!civKey()&&(!anonymousSelection||anonymousSelection!==civSelection()))
+    return "請略過 Civitai、設定金鑰或勾選先試免登入下載。";
+  if(plan.blockers.length)return plan.blockers[0];
+  if(plan.disk.short.some(([,need,free])=>need>free))return "空間不足，請變更位置或減少選擇。";
+  if(!pick.packs.size && !pick.triton && !pick.maintain && !changeEnvironment()){
+    if(guided)return "請先選一個用途";
+    if(existingStation())return "請選擇要補裝的功能，或檢查現有檔案";
+  }
+  return "";
 }
 function updateActions(){
   if(page!==2)return;
   const why=blocked(),plan=buildPlan(chk,pick.packs);
   F("navHint").textContent=why;
-  F("totalChoice").textContent=why?"":pick.packs.size+" 項　約 "+gb(plan.disk.total);
+  F("totalChoice").textContent=why?"":(pick.packs.size?"已選 "+pick.packs.size+" 項":"只準備環境")+"　"+(plan.disk.download?"下載約 "+gb(plan.disk.download):"不需下載模型");
+  if(!why&&plan.disk.archive&&pick.packs.size){
+    const engine=document.createElement("span");
+    engine.className="muted";
+    engine.textContent="（含繪圖引擎 "+gb(plan.disk.archive)+"）";
+    F("totalChoice").append(engine);
+  }
   F("nextBtn").disabled=!!why;
-  F("nextBtn").textContent=review?"開始安裝":"確認安裝 →";
-  if(why&&!review){
-    const b=document.createElement("button");b.className="akey sm";b.type="button";b.textContent="調整安裝位置";b.onclick=()=>go(1);
+  F("nextBtn").textContent=review?(plan.disk.download?"開始安裝":pick.maintain||pick.triton||pick.packs.has("moss_cut")?"套用並檢查":"確認並檢查"):"下一步";
+  if(why && (plan.blockers.length||plan.disk.short.length)&&!review){
+    const b=document.createElement("button");b.className="akey sm";b.type="button";b.textContent="調整位置";b.onclick=()=>go(1);
     F("navHint").append(b);
   }
 }
 
-// 每個實體檔與工具只計一次，與後端 missing_in 一致。
+// 每個實體檔與工具只計一次。下載量、解壓後容量與暫存分開列。
+function displayPack(p, standard = !!pick.standardTela) {
+  const alt = p.alternative;
+  if (!alt || standard || !p.missing.parts?.some(([rel])=>rel===alt.rel)) return p;
+  const m=p.missing;
+  return {...p, reuse:alt.name, missing:{...m, missing:Math.max(0,m.missing-1),
+    bytes:Math.max(0,m.bytes-alt.bytes),parts:m.parts.filter(([rel])=>rel!==alt.rel)}};
+}
 function selectedPacks(chk, picked) {
   const seen = new Set();
-  return planPacks(chk).filter(p => picked.has(p.id) && !packDone(p)).map(p => {
-    if (!p.missing.parts) return p;
-    const parts = [...p.missing.parts, [p.id === "studio" ? ":studio" : ":llama", p.missing.tool_bytes]];
-    let bytes = 0;
-    for (const [key, n] of parts) if (n && !seen.has(key)) { seen.add(key); bytes += n; }
-    return {...p, missing:{...p.missing,bytes}};
+  const once = key => !seen.has(key) && !!seen.add(key);
+  return planPacks(chk).filter(p=>picked.has(p.id)).map(p=>displayPack(p)).filter(p=>!packDone(p)).map(p=>{
+    const m=p.missing;
+    if (!m.parts) return p;
+    const parts=m.parts.filter(([k])=>once(k));
+    // 舊版 /check 沒有 tools 時，仍要區別 Tela 與 llama.cpp。
+    const tools=(p.tools || (!m.tool_bytes?[]:[{id:usesLlama(p)?"llama":p.id,label:usesLlama(p)?"llama.cpp":p.label,
+      bytes:m.tool_bytes,expanded:0,volume:usesLlama(p)?"comfy":"data",legacy:true}]))
+      .filter(t=>!t.ready && once("tool/"+t.id));
+    const models=parts.reduce((n,[,size])=>n+size,0);
+    const bytes=models+tools.reduce((n,t)=>n+t.bytes,0);
+    return {...p,tools,models,missing:{...m,parts,bytes}};
   });
 }
 
-// 2026-10-30 LTX-2.3 退場：以前「影片」包下載的檔還在硬碟上就提醒，按了才刪（伺服器自己重新找，只認那三個檔名）
-function ltxNote() {
-  const l = chk?.ltx_leftovers;
-  if (!l?.files?.length) return "";
-  return `<div class="warnbox"><b>舊的 LTX-2.3 影片模型已經不用了</b>：內建影片改成 MiniMax H3（下面的「H3 影片」包）。這台電腦還留著以前下載的 ${l.files.length} 個 LTX 檔，約 ${gb(l.bytes)}：
-    <div class="sm muted" translate="no">${l.files.map(esc).join("<br>")}</div>
-    <button type="button" class="akey sm" id="ltxDel">刪掉這些舊檔（空出 ${gb(l.bytes)}）</button></div>`;
+// 清理與補件分開。操作前再次列出舊檔；後端重新比對，拒絕清理已改變的清單。
+function legacyNote(which, l) {
+  if(!l?.files?.length)return "";
+  const ltx=which==="ltx";
+  return `<details class="legacy note"><summary>${ltx?"舊版 LTX 影片檔案":"舊版 Qwen 9B 檔案"} · ${gb(l.bytes)}</summary>
+    <p>安裝時不會移除。其他程式可能也在使用，確定不再需要才清理。</p>
+    <div class="sm path" translate="no">${l.files.map(esc).join("<br>")}</div>
+    ${l.snapshot?'<button type="button" class="sm" id="'+(ltx?"ltxDel":"nineDel")+'">永久刪除上列檔案…</button>':"<p>無法確認檔案狀態，請重新檢查。</p>"}</details>`;
 }
-async function removeLtx() {
-  const b = F("ltxDel");
-  if (!confirm("確定刪掉舊的 LTX-2.3 影片模型？刪掉的檔不會進資源回收筒。")) return;
-  b.disabled = true;
-  try {
-    const r = await api("/api/setup/ltx_remove", { json: chosen() });
-    if (r.fails?.length) alert(`有幾個檔刪不掉（可能 ComfyUI 正開著它）：\n${r.fails.join("\n")}`);
-    chk = await api("/api/setup/check", { json: chosen() });
-    renderModels();
-  } catch (e) { b.disabled = false; alert(e.message); }
-}
-
-// 2026-12-12 Qwen3.5 9B 退場（使用者：長期有不少負反饋，建議直接刪）：以前下載的 9B 還在就提醒，按了才刪（伺服器只認 setup.rs NINE_B_LEFTOVERS 那幾個檔名）
-function nineNote() {
-  const l = chk?.nine_b_leftovers;
-  if (!l?.files?.length) return "";
-  return `<div class="warnbox"><b>舊的 Qwen3.5 9B 語言模型已經停止提供</b>：AI 改寫、生圖助手、漫畫台改用 Qwen4 35B（「AI 改寫、生圖助手」包）。建議把以前下載的 ${l.files.length} 個 9B 檔刪掉，約 ${gb(l.bytes)}；刪掉後沒有 35B 的話，要先勾那一包下載，或在 API 頁接外部模型。
-    <div class="sm muted" translate="no">${l.files.map(esc).join("<br>")}</div>
-    <button type="button" class="akey sm" id="nineDel">刪掉舊的 9B（空出 ${gb(l.bytes)}）</button></div>`;
-}
-async function removeNine() {
-  const b = F("nineDel");
-  if (!confirm("確定刪掉舊的 Qwen3.5 9B？刪掉的檔不會進資源回收筒。")) return;
-  b.disabled = true;
-  try {
-    const r = await api("/api/setup/ltx_remove", { json: { ...chosen(), which: "9b" } });
-    if (r.fails?.length) alert(`有幾個檔刪不掉（可能 AI 改寫正載著它：先到生成頁關掉 AI 改寫，或關掉繪匣再刪）：\n${r.fails.join("\n")}`);
-    chk = await api("/api/setup/check", { json: chosen() });
-    renderModels();
-  } catch (e) { b.disabled = false; alert(e.message); }
+async function removeLegacy(button, which, l) {
+  if(!l?.snapshot||!confirm("要永久刪除下列檔案嗎？不會進入資源回收筒。\n\n"+l.files.join("\n")))return;
+  const location=chosen(),before=chk;
+  button.disabled=true;
+  try{
+    const r=await api("/api/setup/ltx_remove",{json:{...location,which,snapshot:l.snapshot,confirmed:true}});
+    if(r.fails?.length)alert("部分檔案無法刪除，請確認是否正在使用。\n"+r.fails.join("\n"));
+  }catch(e){alert(e.message)}
+  try{
+    const refreshed=await api("/api/setup/check",{json:location});
+    if(chk===before&&page===2){chk=refreshed;renderModels()}
+  }catch(e){alert(e.message)}
 }
 
 $$("#packQuick [data-set]").forEach((b) => (b.onclick = () => {
@@ -832,23 +1053,22 @@ $$("#packQuick [data-set]").forEach((b) => (b.onclick = () => {
   const s = b.dataset.set;
   if(s==="custom"||s==="lite"){route(s==="lite");pick.lite=guided;renderModels();return}
   pick.lite = false;
-  pick.triton = false;
+  pick.triton = false; pick.maintain=false; routeProblem=""; autoRequirements.clear();
   pick.packs = new Set(s === "full" ? ids : s === "basic" ? chk.basic_packs : s === "anima" ? ["anima"] : []);
   renderModels();
 }));
 
 // 掃描這台電腦已有的模型（model_dirs.rs）：勾選的資料夾加進外部模型清單，再檢查一次「還缺幾個」
-// 第一次進到這頁就自動掃（不用自己按）；之後要再掃按按鈕。
+// 只在使用者按下掃描後執行。
 // 掃描範圍（2026-11-20 網友回報：「它把我整部電腦在掃描要花很久，而我知道我的模型都放在哪」）：整台電腦，或只掃指定的資料夾。
 // 選了什麼記在這台電腦（store），下次開精靈照用；選「只掃指定的資料夾」但還沒加資料夾時不自動掃
-let scanTimer = null, scanned = false, scanRunning = false, scanAll = false;
-let mdScope = store.get("setup_md_scope", "all") === "dirs" ? "dirs" : "all";
+let scanTimer=null, scanRunning=false, scanAll=false;
+let mdScope="dirs";
 const savedDirs = store.get("setup_md_dirs", []);
 let mdDirs = (Array.isArray(savedDirs) ? savedDirs : []).filter((x) => typeof x === "string").reduce(addScanDir, []);
-function autoScan() {
+function showScope() {
   renderScope();
-  if (!scanned) { if (mdScope === "all" || mdDirs.length) F("mdScan").onclick(); }
-  else if (scanRunning) pollScan(); // 掃到一半跑去上一頁又回來：接著顯示進度
+  if(scanRunning)pollScan();
 }
 function saveScope() { store.set("setup_md_scope", mdScope); store.set("setup_md_dirs", mdDirs); }
 function renderScope() {
@@ -885,7 +1105,7 @@ async function stopScan() {
   }
 }
 F("mdScan").onclick = async () => {
-  scanned = true;
+  if(mdScope==="all" && !confirm("要搜尋整台電腦的模型資料夾嗎？這可能需要幾分鐘，可隨時停止。"))return;
   const out = F("mdScanOut");
   out.hidden = false; // 自動掃的時候出錯也要看得到
   if (mdScope === "dirs" && !mdDirs.length) { out.textContent = "先加入要掃的資料夾（可以按「選資料夾…」）。"; return; }
@@ -934,25 +1154,47 @@ async function pollScan() {
 }
 
 // 硬碟需求（純計算）：onPacks 是這次要補的包（已扣掉齊全的）
-function diskPlan(chk, onPacks, lite = false) {
-  const gib = 2 ** 30;
-  // 勾選的包還缺多少：後端已經把 llama.cpp 解開後的大小算進「AI 改寫」、Node.js＋ffmpeg 算進「影音工作台」
-  const on = onPacks;
-  const has = (id) => on.some((p) => p.id === id);
-  // N 卡以外：llama.cpp 是 Vulkan 版（壓縮檔約 33MB）；ComfyUI 的 AMD 版解開約 5.8GB、Intel 版約 5.3GB；
-  // A 卡換 ROCm 10 PyTorch：下載的檔（約 1.1GB 以上）裝完搬到資料的「待刪除」，ComfyUI 那邊多約 0.6GB
-  const v = chk.variant, rocm = chk.rocm10.need ? chk.rocm10.bytes : 0;
-  const dataNeed = (chk.tagger || lite ? 0 : 1.3 * gib) + (chk.llama || !["pe","pe_35b","joy"].some(has) ? 0 : (v === "nvidia" ? 0.8 : 0.04) * gib) // llama.cpp 的壓縮檔
-    + on.filter((p) => p.id === "studio").reduce((a, p) => a + p.missing.bytes, 0) // 影音工具放在資料資料夾
-    + (chk.comfy.ok ? 0 : chk.comfy.download_size) + rocm; // 壓縮檔安裝後搬到資料的「待刪除」
-  const comfyNeed = on.filter((p) => p.id !== "studio").reduce((a, p) => a + p.missing.bytes, 0)
-    + (chk.comfy.ok ? 0 : (v === "amd" ? 5.8 : v === "intel" ? 5.3 : 5.5) * gib) + (rocm ? 0.6 * gib : 0);
-  const drive = (path) => /^[a-z]:/i.exec(path || "")?.[0]?.toUpperCase();
-  const sameDisk = drive(chk.data.path) && drive(chk.data.path) === drive(chk.comfy.path);
-  const checks = sameDisk
-    ? [["資料與 ComfyUI", dataNeed + comfyNeed, chk.data.free]]
-    : [["資料", dataNeed, chk.data.free], ["ComfyUI", comfyNeed, chk.comfy.free]];
-  return { dataNeed, comfyNeed, checks, total: dataNeed + comfyNeed };
+function diskPlan(chk, onPacks) {
+  const gib=2**30, v=chk.variant, fresh=!chk.comfy.ok;
+  const maintain=fresh||!!pick.maintain;
+  const archive=fresh?chk.comfy.download_size||0:0;
+  const rocm=maintain && chk.rocm10?.need ? chk.rocm10.bytes : 0;
+  const vc=maintain && !isLinux() && chk.vcredist===false ? 18e6:0;
+  // 安裝資料夾需另留小檔配置、初次啟動與快取空間。
+  const reserve=isLinux()?8e9:(v==="amd"?5.8:v==="intel"?5.3:chk.gpu?.legacy?5.5:5)*gib;
+  const unpack=fresh?Math.ceil(reserve):0;
+  let dataNeed=archive+rocm+vc,comfyNeed=unpack+(rocm?Math.ceil(.6*gib):0);
+  let download=archive+rocm+vc, telaNeed=0, retained=archive+rocm+vc;
+  for(const p of onPacks){
+    const m=p.missing;
+    download+=m.bytes;
+    if(p.models==null && ["studio","tagger"].includes(p.id))dataNeed+=m.bytes;
+    else comfyNeed+=p.models??m.bytes;
+    for(const t of p.tools||[]){
+      if(t.legacy&&t.volume==="comfy"){
+        comfyNeed+=t.bytes;
+        dataNeed+=(v==="nvidia"?.8:.04)*gib;
+        continue;
+      }
+      dataNeed+=t.bytes;
+      if(t.expanded)retained+=t.bytes;
+      if(t.volume==="comfy")comfyNeed+=t.expanded;
+      else if(t.volume==="tela")telaNeed+=t.expanded;
+      else dataNeed+=t.expanded;
+    }
+  }
+  const drive=path=>/^(?:[a-z]:|\\\\[^\\]+\\[^\\]+)/i.exec(path||"")?.[0]?.toUpperCase();
+  const dataDrive=drive(chk.data.path), comfyDrive=drive(chk.comfy.path);
+  const same=!!dataDrive && dataDrive===comfyDrive;
+  const extraTela=drive(chk.tela_root) && drive(chk.tela_root)!==dataDrive;
+  if(!extraTela){dataNeed+=telaNeed;telaNeed=0;}
+  else if(drive(chk.tela_root)===comfyDrive){comfyNeed+=telaNeed;telaNeed=0;}
+  const total=dataNeed+comfyNeed+telaNeed;
+  const checks=same
+    ? [["資料與 ComfyUI",dataNeed+comfyNeed,chk.data.free]]
+    : [["資料",dataNeed,chk.data.free],["ComfyUI",comfyNeed+archive,chk.comfy.free]];
+  if(telaNeed)checks.push(["Tela",telaNeed,chk.tela_free]);
+  return {dataNeed,comfyNeed,checks:checks.filter(([,n])=>n>0),total,download,retained,final:total-retained,vc,archive,rocm};
 }
 
 function diskWarn() {
@@ -960,8 +1202,8 @@ function diskWarn() {
   const plan = diskPlan(chk, on, [...pick.packs].some(k=>k.startsWith("lite_")));
   const warnings = plan.checks.filter(([, need, free]) => free != null && need > free * 0.95)
     .map(([name, need, free]) => `<div class="warnbox">${name} 所在的硬碟可能不夠：大約需要 ${gb(need)}，只剩 ${gb(free)}。</div>`);
-  F("diskWarn").innerHTML = warnings.join("") || (plan.total
-    ? `<div class="muted sm">這次大約會用掉 ${gb(plan.total)} 的硬碟空間。</div>` : "");
+  F("diskWarn").innerHTML = warnings.join("");
+  F("diskWarn").hidden=review||!warnings.length;
 }
 
 // 安裝計畫（純計算）：這次會裝什麼、跳過什麼、還要下載什麼、有沒有會擋住的問題
@@ -973,39 +1215,149 @@ function buildPlan(chk, picked) {
   const skip = visible.filter((p) => packDone(p)).map((p) => ({ id: p.id, label: p.label }));
   const notInstalled = visible.filter((p) => !packDone(p) && !picked.has(p.id)).map((p) => ({ id: p.id, label: p.label }));
   const extras = [];
+  const maintain=!chk.comfy.ok||!!pick.maintain;
+  const disk=diskPlan(chk,on);
   if (!chk.llama && ["pe","pe_35b","joy"].some(id => picked.has(id))) extras.push("llama.cpp");
-  if (!chk.tagger && !lite) extras.push("反推模型（約 1.2GB）");
-  if (!isLinux() && !chk.vcredist) extras.push("Visual C++ 執行階段");
+  if (!chk.tagger && picked.has("tagger")) extras.push("WD 反推模型");
+  if (disk.vc) extras.push("Visual C++ 執行階段（會跳出 Windows 確認視窗）");
   if (picked.has("studio") && !chk.studio_tools) extras.push("Node.js、ffmpeg");
-  if (chk.workflows_missing > 0) extras.push(`ComfyUI 工作流程 ${chk.workflows_missing} 個`);
+  if (picked.has("tela") && !chk.packs.find(p=>p.id==="tela")?.tool) extras.push("Tela 影片引擎");
   if (!chk.comfy.ok && !chk.comfy.exists) extras.push(`下載 ComfyUI（約 ${gb(chk.comfy.download_size)}）`);
+  if (maintain && chk.comfy.upgrade_to) extras.push("更新 ComfyUI 至 "+chk.comfy.upgrade_to);
+  if (disk.rocm) extras.push("更新 AMD 顯示卡的 PyTorch");
+  if (maintain) {
+    extras.push("隨附節點與工作流程"+(chk.loras_bundled?"、內附 LoRA":"")+(pick.conflicts==="update"?"（本機修改會先備份）":pick.conflicts==="copy"?"（保留本機修改，另存新版）":"（保留自行修改的檔案）"));
+    if (chk.comfy.ok) extras.push("檢查 MOSS 支援和相依套件，備份需替換的舊版");
+  } else {
+    const nodes=new Set(on.flatMap(p=>p.nodes||[]));
+    if(nodes.size)extras.push((chk.comfy.external||pick.python?"需自行確認節點：":"補裝節點：")+[...nodes].join("、"));
+  }
+  if (picked.has("moss_cut") || pick.triton || maintain && on.some(p=>!["studio","tagger","tela","joy","pe","pe_35b","moss_v4","moss_4b","h3_hq"].includes(p.id)&&!p.id.endsWith("_loras")&&p.id!=="qwen_turbo_lora")) {
+    const what=["OpenCV",picked.has("moss_cut")?"onnxruntime":"",pick.triton?"Triton":""].filter(Boolean).join("、");
+    extras.push((chk.comfy.external||pick.python?"外部 Python 需自行確認：":"檢查並補裝 Python 套件（用量另計）：")+what);
+  }
   const blockers = [];
   if (chk.data.selection_problem) blockers.push(chk.data.selection_problem);
   if (chk.comfy.exists && !chk.comfy.ok && chk.comfy.problem) blockers.push(chk.comfy.problem);
-  if ([...picked].some(id => id.includes("moss")) && chk.comfy.moss_problem) blockers.push(chk.comfy.moss_problem);
-  const disk = diskPlan(chk, on, lite);
+  if ([...picked].some(id=>["moss","moss_v4","lite_moss4","lite_moss9"].includes(id))) {
+    if (chk.comfy.moss_problem && !(maintain&&chk.comfy.upgrade_to)) blockers.push(chk.comfy.moss_problem);
+    if (chk.comfy.moss_patch && !maintain) blockers.push("這份舊引擎需要 MOSS 支援。請到自訂安裝勾選「維護繪圖環境」。");
+  }
+  if(on.some(p=>p.missing.no_source?.length)) blockers.push("部分檔案沒有下載來源，請改選其他功能。");
   disk.short = disk.checks.filter(([, need, free]) => free != null && need > free * 0.95);
-  return { install, skip, notInstalled, extras, blockers, disk };
+  const civ=on.reduce((n,p)=>n+(p.missing.civitai||0),0);
+  const files=on.flatMap(p=>p.missing.parts||[]);
+  const tools=on.flatMap(p=>p.tools||[]);
+  const keep=new Map();
+  for(const p of planPacks(chk).filter(p=>picked.has(p.id))){
+    const miss=new Set(p.missing.parts?.map(r=>r[0]));
+    for(const [rel,size] of p.assets||[])if(!miss.has(rel))keep.set(rel,size);
+  }
+  return {install,skip,notInstalled,extras,blockers,disk,files,tools,civ,keep};
 }
 
 function renderPlan() {
-  const plan = buildPlan(chk, pick.packs);
-  const list = (items, fmt) => `<ul>${items.map(fmt).join("")}</ul>`;
-  const sec = [];
-  if (plan.install.length) sec.push(`<div class="lbl">會安裝</div>` + list(plan.install, (p) => `<li>${esc(p.label)}（${p.bytes ? "約 " + gb(p.bytes) : "共用檔案已計入，不另占空間"}）</li>`));
-  if (plan.extras.length) sec.push(`<div class="lbl">其他會下載</div>` + list(plan.extras, (s) => `<li>${esc(s)}</li>`));
-  if (plan.skip.length) sec.push(`<div class="lbl">已經有了（略過）</div>` + list(plan.skip, (p) => `<li>${esc(p.label)}</li>`));
-  if (plan.notInstalled.length) sec.push(`<div class="lbl">這次不裝</div>` + list(plan.notInstalled, (p) => `<li>${esc(p.label)}</li>`));
-  const disk = [];
-  if (plan.disk.total) disk.push(`<div>這次大約會用掉 ${gb(plan.disk.total)} 的硬碟空間。</div>`);
-  for (const [name, need, free] of plan.disk.short) disk.push(`<div class="st-err">${esc(name)} 所在的硬碟可能不夠：大約需要 ${gb(need)}，只剩 ${gb(free)}。</div>`);
-  if (disk.length) sec.push(`<div class="lbl">硬碟</div>` + disk.join(""));
-  if (plan.blockers.length) sec.push(`<div class="lbl">會擋住安裝的問題</div>` + list(plan.blockers, (s) => `<li>${esc(s)}</li>`));
-  const top = plan.blockers.length ? `<div class="st-err">下面的問題要先解決，否則安裝會失敗</div>` : "";
-  F("installPlan").innerHTML = top + (sec.length ? `<div class="lbl">安裝計畫</div>${sec.join("")}` : "");
+  const plan=buildPlan(chk,pick.packs);
+  const items=(arr)=>arr.map(([label,bytes])=>`<div class="cost"><span translate="no">${esc(label)}</span><b>${gb(bytes)}</b></div>`).join("");
+  const parts=[...plan.files,...plan.tools.map(t=>[t.label,t.bytes])];
+  if(plan.disk.archive)parts.push(["ComfyUI",plan.disk.archive]);
+  if(plan.disk.vc)parts.push(["Visual C++",plan.disk.vc]);
+  if(plan.disk.rocm)parts.push(["PyTorch · ROCm",plan.disk.rocm]);
+  const content=[];
+  if(parts.length) content.push(`<h3>需要下載 · ${parts.length} 個檔案</h3>`+items(parts));
+  if(plan.keep.size)content.push(`<h3>保留並核對 · ${plan.keep.size} 個檔案</h3>`+items([...plan.keep]));
+  if(plan.extras.length)content.push("<h3>工具與環境</h3><ul>"+plan.extras.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ul>");
+  if((!chk.comfy.ok||pick.maintain) && chk.components?.length){
+    const note={add:"新增",update:"更新",protected:"保留",local:({copy:"另存",update:"備份後更新"})[pick.conflicts]||"保留"};
+    content.push("<details><summary>隨附檔案 · "+chk.components.length+" 項</summary>"+
+      chk.components.map(x=>'<div class="cost"><span translate="no">'+esc(x.id)+'</span><span>'+note[x.action]+'</span></div>').join("")+"</details>");
+  }
+  if(!chk.comfy.ok||pick.maintain)content.push("<p>範例工作流程：AI 改寫需要 Qwen 2.1 和本機助手；局部重繪請自備原圖與遮罩。Highres Boost 為選配，預設不啟用。</p>");
+  if(plan.disk.retained)content.push(`<p>展開後約 ${gb(plan.disk.final)}，另有約 ${gb(plan.disk.retained)} 的安裝檔，使用後留在資料位置的「待刪除」。</p>`);
+  if(plan.blockers.length)content.push(...plan.blockers.map(b=>`<div class="warnbox">${esc(b)}</div>`));
+  F("installPlan").innerHTML=content.join("")||"<p>沒有新檔案需要下載。</p>";
 }
 
 // ---------------------------------------------------------------- 4. 安裝
+async function backToChoices(){
+  if(!scan || !pick.data){go(0);return;}
+  F("nextBtn").disabled=true;
+  F("prevBtn").disabled=true;
+  try {
+    chk=await api("/api/setup/check",{json:chosen()});
+    if(pick.data==="new"&&chk.data?.valid){
+      pick.data="manual";pick.dataManual=chk.data.path;
+      chk=await api("/api/setup/check",{json:chosen()});
+    }
+    if(!placesReady()){go(1);return;}
+    review=false;go(2);
+  } catch(e){F("navHint").textContent=e.message;}
+  finally{F("prevBtn").disabled=F("nextBtn").disabled=false;if(page===2)updateActions();}
+}
+function beginVerification(){
+  if(!chk?.comfy.ok || !confirm("逐一核對這個位置已安裝的清單檔案。可能需要幾分鐘，不下載、不移動也不刪除檔案。開始檢查？"))return;
+  verifyOnly=true;
+  go(3);
+}
+function offerRepair(st) {
+  for(const item of st.items.filter(i=>i.file&&i.rel)){
+    const row=Array.from(F("items").children).find(r=>r.dataset.key===item.key);
+    if(!row)continue;
+    const box=document.createElement("div");
+    box.className="fileAction row wrap";
+    const copy=document.createElement("button");
+    copy.type="button";copy.textContent="複製原檔位置";
+    copy.onclick=async()=>{
+      try{await navigator.clipboard.writeText(item.file);copy.textContent="已複製";}
+      catch{copy.textContent="請選取上方路徑";}
+    };
+    box.append(copy);
+    const info=document.createElement("details");
+    const text=document.createElement("summary");text.textContent="查看路徑與核對結果";
+    info.className="verificationNote";
+    info.append(text,item.error||item.file);
+    row.append(info);
+    if(item.restore_bytes){
+      const button=document.createElement("button");
+      button.type="button";button.textContent="保留原檔並修復 · "+gb(item.restore_bytes);
+      button.onclick=async()=>{
+        if(!confirm("只修復這個檔案？\n"+item.file+"\n會下載 "+gb(item.restore_bytes)+"。核對成功才換入，原檔在同一資料夾保留為 .bak。請先停止使用這個模型。"))return;
+        button.disabled=true;
+        try{
+          const target=st.request?.data_root?{data_root:st.request.data_root,comfy_dir:st.request.comfy_dir,data_mode:st.request.data_mode}:chosen();
+          await api("/api/setup/run",{json:{...target,only:"restore",rel:item.rel,keep_original:true},timeout:0});
+          verifyOnly=true;
+          go(3,true);
+          F("runTitle").textContent="修復單一檔案";
+          F("runHint").textContent="新檔案核對成功後才會換入，原檔會保留。";
+        }catch(e){F("navHint").textContent=e.message;button.disabled=false;}
+      };
+      box.append(button);
+    }
+    row.insertBefore(box,info);
+  }
+}
+function showVerification(st){
+  F("runPhase").hidden=true;
+  const items=st.items.filter(i=>i.key.startsWith("verify/"));
+  const passed=items.filter(i=>i.status==="verified").length;
+  const invalid=items.filter(i=>i.status==="error");
+  F("runTitle").textContent=st.cancelled?"已停止檢查":st.problems.length||invalid.length?"有檔案需要處理":passed?"檔案檢查完成":"找不到可核對的清單檔案";
+  F("packResults").innerHTML=`<p>通過 ${passed} 個檔案，${invalid.length} 個待處理。沒有更動原檔。</p>`;
+  F("runHint").textContent="只檢查已安裝的標準檔案，不判定自訂權重或節點能否使用。";
+  F("nextBtn").disabled=false;
+  F("nextBtn").textContent="回到功能選擇";
+  F("prevBtn").hidden=true;
+  F("navHint").textContent="";
+  F("itemDetails").open=!!invalid.length;
+  if(st.request?.only==="restore"){
+    const file=st.items.find(i=>i.backup);
+    F("runTitle").textContent=file?"單檔修復完成":st.cancelled?"已取消修復":"未完成修復";
+    F("packResults").textContent=file?"原檔保留在："+file.backup:"尚未換入新檔案。";
+    F("runHint").textContent="其他檔案沒有變更。";
+    F("itemDetails").open=true;
+  }
+}
 async function retryPlan(reviewOnly=false){
   if(checking)return;
   if(!record||!scan){
@@ -1025,7 +1377,9 @@ async function retryPlan(reviewOnly=false){
       result=await api("/api/setup/check",{json:request});
     }
     if(seq!==runSeq)return;
+    autoRequirements.clear();routeProblem="";pick.conflicts="keep";
     Object.assign(pick,restorePlan(request),{triton:request.triton===true});
+    if(request.use_tela && request.use_tela!==result.packs.find(p=>p.id==="tela")?.alternative?.name) reviewOnly=true;
     if(!result.comfy.ok)pick.comfy="new";
     route(!!r.guided);
     chk=result;
@@ -1035,17 +1389,25 @@ async function retryPlan(reviewOnly=false){
       for(const k of unknown)pick.packs.delete(k);
       go(2);F("navHint").textContent="部分功能已改版，請重新確認選擇。";return;
     }
-    if(reviewOnly||blocked()){go(2);return}
+    if(reviewOnly||blocked()){review=!!reviewOnly&&!blocked();go(2);return}
     go(3);
   }catch(e){F("navHint").textContent=e.message}
   finally{checking=false;F("prevBtn").disabled=false;if(page===0||finished&&page===3)F("nextBtn").disabled=false}
 }
 async function startRun(resume=false) {
   finished = false;
-  failedRun = false;
+  failedRun = false; manualRetry=false;
+  F("itemDetails").open=true;
+  F("items").replaceChildren();
+  F("log").textContent="";
+  F("overall").hidden=true;
+  F("runPhase").hidden=false;
+  F("runPhase").textContent="準備中…";
+  F("runHint").textContent=verifyOnly?"逐一核對 SHA-256，原檔不會被改動。":"可暫停，已下載的部分會保留。";
+  F("cancelBtn").textContent=verifyOnly?"停止檢查":"暫停安裝";
   usable = false;
   F("nextBtn").disabled = true;
-  F("nextBtn").textContent = "安裝中…";
+  F("nextBtn").textContent = verifyOnly?"檢查中…":"安裝中…";
   F("cancelBtn").hidden = false;
   F("background").hidden=!tauri?.core;
   F("background").onclick=()=>tauri.core.invoke("hide_window");
@@ -1053,35 +1415,41 @@ async function startRun(resume=false) {
   F("skipBtn").hidden = true;
   F("prevBtn").hidden = true;
   F("navHint").textContent = "";
-  F("runTitle").textContent = "正在準備你的創作工具";
+  F("runTitle").textContent = verifyOnly?"檢查已安裝的檔案":"正在安裝所選功能";
   // 正式畫面裡重新打開、安裝本來就在跑：scan 可能沒有（檢查失敗），不用再送一次，直接接著看進度
   ++runSeq;
   F("packResults").replaceChildren();
   F("problems").replaceChildren();
-  if(!resume&&(!scan||!pick.packs||!chk||blocked())){
+  if(!resume&&!verifyOnly&&(!scan||!pick.packs||!chk||blocked())){
     go(chk&&pick.packs?2:0);return;
   }
   if (scan && !resume) {
     try {
-      const key = F("wizCivitaiKey").value.trim();
-      const plan={...chosen(),packs:[...pick.packs],guided,triton:!!pick.triton};
-      record=plan;
-      await api("/api/setup/run", { json: { ...plan, ...(key ? {civitai_key:key} : {}) },timeout:0 });
-      store.set("installPending",plan);
-      if (key && chk?.data) chk.data.has_key = true;
-      F("wizCivitaiKey").value = "";
+      if(verifyOnly){
+        await api("/api/setup/run",{json:{...chosen(),only:"verify"},timeout:0});
+      }else{
+        const key=buildPlan(chk,pick.packs).civ ? F("wizCivitaiKey").value.trim() : "";
+        const alt=pick.packs.has("tela")&&!pick.standardTela&&chk.packs.find(p=>p.id==="tela")?.alternative;
+        const plan={...chosen(),packs:[...pick.packs],guided,triton:!!pick.triton,
+          maintain:!!pick.maintain,change_environment:changeEnvironment(),...(alt?{use_tela:alt.name}:{})};
+        record=plan;
+        await api("/api/setup/run", { json: { ...plan, ...(pick.maintain?conflictConsent():{}), ...(key ? {civitai_key:key} : {}) },timeout:0 });
+        store.set("installPending",plan);
+        if (key && chk?.data) chk.data.has_key = true;
+        F("wizCivitaiKey").value = "";
+      }
     } catch (e) {
       if (!/已經在安裝/.test(e.message)) {
         F("background").hidden=true;
         // 送不出去（例如路徑填錯）：按鈕換成「重試」，上一步可以回去改
-        F("runTitle").textContent = "安裝還沒完成";
+        F("runTitle").textContent = verifyOnly?"無法開始檢查":"安裝還沒完成";
         F("runPhase").innerHTML = `<span class="r zh">${esc(e.message)}</span>`;
         finished = true;
         failedRun = true;
         F("cancelBtn").hidden = true;
         F("prevBtn").hidden = false;
         F("nextBtn").disabled = false;
-        F("nextBtn").textContent = "重試";
+        F("nextBtn").textContent = verifyOnly?"回到功能選擇":"重試";
         F("navHint").textContent = "沒辦法開始安裝。看一下上面的原因，按「重試」再試一次，或按「上一步」回去改。";
         return;
       }
@@ -1098,7 +1466,7 @@ F("cancelBtn").onclick = async () => {
   catch(e){F("cancelBtn").disabled=false;F("navHint").textContent=e.message}
 };
 
-const STATUS = { wait: "等待", run: "進行中", done: "完成", skip: "已經有了", error: "失敗", stop: "已停止", warn: "要手動處理" };
+const STATUS = { wait:"等待", run:"進行中", done:"完成", existing:"沿用現有", preserved:"保留本機", verified:"核對通過", skip:"已略過", manual:"需確認", error:"失敗", stop:"已停止", warn:"需手動處理" };
 
 // 剩下的時間：「不到 1 分鐘」「15 分鐘」「2 小時 5 分鐘」
 function fmtRate(n) {
@@ -1148,7 +1516,31 @@ function renderItems(items) {
     const amount=it.unit==="%"?it.done+"%":it.total?fmtBytes(it.done)+" / "+fmtBytes(it.total):it.done?fmtBytes(it.done):"…";
     put(".num",active?amount:STATUS[it.status]||it.status);
     put(".hintmsg",active&&it.hint);
-    put(".errmsg",it.error);
+    put(".errmsg",it.file ? "內容或大小與標準版本不同，原檔已保留。" : it.error);
+    const m=it.status==="error"&&it.manual;
+    const previous=row.querySelector(".manual-model");
+    if (!m) previous?.remove();
+    else if (previous?.dataset.path!==m.path) {
+      previous?.remove();
+      const panel=document.createElement("details");
+      panel.className="manual-model";panel.dataset.path=m.path;
+      const summary=document.createElement("summary");
+      summary.textContent="手動補這個檔案";
+      const hint=document.createElement("div");
+      hint.textContent="用下方網址下載同一版本，保留原檔。等安裝停止後，把副本存到指定位置（含 .part），再按「重試」。核對通過才會自動改名；不符會移除暫存副本。分片不能混用其他版本。";
+      panel.append(summary,hint);
+      for (const [label,value] of [["下載網址",m.url],["暫存完整路徑",m.path],["SHA256",m.sha256]]) {
+        const line=document.createElement("div"),copy=document.createElement("button");
+        copy.type="button";copy.className="akey sm";copy.textContent="複製"+label;
+        copy.onclick=async()=>{
+          try { await navigator.clipboard.writeText(value);copy.textContent="已複製"+label; }
+          catch { copy.textContent="請選取右側文字複製"; }
+        };
+        line.append(copy,value);panel.append(line);
+      }
+      panel.append("檔案大小："+m.size+" 位元組");
+      row.append(panel);
+    }
     const route=row.querySelector(".route");
     route.hidden=!(active&&(it.source||it.source_note));
     if(route.hidden)continue;
@@ -1180,40 +1572,85 @@ function renderItems(items) {
   for(const row of old.values())row.remove();
 }
 
+// 只詢問相同站點已經在線的引擎；新安裝、改位置或斷線必須保留「待確認」。
+async function checkLoaded(st){
+  const checks={moss_v4:"moss",moss_cut:"moss",h3_hq:"h3"};
+  if(!inMain||st.cancelled||!scan?.current||!samePath(st.request?.data_root,scan.current.data_root)
+     ||!samePath(st.request?.comfy_dir,scan.current.comfy_dir))return;
+  await Promise.all((st.checked_packs||[]).map(async p=>{
+    if(!checks[p.id]||p.missing?.length)return;
+    try {
+      const r=await api("/api/models/dependencies",{json:{family:checks[p.id],pack:p.id},timeout:5000});
+      if(!Array.isArray(r.issues)||r.issues.some(i=>i.status==="unknown"))return;
+      if(!r.issues.length){
+        if(!p.issues?.length)p.state="loaded";
+        return;
+      }
+      const msg=r.issues.some(i=>i.status==="h3hq")?"缺少 H3 放大節點，請到環境健檢補裝。":
+        r.issues.some(i=>i.status==="version")?"請更新 SnapRef Moss 節點並重開繪圖引擎。":
+        r.issues.some(i=>i.rel==="matting/onnxruntime")?"去背需要 onnxruntime。請在繪圖引擎的 Python 環境補裝。":
+        "目前的引擎尚未載入所需檔案或節點。請先重新啟動引擎，再到環境健檢確認。";
+      p.next=msg;
+      p.state="manual";
+    }catch{ /* 首次安裝或引擎已離線：由主畫面接手。 */ }
+  }));
+}
+
 async function refresh() {
   let st;
   const seq=runSeq;
   try { st = await api("/api/setup/status"); } catch { if(seq===runSeq)F("navHint").textContent="連線中斷，正在重新取得進度…";return; }
   if(seq!==runSeq||page!==3||finished)return;
-  if(st.request)record=st.request;
+  if(["verify","restore"].includes(st.request?.only))verifyOnly=true;
+  else if(st.request)record=st.request;
+  F("itemDetails").hidden=!st.items.length;
+  F("itemSummary").textContent="逐項進度 · "+st.items.filter(i=>["done","verified","existing","preserved"].includes(i.status)).length+" / "+st.items.length;
   if(st.running)F("navHint").textContent="";
   F("runPhase").innerHTML = `<span class="zh">${esc(st.phase || (st.finished?"檢查安裝狀態":"準備下載"))}</span>`;
   renderOverall(st);
   renderItems(st.items);
   F("log").textContent = st.log.join("\n");
-  F("problems").innerHTML = st.problems.map((p) => `<div class="warnbox">${esc(p)}</div>`).join("");
+  F("problems").innerHTML = st.problems.filter(p=>!st.items.some(i=>i.file&&p.startsWith(i.rel+"："))).map((p) => `<div class="warnbox">${esc(p)}</div>`).join("");
   if (st.finished && !st.running) {
     clearInterval(poll);
     finished = true;
     F("cancelBtn").hidden = true;
     F("background").hidden=true;
     F("cancelBtn").disabled = false;
+    offerRepair(st);
+    if(verifyOnly){showVerification(st);return;}
+    F("runPhase").textContent="正在確認引擎能否讀取…";
+    await checkLoaded(st);
+    if(seq!==runSeq||page!==3)return;
+    F("runPhase").hidden=true;
     usable=st.can_enter??!st.problems.some(p=>/暫時不能開始使用/.test(p));
     const results=st.checked_packs||[];
-    const label=id=>(chk && planPacks(chk).find(p=>p.id===id)?.label)||({lite_anima:"動漫與插畫",lite_krea:"美感與攝影",lite_moss4:"MOSS 全能創作 · 4B",lite_moss9:"MOSS 全能創作 · 9B",lite_qwen:"千問改圖",lite_h3image:"進階圖片編輯",lite_h3:"有聲短片",pe:"AI 創作助手",joy:"看圖寫描述"})[id]||id;
-    F("packResults").innerHTML=results.map(p=>`<div class="cost"><b>${esc(label(p.id))}</b><span>${p.missing.length?"尚缺 "+p.missing.length+" 個檔案":"檔案已備齊"}</span></div>`).join("");
-    // 有失敗或被停止：標題、按鈕、說明都講「還沒完成」，主按鈕是「重試」（直接用剛才的選擇再跑一次）
-    failedRun = !usable || !!st.cancelled || st.problems.length > 0 || results.some(p=>p.missing.length);
-    F("skipBtn").textContent="先進圖庫（尚未完成）";
-    F("runTitle").textContent = st.cancelled?"安裝已暫停":failedRun ? "還有項目需要處理" : "安裝完成，接著檢查繪圖引擎";
-    F("nextBtn").disabled = false;
-    F("nextBtn").textContent = failedRun ? (st.cancelled?"繼續安裝":"重試缺件") : "開啟並檢查";
-    F("skipBtn").hidden = !(failedRun && usable);
-    F("prevBtn").hidden = false;
-    F("navHint").textContent = !failedRun ? ""
-      : st.cancelled ? "安裝已經停止。按「重試」會接著安裝，已經下載的部分不會重抓。"
-      : usable ? "尚未備齊的功能可能無法生成。建議先補齊；也可以先進圖庫。"
-      : "有幾項沒裝好，現在還不能開始使用。按「重試」再試一次，或按「上一步」回去改位置。";
+    const unresolved=st.items.filter(i=>["error","warn","manual"].includes(i.status)||i.status==="skip"&&/未就緒|外部 Python|失敗/.test([i.error,i.label].join(" ")));
+    const needsHelp=p=>p.state==="manual"||p.state==="incomplete"||p.missing?.length||p.issues?.length;
+    const label=id=>setupPackTitle(id,chk&&planPacks(chk).find(p=>p.id===id)?.label);
+    F("packResults").innerHTML=results.map(p=>{
+      const state=p.missing?.length?"尚缺 "+p.missing.length+" 個檔案":p.state==="manual"?p.next:needsHelp(p)?"需要處理":p.state==="loaded"?"引擎已辨識":p.state==="checked"?"已核對":p.next||"檔案已備齊，待引擎確認";
+      return `<div class="cost"><b>${esc(label(p.id))}</b><span>${esc(state)}</span></div>`;
+    }).join("");
+    if(!st.problems.length && unresolved.length){
+      F("problems").innerHTML=unresolved.map(i=>`<div class="warnbox">${esc(i.error||i.label)}</div>`).join("");
+    }
+    failedRun=!usable || !!st.cancelled || st.problems.length>0 || !!unresolved.length || results.some(needsHelp);
+    manualRetry=!st.cancelled && (unresolved.length>0||results.some(p=>p.state==="manual")) &&
+      !results.some(p=>p.missing?.length) && unresolved.every(i=>i.status==="manual"||i.status==="warn");
+    F("skipBtn").textContent="先進入繪匣";
+    F("runTitle").textContent=st.cancelled?"安裝已暫停":failedRun?"還有項目需要處理":results.some(p=>!["checked","loaded"].includes(p.state))?"檔案已備齊，待引擎確認":"安裝與檢查完成";
+    F("nextBtn").disabled=false;
+    F("nextBtn").textContent=failedRun?(st.cancelled?"繼續安裝":manualRetry?"調整選項":"重試缺件"):"開啟繪匣";
+    F("skipBtn").hidden=!(failedRun && usable);
+    F("prevBtn").hidden=!failedRun||manualRetry;
+    F("itemDetails").open=failedRun&&!manualRetry;
+    if(manualRetry&&results.some(p=>p.state==="manual")&&!results.some(p=>p.missing?.length)){
+      F("problems").innerHTML=st.problems.filter(msg=>!unresolved.some(i=>i.error===msg)).map(msg=>'<div class="warnbox">'+esc(msg)+'</div>').join("");
+    }
+    F("runHint").textContent=st.cancelled?"完成的檔案已保留。":failedRun?"已完成的項目會保留，不需要全部重裝。":"請在主畫面確認所選功能可用。";
+    F("navHint").textContent=failedRun&&!usable?"繪圖環境尚未準備好。":"";
+    F("body").scrollTop=0;
   }
 }
 
@@ -1237,11 +1674,11 @@ async function finish() {
     try {
       const x = await fetch("/api/state", { cache: "no-store" });
       if (x.ok) {
-        const id=packs.find(k=>k.startsWith("lite_"));
+        const id=packs.includes("moss_v4")?"moss_v4":packs.find(k=>k.startsWith("lite_"));
         const recipe=chk && miniRecipes(chk).find(x=>packs.includes(x.id));
         if(!failedRun && recipe && !id && !store.get("form",{}).model)
           store.set("miniStarter",recipe.assets.map(([path])=>path.split("/").pop()));
-        if (!failedRun && (id || (pick.packs?.has("moss_4b") && !pick.packs.has("moss")))) store.set("starter", id || "lite_moss4");
+        if(!failedRun && id && !store.get("form",{}).model && !chk?.data?.valid)store.set("starter",id);
         location.href = "/"; return;
       }
     } catch { /* 伺服器還在切換 */ }
@@ -1253,7 +1690,7 @@ async function finish() {
 function start() {
   return loadScan().then(async () => {
     const st = await api("/api/setup/status").catch(() => null);
-    const saved=st?.request||st?.pending||(!st?.finished?store.get("installPending",null):null);
+    const saved=(st?.request?.packs?st.request:null)||st?.pending||(!st?.finished?store.get("installPending",null):null);
     if(saved?.data_root&&saved?.comfy_dir&&Array.isArray(saved.packs)){
       record=saved;
       F("continueSetup").hidden=false;
@@ -1261,12 +1698,16 @@ function start() {
       F("continueSetup").onclick=()=>retryPlan(true);
     }
     if(st?.running){
-      if(st.request)record=st.request;
+      if(["verify","restore"].includes(st.request?.only))verifyOnly=true;
+      else if(st.request)record=st.request;
       else if("request" in st)record=null;
       go(3,true);
     } else if(location.hash==="#resume"&&record&&scan){
       await retryPlan(true);
-    } else if (jumpModels && scan) {
+    } else if (scan && (jumpModels || autoStart)) {
+      autoStart=false;
+      if (!pick.data || pick.data==="manual" || pick.comfy==="manual") {jumpModels=false;go(1);return;}
+      autoPlaces=true;
       go(1);
     }
   });

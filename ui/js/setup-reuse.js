@@ -18,9 +18,9 @@ export function addScanDir(list, raw) {
   const p = cleanPath(raw);
   return !p || list.some(x => samePath(x, p)) ? list : [...list, p];
 }
-// 送給 /api/setup/model_scan 的掃描範圍：整台電腦＝不給 roots
+// 送給 /api/setup/model_scan 的掃描範圍：全機須在介面明選並確認
 export function scanRequest(scope, dirs) {
-  return scope === "dirs" ? { roots: dirs.map(cleanPath).filter(Boolean) } : {};
+  return scope === "dirs" ? { roots: dirs.map(cleanPath).filter(Boolean) } : {all:true};
 }
 
 export function locationRequest(pick) {

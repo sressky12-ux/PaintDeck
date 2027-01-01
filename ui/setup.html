@@ -6,104 +6,19 @@
 <title>繪匣 PaintDeck：安裝與修復</title>
 <link rel="stylesheet" href="/static/css/fonts.css">
 <link rel="stylesheet" href="/static/css/app.css">
-<style>
-  /* 精靈專用：左邊步驟燈、右邊內容 */
-  .wiz { display: grid; grid-template-columns: 210px 1fr; grid-template-rows: minmax(0, 1fr); gap: 12px; min-height: 0; }
-  .steps { display: flex; flex-direction: column; gap: 10px; padding: 26px 12px 12px; }
-  .step { display: grid; grid-template-columns: 26px 1fr; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 6px; background: var(--case); color: var(--label-dim);
-    box-shadow: 0 2px 0 var(--case-lo); font-weight: 700; }
-  .step .n { font: 20px/1 var(--f-vfd); color: var(--label-dim); }
-  .step.on { color: var(--label); background: var(--key); box-shadow: 0 3px 0 var(--key-side), inset 0 1px 0 rgba(255,255,255,.5); }
-  .step.on .n { color: var(--acc); }
-  .step.done .n { color: var(--ok); }
-  .main { display: grid; grid-template-rows: 1fr auto; min-height: 0; padding: 0; }
-  .body { overflow-y: auto; padding: 24px 22px 18px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-  .body h2 { margin: 0; font: 900 20px/1.3 var(--f-ui); text-wrap: balance; }
-  .body p { margin: 0; max-width: 70ch; }
-  .wnav { display: flex; gap: 10px; align-items: center; padding: 12px 18px 14px; border-top: 1px solid var(--groove); }
-  .screen { background: var(--screen); border-radius: 6px; padding: 10px 12px; color: var(--ph-green); font: 18px/1.35 var(--f-vfd);
-    box-shadow: inset 0 2px 5px rgba(0,0,0,.8), 0 1px 0 var(--case-hi); overflow-x: auto; }
-  .screen .a { color: var(--ph-amber); } .screen .r { color: var(--ph-red); }
-  .screen .zh, .zh { font-family: var(--f-ui); font-size: 13px; }
-  .opts { display: flex; flex-direction: column; gap: 8px; }
-  .opt { display: grid; grid-template-columns: 22px 1fr; gap: 6px 10px; align-items: start; padding: 10px 12px; border-radius: 8px; background: var(--case); cursor: pointer;
-    box-shadow: 0 2px 0 var(--case-lo); font-weight: 400; }
-  .opt:has(input:checked) { outline: 2px solid var(--acc); outline-offset: -2px; }
-  .opt input[type=radio], .opt input[type=checkbox] { margin: 3px 0 0; accent-color: var(--acc); width: 16px; height: 16px; }
-  /* 卡片本身就是選取範圍：勾選框用一般方框，不用全站的撥桿（撥桿被壓成 16px 會變形、看不出開關） */
-  .opt input[type=checkbox] { appearance: auto; background: none; box-shadow: none; border-radius: 3px; }
-  .opt input[type=checkbox]::before, .opt input[type=checkbox]::after { content: none; }
-  #packQuick .akey.on { background: var(--key-dark); color: var(--ph-amber); }
-  div:has(> #packQuick) { margin-top: 14px; }
-  #liteOpts, #modelOpts { margin-top: 16px; }
-  #miniPanel { margin-top:16px; padding:14px; border:1px solid var(--line,rgba(140,120,95,.36)); border-radius:12px; overflow-wrap:anywhere; }
-  .miniHead,.miniChoices {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:8px}
-  #miniPanel label {display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
-  #miniPanel select {width:auto;max-width:100%;padding:6px 10px}
-  #miniPanel details {margin-top:8px}
-  #miniPanel [aria-live] {font-size:14px;margin:6px 0 3px}
-  #miniPanel .miniChoices {justify-content:flex-start;gap:10px 24px}
-  input[type=radio] { accent-color: var(--acc); }
-  .opt:has(input:disabled) { cursor: default; opacity: .8; }
-  .opt b { font-weight: 800; }
-  .path { overflow-wrap: anywhere; }
-  .opt .path { font: 12.5px/1.4 var(--f-data); word-break: break-all; }
-  .opt input[type=text] { width: 100%; margin-top: 6px; font-family: var(--f-data); font-size: 12.5px; }
-  .pickrow { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
-  .pickrow input[type=text] { flex: 1; min-width: 0; margin-top: 0; }
-  .pickrow .akey { white-space: nowrap; }
-  .wiz-lang { width: auto; font-size: 12.5px; padding: 3px 6px; }
-  .gpu-sel { width: auto; max-width: 100%; }
-  .items { display: flex; flex-direction: column; gap: 6px; }
-  .it { display: grid; grid-template-columns: 1fr 160px 120px; gap: 10px; align-items: center; padding: 6px 10px; border-radius: 6px; background: var(--case); }
-  .it .name { font: 12.5px/1.35 var(--f-data); word-break: break-all; }
-  .it .bar { height: 8px; border-radius: 4px; background: var(--key-dark); box-shadow: inset 0 1px 2px rgba(0,0,0,.7); overflow: hidden; }
-  .it .bar > i { display: block; height: 100%; width: 0; background: var(--ph-amber); }
-  .it.done .bar > i, .it.skip .bar > i { background: var(--ph-green); width: 100%; }
-  .it.error .bar > i { background: var(--ph-red); width: 100%; }
-  .it.warn .bar > i { background: var(--ph-amber); width: 100%; }
-  .it.warn .errmsg { color: var(--warn); }
-  .it .num { text-align: right; font: 12px/1.2 var(--f-data); font-variant-numeric: tabular-nums; }
-  .it .errmsg { grid-column: 1 / -1; color: var(--err); font-size: 12px; }
-  .it .route:not([hidden]),.route-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .it .route {grid-column:1/-1;color:var(--ph-green);font-size:13px;overflow-wrap:anywhere}
-  .route-actions {margin-left:auto}
-  .it .hintmsg { grid-column: 1 / -1; color: var(--ph-amber); font-size: 12px; }
-  .overall { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--case); }
-  .overall .bar { height: 10px; border-radius: 5px; background: var(--key-dark); box-shadow: inset 0 1px 2px rgba(0,0,0,.7); overflow: hidden; }
-  .overall .bar > i { display: block; height: 100%; width: 0; background: var(--ph-amber); }
-  .log { max-height: 180px; overflow-y: auto; white-space: pre-wrap; font-size: 16px; }
-  .note { border-left: 4px solid var(--stripe-1); padding: 8px 12px; background: var(--case); border-radius: 4px; }
-  .install-plan { border: 1px solid var(--groove); border-radius: 6px; padding: 10px 12px; background: var(--case); display: flex; flex-direction: column; gap: 4px; }
-  .install-plan:empty { display: none; }
-  .install-plan ul { margin: 2px 0 4px; padding-left: 18px; }
-  .install-plan .lbl { margin-top: 2px; }
-  @media (max-width: 760px) { .wiz { grid-template-columns: 1fr; } .steps { flex-direction: row; overflow-x: auto; padding: 18px 10px 8px; } .it { grid-template-columns: 1fr; } }
-#liteOpts .lite-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:8px;margin:10px 0}
-#liteOpts .opt {margin:0;cursor:pointer;align-items:flex-start;min-width:0}
-#liteOpts .opt:has(:checked){outline:2px solid var(--accent,currentColor);outline-offset:-2px}
-#liteOpts .opt:focus-within {outline:2px solid currentColor}
-#liteOpts .opt b,#liteOpts .opt small {display:block}
-#liteOpts .opt small {margin-top:4px;line-height:1.5;font-size:12px;text-wrap:pretty}
-#liteOpts .opt b {font-size:14px}
-#liteOpts .lbl, #liteOpts details {margin-top:12px}
-#liteOpts .opt:has(:checked) .lite-size {font-weight:700}
-#liteOpts .opt {padding:12px}
-#liteOpts .lite-grid .opt input {flex:none}
-#liteOpts .lite-grid .opt span {min-width:0}
-#liteOpts summary {cursor:pointer;overflow-wrap:anywhere}
-#liteOpts li {overflow-wrap:anywhere}
-#liteOpts .lite-size {font-variant-numeric:tabular-nums;margin-top:6px}
-</style>
-<link rel="stylesheet" href="/static/css/aw-aux.css"><script src="/static/js/aw-theme.js"></script><link rel="stylesheet" href="/static/css/aw-studio.css"><link rel="stylesheet" href="/static/css/setup-studio.css"></head>
-<body>
+<link rel="stylesheet" href="/static/css/aw-aux.css">
+<script src="/static/js/aw-theme.js"></script>
+<link rel="stylesheet" href="/static/css/aw-studio.css">
+<link rel="stylesheet" href="/static/css/setup-studio.css">
+</head>
+<body class="setup-deck">
 <div class="unit">
   <header class="unit-head" data-tauri-drag-region>
-    <div class="stripes" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="stripes" data-tauri-drag-region aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="top" data-tauri-drag-region>
-      <div class="badge" data-tauri-drag-region><span data-app="24"></span><b>繪匣 PaintDeck</b><span class="model-no">SETUP</span></div>
-      <div class="vents" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="badge" data-tauri-drag-region><span data-app="24"></span><b>繪匣 PaintDeck</b><span class="model-no">安裝與修復</span></div>
       <span class="grow" data-tauri-drag-region></span>
+      <button id="settingsBtn" class="akey flat" type="button" hidden>電腦與網路</button>
       <select id="wizLang" class="wiz-lang" aria-label="介面語言" translate="no"></select>
       <a class="akey sm" id="backHome" href="/" hidden>回主畫面</a>
       <div class="wctl" id="wctl" hidden><button class="minikey" type="button" data-ic="min" data-win="min" aria-label="最小化"></button><button class="minikey" type="button" data-ic="max" data-win="max" aria-label="最大化"></button><button class="minikey red" type="button" data-ic="power" data-win="close" aria-label="關閉"></button></div>
@@ -111,23 +26,21 @@
   </header>
 
   <div class="wiz">
-    <nav class="panel screws steps" aria-label="步驟">
-      <div class="step on" data-s="0"><span class="n">01</span>檢查電腦</div>
-      <div class="step" data-s="1"><span class="n">02</span>資料與 ComfyUI</div>
-      <div class="step" data-s="2"><span class="n">03</span>生圖模型</div>
-      <div class="step" data-s="3"><span class="n">04</span>安裝</div>
+    <nav class="steps" aria-label="安裝步驟">
+      <div class="step on"><span class="n">1</span>選擇功能</div>
+      <div class="step"><span class="n">2</span>確認內容</div>
+      <div class="step"><span class="n">3</span>安裝</div>
     </nav>
-
     <section class="panel screws main">
       <div class="body" id="body">
         <!-- 1. 檢查電腦 -->
         <div data-page="0">
-          <div class="welcome"><div class="edition">PAINTDECK　 /　 LOCAL STUDIO</div><h2>從第一張畫開始。</h2><p>在自己的電腦上，建立一間創作工作室。</p><button type="button" data-reel="lite_anima">欣賞作品　／　Anima　↗</button></div>
+          <h2 id="checkTitle">正在準備安裝選項…</h2>
           <div id="quickSystem" aria-live="polite">正在檢查電腦…</div>
           <button type="button" hidden id="continueSetup" class="akey"></button>
-          <div class="routes">
-            <button type="button" id="easy" aria-pressed="true"><b>輕鬆開始</b><span>選想做的事，交給繪匣搭配工具。</span></button>
-            <button type="button" id="expert" aria-pressed="false"><b>自訂安裝</b><span>沿用環境、挑選模型，或只安裝工具。</span></button>
+          <div class="settingActions">
+            <button type="button" id="easy" aria-pressed="true">依用途選擇</button>
+            <button type="button" id="expert" aria-pressed="false">自訂安裝</button>
           </div>
           <div id="sysWarn"></div>
           <details id="machine"><summary>查看電腦配置與網路設定</summary>
@@ -143,7 +56,7 @@
 
         <!-- 2. 位置 -->
         <div data-page="1" hidden>
-          <h2>資料和 ComfyUI 要放哪裡？</h2>
+          <div class="routeHead"><h2>圖庫與繪圖引擎</h2><button type="button" id="findOld">搜尋其他舊安裝</button></div>
           <p class="muted">「資料」是圖庫紀錄、設定、預設組、反推模型；生成的圖本身存在 ComfyUI 的 output 資料夾。電腦裡找到舊版生圖站的話，直接沿用就能看到以前的圖。</p>
           <div>
             <div class="lbl" style="margin-bottom:6px">資料</div>
@@ -163,25 +76,30 @@
 
         <!-- 3. 模型 -->
         <div data-page="2" hidden>
-          <div class="routeHead"><h2 id="purposeTitle">選擇創作用途</h2><button type="button" id="toggleRoute" class="akey sm">進階設定</button></div>
+          <div class="routeHead"><h2 id="purposeTitle" tabindex="-1">想用繪匣做什麼？</h2>
+            <div class="row wrap"><button type="button" id="verifyBtn" class="flat">檢查檔案</button><button type="button" id="toggleRoute">自訂安裝</button></div>
+          </div>
+          <div id="purposeNote" class="muted"></div>
+          <div id="routeAlert" hidden class="warnbox" role="alert"></div>
+          <div id="resumeHere"></div>
           <div id="studioGallery" hidden></div>
           <div id="studioReview" hidden></div>
           <div id="advancedTools">
-          <div class="note" id="locationSummary"></div>
-          <p class="muted">模型從官方來源（Hugging Face、GitHub、Civitai）下載到 ComfyUI 的 models 資料夾。已經有的會跳過，網路斷掉之後再按一次會接著下載。</p>
-          <div class="note">
+          <details id="currentPaths"><summary>目前位置與補件建議</summary><div class="note" id="locationSummary"></div></details>
+          <div class="sources"><details class="note" id="authBox">
+            <summary>Civitai 登入設定（選配）</summary>
             <label class="lbl" for="wizCivitaiKey">Civitai API 金鑰（選填）</label>
             <input type="password" id="wizCivitaiKey" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="wizCivitaiHint" style="width:100%;margin-top:6px">
             <div class="muted sm" id="wizCivitaiHint">按「開始安裝」時會先加密儲存，再用來下載模型。留空會沿用既有金鑰。</div>
             <div class="muted sm" id="wizCivitaiSaved" aria-live="polite"></div>
             <a href="https://civitai.com/user/account" target="_blank" rel="noopener">到 Civitai 帳號設定取得 API 金鑰</a>
-          </div>
-          <div class="note">
-            <b>這台電腦已經有模型了？</b>
-            <div class="muted sm">別的 ComfyUI、A1111／Forge 裡已經有的模型可以原地使用，不用再下載一份，也不會搬動檔案。進到這頁會自動掃描；掃每顆硬碟大概要一兩分鐘，硬碟多、檔案多會更久。知道模型放在哪的話，選「只掃指定的資料夾」會快很多。</div>
+          </details>
+          <details class="note" id="scopeBox">
+            <summary>使用其他資料夾的模型</summary>
+            <p class="muted sm">按下掃描後才會尋找模型。加入後直接從原位置讀取，不移動檔案。</p>
             <div class="row gap wrap md-scope" style="margin-top:6px">
-              <label class="check sm"><input type="radio" name="mdScope" value="all" checked> 整台電腦（每顆硬碟）</label>
-              <label class="check sm"><input type="radio" name="mdScope" value="dirs"> 只掃指定的資料夾</label>
+              <label class="check sm"><input type="radio" name="mdScope" value="all"> 整台電腦（每顆硬碟）</label>
+              <label class="check sm"><input type="radio" name="mdScope" value="dirs" checked> 只掃指定的資料夾</label>
             </div>
             <div id="mdDirsBox" hidden>
               <div id="mdDirList" class="md-list"></div>
@@ -190,28 +108,35 @@
             </div>
             <div class="row gap wrap" style="margin-top:6px"><button class="akey sm" id="mdScan" type="button">重新掃描這台電腦已有的模型</button></div>
             <div id="mdScanOut" class="md-scan" hidden></div>
-          </div>
-          <div>
-            <div class="lbl" style="margin-bottom:6px">選擇安裝方式</div>
-            <div class="row gap wrap" id="packQuick"><button class="akey sm" type="button" data-set="lite">量身精簡</button><button class="akey sm" type="button" data-set="custom">自訂</button><button class="akey sm" type="button" data-set="anima">只裝動漫（Anima）</button><button class="akey sm" type="button" data-set="basic">基本版</button><button class="akey sm" type="button" data-set="full">常用功能</button><button class="akey sm" type="button" data-set="none">全不選（先不下載）</button></div>
+          </details></div>
+          <div class="row gap wrap" id="packQuick">
+            <button type="button" data-set="anima">動漫完整版</button>
+            <button type="button" data-set="basic">基本繪圖</button>
+            <button type="button" data-set="full">常用功能</button>
+            <button type="button" data-set="none">清除選擇</button>
           </div>
           <div id="keptPacks" hidden></div><div id="liteOpts" hidden></div>
+          <div class="filterLine"><input id="findPack" type="search" placeholder="找功能、模型或檔名" aria-label="搜尋可安裝的功能"><button id="onlySelected" aria-pressed="false" type="button">只看已選</button></div>
+          <div class="opts" id="modelOpts"></div><p class="muted" id="noMatch" hidden>找不到相符項目。</p>
           <div id="miniPanel" hidden></div>
-          <label id="accelRow" class="opt" hidden><input type="checkbox" id="wantTriton"><span>檢查並補裝 Triton 加速套件（選配）<br><span class="muted sm">只用於相容的 Windows NVIDIA 環境。未勾選不移除現有套件。</span></span></label>
-          <div class="opts" id="modelOpts"></div>
-          <div class="note sm" id="packNote"><span id="packNoteNone">全不選的話，只裝 ComfyUI、節點、反推模型，之後隨時可以回來這頁補勾。</span>常用 LoRA 裡有些需要 Civitai 金鑰；可以在上方先填，也可以之後到「設定」填好，再回來補下載。</div>
-          </div><div id="diskWarn"></div>
-          <details id="planDetails" open><summary>查看安裝明細</summary><div id="installPlan" class="install-plan"></div></details>
+          <h3>環境與加速</h3>
+          <label class="opt" id="maintainRow" hidden><input type="checkbox" id="maintain"><span><b>維護繪圖環境</b><small id="maintainNote"></small></span></label>
+          <label id="accelRow" class="opt" hidden><input type="checkbox" id="wantTriton"><span><b>安裝 Triton 加速套件</b><small>僅限相容的 Windows NVIDIA 環境。不勾選不會移除已安裝的版本。</small></span></label>
+          <div class="note sm" id="packNote"><span id="packNoteNone"></span>已安裝的檔案不會因取消勾選而移除。</div>
+          </div>
+          <div id="selectionOptions"></div>
+          <div id="diskWarn"></div>
+          <details id="planDetails"><summary>查看安裝明細</summary><div id="installPlan" class="install-plan"></div></details>
         </div>
 
         <!-- 4. 安裝 -->
         <div data-page="3" hidden>
           <h2 id="runTitle">準備安裝</h2>
-          <div class="screen" id="runPhase">—</div>
+          <div class="screen" aria-live="polite" id="runPhase">—</div>
           <div class="overall" id="overall" hidden><div class="sm" id="overallText"></div><div class="bar"><i id="overallBar"></i></div></div>
-          <div class="muted sm">安裝期間可關閉螢幕。暫停後再次安裝會略過已有的檔案，支援續傳的來源會接著下載。</div>
+          <div class="muted sm" id="runHint">安裝期間可關閉螢幕。暫停後再次安裝會略過已有的檔案，支援續傳的來源會接著下載。</div>
           <div id="packResults"></div><div id="problems"></div>
-          <div class="items" id="items"></div>
+          <details id="itemDetails" open><summary id="itemSummary">逐項進度</summary><div class="items" id="items"></div></details>
           <details><summary class="sm muted">詳細紀錄</summary><div class="screen log" id="log"></div></details>
         </div>
       </div>

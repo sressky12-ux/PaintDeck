@@ -150,6 +150,6 @@ export function openTakeCompare({ title = "並排比較拍攝版本", items = []
   mask.append(panel);
   applySound();
   document.addEventListener("keydown", onKey);
-  document.body.append(mask);
+  (document.querySelector("dialog.script-desk[open]") || document.body).append(mask);
   return mask;
 }

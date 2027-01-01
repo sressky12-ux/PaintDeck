@@ -114,7 +114,7 @@ test('共用實體模型檔與 studio／llama 工具分開去重，不重複計�
   assert.equal(plan.disk.dataNeed, studioTool + 0.8 * gib);
 });
 
-test('精簡模式不下載 WD 反推模型且不計入 1.3GB 空間，一般模式照常下載', () => {
+test('兩種模式都不預裝 WD 反推，明選時只算缺件容量', () => {
   const c = planHarness();
   const chk = fixture();
   chk.tagger = false;
@@ -129,8 +129,10 @@ test('精簡模式不下載 WD 反推模型且不計入 1.3GB 空間，一般模
   assert.equal(litePlan.disk.comfyNeed, 4 * gib);
 
   const normalPlan = c.buildPlan(chk, new Set(['anima']));
-  assert.equal(normalPlan.extras.includes('反推模型（約 1.2GB）'), true);
-  assert.equal(normalPlan.disk.dataNeed, 1.3 * gib);
+  assert.equal(normalPlan.extras.some(s => s.includes('反推')), false);
+  assert.equal(normalPlan.disk.dataNeed, 0);
+  chk.packs.push(packParts("tagger","WD",[],1260744467,false));
+  assert.equal(c.buildPlan(chk, new Set(["tagger"])).disk.dataNeed,1260744467);
 
   // 精簡 MOSS 一樣要檢查 moss_problem
   chk.comfy.moss_problem = 'MOSS 需要新版 ComfyUI';
@@ -226,4 +228,53 @@ test('MiniMax 自訂配方按路徑計費、保留其他功能、整套切回不
   c.chooseMini(sel,'mmimage_hq');
   assert.deepEqual([...sel],['h3','mmimage','mmimage_hq']);
   c.chooseMini(sel,'');assert.deepEqual([...sel],['h3']);
+});
+
+test("實際工具逐檔去重：兩個助手共用 llama，但不能吃掉 Tela 或影音工具",()=>{
+ const c=planHarness(), chk=fixture();
+ const llama={id:"llama",label:"llama.cpp",bytes:769299696,expanded:1300000000,volume:"comfy",ready:false};
+ const media=[{id:"tools/node",bytes:37618919,expanded:150000000,volume:"data"},{id:"tools/ffmpeg",bytes:114768076,expanded:450000000,volume:"data"}];
+ const tela={id:"tela.bin",label:"Tela",bytes:607675862,expanded:1500000000,volume:"tela"};
+ const make=(id,tools)=>({...packParts(id,id,[],tools.reduce((n,t)=>n+t.bytes,0),false),tools});
+ chk.packs=[make("pe",[llama]),make("joy",[llama]),make("studio",media),make("tela",[tela])];
+ chk.comfy.path="E:\\Engine";
+ const plan=c.buildPlan(chk,new Set(["joy","tela","pe","studio"]));
+ const download=llama.bytes+tela.bytes+37618919+114768076;
+ assert.equal(plan.disk.download,download);
+ assert.equal(plan.tools.length,4);
+ assert.equal(plan.disk.comfyNeed,llama.expanded);
+ assert.equal(plan.disk.dataNeed,download+600000000+tela.expanded);
+ assert.equal(plan.disk.retained,download);
+ assert.equal(plan.disk.final,llama.expanded+tela.expanded+600000000);
+ assert.equal(plan.disk.checks.length,2);
+});
+test("Tela 本機替代品不等於標準檔，明選才算另裝",()=>{
+ const c=planHarness(), chk=fixture();
+ const rel="tela/diffusion_models/eros-v1-int4.safetensors",bytes=11773589696;
+ chk.packs=[{...packParts("tela","Tela",[[rel,bytes]]),alternative:{name:"alternate.safetensors",rel,bytes}}];
+ assert.equal(c.buildPlan(chk,new Set(["tela"])).disk.download,0);
+ c.pick.standardTela=true;
+ assert.equal(c.buildPlan(chk,new Set(["tela"])).disk.download,bytes);
+});
+
+test("分碟要在解壓工作碟和暫存保留碟都容得下壓縮檔，只算一份下載量",()=>{
+ const c=planHarness(),chk=fixture();
+ chk.comfy={path:"E:\\Engine",ok:false,exists:false,free:6*gib,download_size:2*gib};
+ const d=c.buildPlan(chk,new Set()).disk;
+ assert.equal(d.download,2*gib);
+ assert.equal(d.dataNeed,2*gib);
+ assert.equal(d.comfyNeed,5*gib);
+ assert.equal(d.total,7*gib);
+ assert.equal(d.checks[1][1],7*gib);
+ assert.equal(d.short[0][0],"ComfyUI");
+ chk.gpu.legacy=true;
+ assert.equal(c.buildPlan(chk,new Set()).disk.comfyNeed,5.5*gib);
+ c.isLinux=()=>true;
+ assert.equal(c.buildPlan(chk,new Set()).disk.comfyNeed,8e9);
+});
+test("現成資料站沒選任何項目不會帶環境、反推或舊工作流",()=>{
+ const c=planHarness(),chk=fixture();
+ chk.tagger=false;chk.vcredist=false;chk.workflows_missing=3;chk.rocm10={need:true,bytes:9e8};
+ const plan=c.buildPlan(chk,new Set());
+ assert.equal(plan.disk.download,0);assert.equal(plan.disk.total,0);assert.deepEqual(Array.from(plan.extras),[]);
 });

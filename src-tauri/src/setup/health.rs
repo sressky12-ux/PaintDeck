@@ -26,10 +26,7 @@ fn digest(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn check_binary(dir: &Path) -> Result<(), String> {
-    let build = probe_llama(dir);
-    if build == 0 {
-        return Err("無法啟動 llama-server 或讀取版本，請檢查引擎執行檔與相依 DLL".into());
-    }
+    let build = probe_build(dir)?;
     if build < LLAMA_MIN_BUILD {
         return Err(format!(
             "引擎未通過啟動測試（b{build}，至少需要 b{LLAMA_MIN_BUILD}）"
@@ -139,6 +136,27 @@ mod tests {
         }
     }
     #[test]
+    fn probe_retries_only_transient_failures() {
+        let deadline=Instant::now()+std::time::Duration::from_secs(4);
+        let mut calls=0;
+        let got=probe_retries(||{
+            calls+=1;
+            if calls==1 { Err(ProbeError::Busy("sharing violation".into())) } else { Ok(13171) }
+        },deadline);
+        assert_eq!(got,Ok(13171));
+        assert_eq!(calls,2);
+        let fail=probe_retries(||{calls+=1;Err(ProbeError::Stop("DLL".into()))},deadline);
+        assert_eq!(fail.unwrap_err(),"DLL");
+        assert_eq!(calls,3);
+    }
+    #[test]
+    fn stale_cache_cannot_resurrect_missing_executable(){
+        let tmp=tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(LLAMA_BUILD_FILE),"13171").unwrap();
+        assert_eq!(llama_build(tmp.path()),0);
+        assert!(check_binary(tmp.path()).unwrap_err().contains("找不到"));
+    }
+    #[test]
     fn all_bundles_have_pinned_hashes() {
         for (url, _) in LLAMA
             .iter()
@@ -163,7 +181,35 @@ mod tests {
             .collect::<Vec<_>>();
         activate(&files, &bin, &AtomicBool::new(false)).unwrap();
         assert_eq!(probe_llama(&bin), LLAMA_BUILD);
+        fs::write(bin.join(LLAMA_BUILD_FILE),"0").unwrap();
+        assert_eq!(llama_build(&bin), LLAMA_BUILD);
+        for _ in 0..2 {
+            activate(&files,&bin,&AtomicBool::new(false)).unwrap();
+            assert_eq!(probe_llama(&bin),LLAMA_BUILD);
+        }
         fs::remove_dir_all(bin.parent().unwrap()).unwrap();
+    }
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires hash-verified Vulkan package"]
+    fn real_vulkan_and_busy_archive() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir=PathBuf::from(std::env::var_os("PAINTDECK_TEST_ARCHIVES").unwrap());
+        let temp=tempfile::tempdir().unwrap();
+        let file=dir.join(basename(LLAMA_VULKAN[0].0));
+        let package=temp.path().join(file.file_name().unwrap());
+        std::fs::copy(file,&package).unwrap();
+        let bin=temp.path().join("本機助手 with space/bin");
+        activate(std::slice::from_ref(&package),&bin,&AtomicBool::new(false)).unwrap();
+        assert_eq!(probe_llama(&bin),LLAMA_BUILD);
+        let held=fs::OpenOptions::new().read(true).share_mode(0).open(&package).unwrap();
+        let release=std::thread::spawn(move||{
+            std::thread::sleep(std::time::Duration::from_millis(320));drop(held);
+        });
+        let recovered=temp.path().join("retry");
+        unpack_all(&[package],&recovered).unwrap();
+        release.join().unwrap();
+        assert_eq!(probe_llama(&recovered),LLAMA_BUILD);
     }
     #[test]
     fn bad_hash_only_discards_the_bad_archive() {

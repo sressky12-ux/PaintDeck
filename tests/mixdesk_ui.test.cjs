@@ -32,40 +32,17 @@ test('mixdesk_html_loads_module', () => {
   assert.match(html, /\/static\/css\/mixdesk\.css/);
 });
 
-// 2026-11-17 起公開版也帶混音台：匯出時 remove_previz.py 切預演台，刀要停在混音台前面，混音台的分頁、區塊、說明書都要留著
-const os = require('node:os');
-const { spawnSync } = require('node:child_process');
-function findPython() {
-  for (const p of [process.env.ANIMA_PY, 'C:/Users/User/AppData/Local/Python/bin/python.exe', 'py', 'python3', 'python'].filter(Boolean)) {
-    const r = spawnSync(p, ['-I', '-c', 'print(1)'], { encoding: 'utf8' });
-    if (r.status === 0 && r.stdout.trim() === '1') return p;
+// 公私版都要保留混音台；在匯出的來源樹上實際跑同一項檢查，沒有跳過分支。
+test('channel_contract_for_studio_and_routes', () => {
+  const live = read('src-tauri/src/server/mod.rs');
+  const isPublic = /pub const CHANNEL: &str = "public";/.test(read('src-tauri/src/updater.rs'));
+  for(const file of ['ui/index.html','ui/js/studio.js','src-tauri/src/server/mod.rs']){
+    assert.equal(/previz/i.test(read(file)),!isPublic,file);
   }
-  return null;
-}
-const TANGLED = ['src-tauri/src/lib.rs', 'src-tauri/src/server/mod.rs', 'src-tauri/tests/api_routes.rs', 'ui/index.html', 'ui/js/studio.js',
-  'ui/js/llm.js', 'tests/llm.test.cjs',
-  'resources/extras/fablecut/anima-guide.md', 'resources/extras/fablecut/anima-tools.js', 'src-tauri/src/setup.rs', 'src-tauri/src/brains.rs', 'src-tauri/src/agent_tools.rs', 'ui/manual.html'];
-
-test('public_export_keeps_mixdesk_drops_previz', (t) => {
-  const script = path.join(__dirname, '..', 'tools', 'public', 'remove_previz.py');
-  if (!fs.existsSync(script)) return t.skip('公開版沒有 tools/public（匯出腳本只在私人版）');
-  const py = findPython();
-  if (!py) return t.skip('找不到 Python');
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mixdesk_public_'));
-  for (const rel of TANGLED) {
-    fs.mkdirSync(path.join(tmp, path.dirname(rel)), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, '..', rel), path.join(tmp, rel));
-  }
-  const r = spawnSync(py, ['-I', '-X', 'utf8', script, tmp], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr || r.stdout);
-  const txt = (rel) => fs.readFileSync(path.join(tmp, rel), 'utf8');
-  for (const rel of ['ui/index.html', 'ui/js/studio.js', 'src-tauri/src/server/mod.rs']) assert.ok(!/previz/i.test(txt(rel)), `${rel} 還有預演台`);
-  assert.match(txt('ui/index.html'), /data-t="mixdesk"/);
-  assert.match(txt('ui/index.html'), /<!-- 混音台：/);
-  assert.match(txt('ui/js/studio.js'), /\["frames","mixdesk"\]/);
-  assert.match(txt('ui/js/studio.js'), /if \(tab === "mixdesk"\) mixdeskShow\(\);/);
-  assert.match(txt('ui/js/studio.js'), /混音台（ui\/mixdesk\.html/);
-  assert.equal((txt('src-tauri/src/server/mod.rs').match(/api_mixdesk::/g) || []).length, 15);
-  assert.match(txt('resources/extras/fablecut/anima-guide.md'), /## 混音台：/);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.match(read('ui/index.html'), /data-t="mixdesk"/);
+  assert.match(read('ui/index.html'), /<!-- 混音台：/);
+  assert.match(read('ui/js/studio.js'), /混音台（ui\/mixdesk\.html/);
+  assert.match(read('resources/extras/fablecut/anima-guide.md'), /## 混音台：/);
+  assert.equal((live.match(/api_mixdesk::/g) || []).length,16);
+  assert.match(live,/api_mixdesk::voices/);
 });

@@ -54,12 +54,12 @@ pub(super) fn plan_from(body: &Value) -> Result<Plan, String> {
 /// 同時只跑一次掃描：以前按「重試」會再開一次，前一次還在後台跑，兩三次一起搶同一批硬碟，越重試越慢
 static SCAN_LOCK: Mutex<()> = Mutex::new(());
 
-pub(super) async fn api_scan(State(s): S) -> Response {
+pub(super) async fn api_scan(State(s): S, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String,String>>) -> Response {
     let cur = s.config();
     reply(
         tokio::task::spawn_blocking(move || {
             let _one = SCAN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            scan(cur.as_ref())
+            detect::scan_scope(cur.as_ref(), q.get("scope").is_some_and(|v|v=="all"))
         })
             .await
             .unwrap_or(Value::Null),
@@ -98,20 +98,25 @@ pub(super) async fn api_ltx_remove(State(s): S, Json(body): Json<Value>) -> Resp
     if s.busy() {
         return bad("正在安裝，等裝完再刪");
     }
-    let extra = crate::model_dirs::load(&p.data_root.join("data"));
-    // {which:"9b"}＝舊的 Qwen3.5 9B（2026-12-12 起），其他＝舊 LTX
-    let files = if body["which"] == "9b" { leftovers(NINE_B_LEFTOVERS, &p.models(), &extra) } else { ltx_leftovers(&p.models(), &extra) };
-    let (freed, fails) = tokio::task::spawn_blocking(move || remove_ltx(&files)).await.unwrap_or_default();
-    reply(json!({"freed": freed, "fails": fails}))
+    match tokio::task::spawn_blocking(move || {
+        let extra = crate::model_dirs::load(&p.data_root.join("data"));
+        confirmed_cleanup(&body, &p.models(), &extra)
+    }).await {
+        Ok(Ok((freed, fails))) => reply(json!({"freed": freed, "fails": fails})),
+        Ok(Err(e)) => bad(e),
+        Err(_) => bad("清理舊檔時發生錯誤，請重新檢查。"),
+    }
 }
 
 /// 掃描這台電腦已經有的模型（model_dirs.rs）：開始。{roots?: [資料夾…]}＝只掃這些（沒給＝每顆硬碟）
 pub(super) async fn api_model_scan(State(s): S, body: axum::body::Bytes) -> Response {
+    let confirmed = serde_json::from_slice::<Value>(&body).is_ok_and(|v|v["all"] == true);
     let only = match tokio::task::spawn_blocking(move || crate::model_dirs::scan_scope(&body)).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return bad(e),
         Err(e) => return bad(e.to_string()),
     };
+    if only.is_empty() && !confirmed { return bad("請先指定資料夾，或明確選擇掃描整台電腦"); }
     let wants = manifest_wants(&s.res);
     if !crate::model_dirs::scan_start(wants, only) {
         return bad("已經在掃描了");
@@ -302,10 +307,55 @@ pub(super) async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
         Ok(p) => p,
         Err(e) => return bad(e),
     };
+    if body["only"]=="restore" {
+        if body["keep_original"]!=true{return bad("請先確認要保留原檔並修復這一項");}
+        let rel=body["rel"].as_str().unwrap_or_default();
+        let Some(file)=s.with(|r|r.restore.iter().find(|f|f.rel==rel).cloned()) else{return bad("找不到相符的檢查紀錄，請重新檢查");};
+        if !file.valid(&p){return bad("檔案或安裝位置已變更，請重新檢查");}
+        if !s.begin(){return bad("目前已有工作在進行");}
+        s.with(|r|r.request=Some(json!({"only":"restore","rel":rel,"data_root":p.data_root,"comfy_dir":p.comfy_dir})));
+        tokio::spawn(s.clone().run(p,InstallJob::Restore(Box::new(file))));
+        return reply(json!({"ok":true}));
+    }
+    if body["only"] == "verify" {
+        if !s.begin() { return bad("目前已有工作在進行"); }
+        s.with(|r| {
+            r.request=Some(json!({"only":"verify","data_root":p.data_root,"comfy_dir":p.comfy_dir}));
+            r.phase="正在檢查已安裝檔案".into();
+        });
+        tokio::spawn(s.clone().run(p, InstallJob::Verify));
+        return reply(json!({"ok":true}));
+    }
     let packs = match packs_from(&body) {
         Ok(v) => v,
         Err(e) => return bad(e),
     };
+    // 不可把清單遺失或該版未附的功能，解釋成所有檔案都備齊。
+    let listed=manifest(&s.res,"full");
+    for id in packs.iter().filter(|id|!matches!(id.as_str(),"studio"|"tagger"|"other")){
+        let mut mine=listed.iter().filter(|m|in_pack(&m.rel,id)).peekable();
+        if mine.peek().is_none() || mine.any(|m|m.sha256.is_none()||m.url.is_none()||m.size==0){
+            return bad(format!("「{id}」的下載清單不完整，請更新或修復繪匣程式檔。"));
+        }
+    }
+    let uses_civitai=listed.iter().any(|m|m.url.as_deref().is_some_and(|url|url.starts_with("https://civitai.com/")) &&
+        packs.iter().any(|id|in_pack(&m.rel,id)));
+    let use_tela=body["use_tela"].as_str().filter(|s|!s.is_empty()).map(String::from);
+    if use_tela.is_some() && (!packs.iter().any(|id|id=="tela") || use_tela != choices::tela_default(&p)) {
+        return bad("原本的 Tela 模型已變更，請重新確認，不會自動改下載標準模型");
+    }
+    let existing = comfy_layout_with(&p.comfy_dir, &p.opt).is_some();
+    let consent=match managed::Consent::read(&body){Ok(c)=>c,Err(e)=>return bad(e)};
+    let options = choices::Options{
+        consent,
+        maintain:body["maintain"]==true, triton:body["triton"]==true, use_tela,
+    };
+    let same_station=s.config().is_some_and(|c|crate::model_dirs::same(&c.comfy_dir,&p.comfy_dir)
+        && crate::model_dirs::same(&c.data_root,&p.data_root));
+    if same_station && existing && packs.is_empty() && !options.maintain && !options.triton && body["change_environment"]!=true {
+        return bad("沒有要安裝的項目。若要確認現有檔案，請使用「檢查檔案」。");
+    }
+    let save_env=!same_station || !existing || body["change_environment"]==true;
     let validate_root = p.data_root.clone();
     let mode = body["data_mode"].as_str().map(str::to_string);
     if let Err(e) = tokio::task::spawn_blocking(move || reuse::validate_choice(&validate_root, mode.as_deref()))
@@ -315,13 +365,12 @@ pub(super) async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
     let lock = s.settings_lock.get().unwrap_or(&s.local_settings_lock).clone();
     let _settings = lock.lock().await;
     let (comfy_dir, data_root) = (p.comfy_dir.clone(), p.data_root.clone());
-    let triton = body["triton"] == true;
     let request = install_record(&body, &packs);
     let record = request.clone();
     let file = s.config_path.with_file_name("setup-pending.json");
     let chosen = tokio::task::spawn_blocking(move || {
-        save_gpu_choice(&body, &comfy_dir)?;
-        save_install_key(&data_root, &body)?;
+        if save_env { save_gpu_choice(&body, &comfy_dir)?; }
+        if uses_civitai { save_install_key(&data_root, &body)?; }
         save_record(&file, &record).map_err(|e|format!("無法保存安裝清單：{e}"))
     }).await.unwrap_or_else(|_| Err("準備安裝設定失敗".into()));
     if let Err(e) = chosen {
@@ -329,7 +378,7 @@ pub(super) async fn api_run(State(s): S, Json(body): Json<Value>) -> Response {
         return bad(e);
     }
     s.with(|p| p.request = Some(request));
-    tokio::spawn(s.clone().run(p, InstallJob::Packs(packs,triton)));
+    tokio::spawn(s.clone().run(p, InstallJob::Packs(packs,options)));
     reply(json!({"ok": true}))
 }
 
@@ -433,7 +482,7 @@ pub(super) fn comfy_opts_view(cfg: Option<&Config>) -> Value {
 // 只記重試所需的欄位，不能把金鑰或其他請求內容落盤。
 fn install_record(body:&Value, packs:&[String])->Value {
     let mut record = json!({"packs":packs});
-    for k in ["data_root","data_mode","comfy_dir","gpu","amd_gfx","python","external","guided","triton"] {
+    for k in ["data_root","data_mode","comfy_dir","gpu","amd_gfx","python","external","guided","triton","maintain","change_environment","use_tela"] {
         if body[k].is_string() || body[k].is_boolean() { record[k]=body[k].clone(); }
     }
     record
@@ -462,7 +511,7 @@ fn save_record(path:&Path, record:&Value)->std::io::Result<()> {
 
 pub(super) async fn api_status(State(s): S) -> Response {
     let mut state=s.status();
-    if state["running"]!=true && state["request"].is_null() {
+    if state["running"]!=true && !state["request"]["packs"].is_array() {
         if let Some(v)=std::fs::read(s.config_path.with_file_name("setup-pending.json")).ok()
            .and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(|v|v["packs"].is_array()){
             state["pending"]=v;
@@ -498,7 +547,7 @@ pub(super) async fn api_finish(State(s): S) -> Response {
     }
     let status=s.status();
     if status["running"]==true { return bad("安裝尚在進行中"); }
-    if status["finished"]==true && status["request"].is_object() && status["problems"].as_array().is_some_and(Vec::is_empty) {
+    if status["finished"]==true && status["request"]["packs"].is_array() && status["problems"].as_array().is_some_and(Vec::is_empty) {
         if let Err(e)=save_record(&s.config_path.with_file_name("setup-pending.json"),&Value::Null){
             return bad(format!("無法更新安裝紀錄：{e}"));
         }

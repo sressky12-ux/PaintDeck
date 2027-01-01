@@ -4,11 +4,12 @@
 // ③ 正面特寫（鎖臉的固定參考圖）④ 選填：轉身圖走四視圖編輯變裸體版
 // ⑤ 角色設定表（AI 看圖填 → 改 → 鎖定；鎖定的固定文字由後端 charspec.rs 組）⑥ 外觀描述＋反推 tag，存成資產庫的角色（新的或加到現有的）
 // 生成頁四視圖、資產庫角色卡、導演台角色設定卡、圖片動作「做設定圖」都開這一個視窗。資產庫的角色開進來會帶入已有的圖和設定表，缺什麼補什麼。
-import { api, el, toast, openModal, pickFile, uploadFile, store, galleryThumbUrl, galleryImgUrl, dbEpoch } from "./util.js";
+import { api, el, toast, openModal, closeModal, pickFile, uploadFile, store, galleryThumbUrl, galleryImgUrl, dbEpoch } from "./util.js";
 import { pickFromGallery } from "./gallery.js";
 import { app } from "./state.js";
 import * as gen from "./gen.js";
 import { SHEET_PRESETS } from "./gen.js";
+import { manualGender, genderCode, genderTag, genderLabel, inferredGender, sexField } from "./asset-meta.js";
 
 const F = (id) => document.getElementById(id);
 const KEY = "aw_charsheet";
@@ -22,7 +23,7 @@ const NUDE_M = "把图1中角色身上的衣服全部脱掉，变成全裸，连
   + "背面视角只露出干净的背部与紧实臀部，双腿间不露出任何胯下器官。";
 /** 設定表欄位（跟 src-tauri\src\charspec.rs 的 FIELDS 同順序）：key、中文名、中文範例、英文範例 */
 export const SPEC_FIELDS = [
-  ["sex", "性別", "女性", "female"], ["age", "年齡", "外觀二十出頭", "looks in her early 20s"],
+  ["sex", "性別", "未指定", "unspecified"], ["age", "年齡", "外觀二十出頭", "early twenties"],
   ["hair_style", "髮型", "及腰長直髮", "long straight hair reaching the waist"], ["hair_color", "髮色", "柑橘色頭髮", "orange hair"],
   ["face", "臉型", "鵝蛋臉", "oval face"], ["eyes", "眼睛", "橘色杏眼", "orange almond-shaped eyes"],
   ["skin", "膚色", "白皙膚色", "fair skin"], ["body", "體型", "纖細體型", "slender build"],
@@ -125,7 +126,7 @@ export function takeImage(job, rec) {
 let st = blank();
 let onSaved = null;
 function blank() {
-  return { name: "", sex: "f", text: "", start: null, pick: { turnaround: null, face: null, portrait: null, nude: null }, desc: "", desc_zh: "", tags: "",
+  return { name: "", sex: "", sexEdited: false, text: "", start: null, pick: { turnaround: null, face: null, portrait: null, nude: null }, desc: "", desc_zh: "", tags: "",
     asset_id: null, spec: emptySpec() };
 }
 function persist() {
@@ -133,10 +134,25 @@ function persist() {
   for (const [k,r] of Object.entries(rounds)) if (r) candidates[k]={jobs:[...r.jobs],ids:r.recs.map(x=>x.id)};
   try { localStorage.setItem(KEY, JSON.stringify({...st,epoch:dbEpoch(),candidates})); } catch { /* 私密視窗之類：不記也能用 */ }
 }
+function inferred() {
+  return inferredGender({ spec:st.spec, tags_anima:st.tags.split(/[,，、\n]/) });
+}
+function effectiveSex() { return st.sex || genderCode(inferred()); }
+function updateSexHint() {
+  const select=F("csSex"), g=inferred(), chosen=genderTag(st.sex);
+  select.options[0].textContent=g ? "自動 · "+genderLabel(g) : "未指定";
+  const note=F("csSexNote");
+  note.textContent=chosen && g && chosen!==g ? (st.spec.locked
+    ? "選角與原有資料不符。已鎖定的設定表不會改寫，請先解鎖核對。"
+    : "手選性別優先。請核對設定表與 Anima 標籤。") : "";
+  note.hidden=!note.textContent;
+}
 function restore() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || "null");
     if (s && typeof s === "object") st = { ...blank(), ...s, pick: { ...blank().pick, ...s.pick }, spec: specOf(s.spec) };
+    // 舊草稿的 f 也可能只是當時的預設，不能讓它自動覆蓋既有男角。
+    if (s && !Object.hasOwn(s,"sexEdited") && st.sex==="f") st.sex="";
   } catch { /* 壞掉就從頭 */ }
 }
 
@@ -164,16 +180,17 @@ export async function open(opts = {}) {
     for (const s of STEPS) rounds[s] = undefined;
   }
   openModal("#csModal");
+  F("csModal").querySelector(".cs-box").scrollTop=0;
   if (opts.asset) {
     const a = opts.asset, d = a.data || {};
-    Object.assign(st, { name: a.name || "", asset_id: a.id, desc: d.look_en || "", desc_zh: d.look_zh || "", tags: (d.tags_anima || []).join(", "), spec: specOf(d.spec) });
+    Object.assign(st, { name: a.name || "", asset_id: a.id, sex:genderCode(manualGender(d)), desc: d.look_en || "", desc_zh: d.look_zh || "", tags: (d.tags_anima || []).join(", "), spec: specOf(d.spec) });
     const first = (role) => (d.images || []).find((im) => im.role === role);
     // 已經有的轉身圖、臉部特寫表、正面特寫、裸體版：顯示出來，存的時候不重存（補做缺的那幾樣）
     for (const [k, role] of STEP_ROLE) {
       const im = first(role);
       if (im) st.pick[k] = { file: im.file, url: fileUrl(im.file), from_asset: true };
     }
-    const src = first("src");
+    const src = first("src") || first("portrait") || first("sheet");
     if (src) {
       try {
         const r = await api(`/api/assets/${a.id}/to_input`, { json: { file: src.file } });
@@ -211,7 +228,9 @@ function pic(id, url, empty) {
 
 function paint() {
   F("csName").value = st.name;
+  F("csWorkingOn").textContent = st.name || "新角色";
   F("csSex").value = st.sex;
+  updateSexHint();
   F("csText").value = st.text;
   F("csDesc").value = st.desc;
   F("csDescZh").value = st.desc_zh;
@@ -254,6 +273,21 @@ function paintSpec() {
     t.onchange = () => {
       if (lang === "tags") f.tags = t.value.split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
       else f[lang] = t.value.trim();
+      if (k === "sex") {
+        const typed=genderTag(t.value);
+        if (typed) {
+          st.sex=genderCode(typed); st.sexEdited=true;
+          F("csSex").value=st.sex;
+          const next=sexField(st.sex,f);
+          for (const key of ["zh","en","tags"]) {
+            if (key===lang || (key!=="tags" && f[key] && !genderTag(f[key]))) continue;
+            f[key]=next[key];
+            const other=t.parentElement.querySelectorAll("input")[["zh","en","tags"].indexOf(key)];
+            other.value=key==="tags" ? f[key].join(", ") : f[key];
+          }
+        }
+        updateSexHint();
+      }
       persist();
       F("csSpecLock").disabled = !specFilled(st.spec);
     };
@@ -274,11 +308,13 @@ function paintSpec() {
 
 function readForm() {
   st.name = F("csName").value.trim();
+  F("csWorkingOn").textContent=st.name||"新角色";
   st.sex = F("csSex").value;
   st.text = F("csText").value;
   st.desc = F("csDesc").value;
   st.desc_zh = F("csDescZh").value;
   st.tags = F("csTags").value;
+  updateSexHint();
   persist();
 }
 
@@ -449,11 +485,12 @@ async function drawNude() {
   readForm();
   const target = editTarget(), t = st.pick.turnaround;
   if (!target || !t) return;
+  if (!effectiveSex()) return toast("請先在定稿區選擇角色性別。", "err");
   try {
     const r = await inputOf(t);
     if (!r) return;
     const { mode, refs, size_mode, prompt, ...qp } = qwenParams(base(), target.model, "", r.name, r.width, r.height, target.family);
-    await send("nude", { ...qp, mode: "sheet", prompt: "", init_image: r.name, sheet: { req: nudeReq(st.sex), engine: target.family } }, 2);
+    await send("nude", { ...qp, mode: "sheet", prompt: "", init_image: r.name, sheet: { req: nudeReq(effectiveSex()), engine: target.family } }, 2);
   } catch (e) { toast(e.message, "err"); }
 }
 
@@ -464,9 +501,11 @@ function status(msg, cls = "") {
 
 async function describe() {
   if (!st.start) return;
+  const owner=st, input=st.start.input;
   status("AI 看圖中…（第一次要載入模型）", "run");
   try {
     const r = await api("/api/director/describe", { json: { image: st.start.input } });
+    if (st!==owner || st.start?.input!==input) return;
     st.desc = r.desc || ""; st.desc_zh = r.desc_zh || "";
     persist(); paint(); status("寫好了，可以直接改", "ok");
   } catch (e) { status(e.message, "err"); }
@@ -474,9 +513,11 @@ async function describe() {
 
 async function tags() {
   if (!st.start) return;
+  const owner=st, input=st.start.input;
   status("反推中…", "run");
   try {
     const r = await api("/api/charsheet/tags", { json: { name: st.start.input } });
+    if (st!==owner || st.start?.input!==input) return;
     st.tags = r.tags.join(", ");
     persist(); paint(); status(r.tags.length ? "反推好了（姿勢、背景那些已經拿掉），可以直接改" : "反推沒找到外觀類的 tag", "ok");
   } catch (e) { status(e.message, "err"); }
@@ -488,6 +529,7 @@ async function fillSpec() {
   readForm();
   if (!st.start || st.spec.locked) return;
   if (specFilled(st.spec) && !confirm("AI 會重填整張設定表（蓋掉現在寫的）。繼續？")) return;
+  const source=st, input=st.start.input;
   const btn = F("csSpecGo");
   btn.disabled = true;
   filling = true;
@@ -498,10 +540,13 @@ async function fillSpec() {
       const p = st.pick[k];
       if (p) { try { const r = await inputOf(p); if (r?.name) images.push(r.name); } catch { /* 少一張也能填 */ } }
     }
-    const r = await api("/api/charsheet/spec", { json: { images, name: st.name, sex: st.sex, desc: st.desc, desc_zh: st.desc_zh, tags: st.tags,
+    if (source!==st || input!==st.start?.input) return;
+    const r = await api("/api/charsheet/spec", { json: { images, name: st.name, sex: effectiveSex(), desc: st.desc, desc_zh: st.desc_zh, tags: st.tags,
       brain: F("csSpecBrain").value }, timeout: 0 });
+    if (source!==st || input!==st.start?.input) return;
     if (st.spec.locked) return status("填表期間設定表被鎖定了：AI 填的沒有用上", "err");
     st.spec = specOf({ fields: r.fields, locked: false });
+    if (st.sex) st.spec.fields.sex=sexField(st.sex,st.spec.fields.sex);
     showSpecUnver(r.unverified || []);
     persist(); paint();
     status("填好了：逐格看過、改好，再按「鎖定」", "ok");
@@ -548,7 +593,17 @@ async function save() {
     let id = st.asset_id;
     const old = id ? chars.find((c) => c.id === id) : null;
     // 加到現有角色：data 整包送，所以先帶上舊的（聲音、語言、物件位置）再蓋描述、tag、設定表；圖片、鎖住的設定表後端會保留
+    if (old && list.some(f => old.data.images?.some(im => im.role===f.role))
+        && !confirm("這次會取代「"+old.name+"」中相同用途的第一張圖，舊圖會移到待刪除。要繼續嗎？")) return;
+    if (id && !old) throw new Error("原本的角色不在清單內，請重新開啟工坊再存檔。");
     const data = { ...(old?.data || {}), look_en: st.desc.trim(), look_zh: st.desc_zh.trim(), tags_anima: tagList, spec: st.spec };
+    if (!id || st.sexEdited || st.sex) data.cast_gender=genderTag(st.sex);
+    // 帶著定稿「加到」別人時不能用空白預設洗掉對方的外觀與設定表。
+    if (old && st.appendOnly) {
+      for (const k of ["look_en","look_zh"]) if (!data[k]) data[k]=old.data[k];
+      if (!tagList.length) data.tags_anima=old.data.tags_anima;
+      if (!specFilled(st.spec) || old.data.spec?.locked) data.spec=old.data.spec;
+    }
     // 加到現有角色不改它的名字
     const r = await api("/api/lib", { json: id ? { id, data } : { kind: "char", name: st.name, data } });
     id = r.id;
@@ -564,7 +619,9 @@ async function save() {
     await loadTargets();
     paint();
     STEPS.forEach(paintCands);
-    onSaved?.(id);
+    closeModal("#csModal");
+    if (onSaved) await onSaved(id);
+    else await (await import("./assets.js")).load();
   } catch (e) {
     status(e.message, "err");
   } finally {
@@ -573,6 +630,14 @@ async function save() {
 }
 
 export function init() {
+  F("csJump").onclick=e=>{
+    const b=e.target.closest("[data-step]");
+    if (!b) return;
+    const area=F("csModal").querySelector(".cs-box");
+    const target=area.querySelectorAll(".cs-step")[Number(b.dataset.step)];
+    const bar=F("csJump").parentElement;
+    if (target) area.scrollTop+=target.getBoundingClientRect().top-bar.getBoundingClientRect().bottom-8;
+  };
   F("csTogether").onclick=()=>{single=null;renderCompare();};
   F("csMinus").onclick=()=>setZoom(zoom-.5);
   F("csPlus").onclick=()=>setZoom(zoom+.5);
@@ -585,7 +650,12 @@ export function init() {
     single=single===null?(e.key==="ArrowLeft"?n-1:0):(single+n+(e.key==="ArrowLeft"?-1:1))%n;
     renderCompare();
   };
-  for (const id of ["csName", "csSex", "csText", "csDesc", "csDescZh", "csTags"]) F(id).onchange = readForm;
+  for (const id of ["csName", "csText", "csDesc", "csDescZh", "csTags"]) F(id).onchange = readForm;
+  F("csSex").onchange = () => {
+    readForm(); st.sexEdited=true;
+    if (!st.spec.locked && st.sex && specFilled(st.spec)) st.spec.fields.sex=sexField(st.sex,st.spec.fields.sex);
+    updateSexHint(); persist(); paintSpec();
+  };
   const engSel = F("csEngine");
   if (engSel) {
     engSel.value = store.get("csEngine", store.get("editEngine", "auto"));
@@ -614,11 +684,16 @@ export function init() {
   F("csSave").onclick = save;
   F("csTarget").onchange = async () => {
     const id = Number(F("csTarget").value) || null;
+    const previous=st.asset_id;
     st.asset_id = id;
     const c = chars.find((x) => x.id === id);
     // 選了現有角色、還沒有定稿：拿那個角色的原圖當定稿
     if (c && !st.start) return open({ asset: c, onSaved });
-    if (c && !st.name) st.name = c.name;
+    st.appendOnly=!!c;
+    if (c) {
+      if (!st.name) st.name=c.name;
+      if (!st.sexEdited || previous) { st.sex=genderCode(manualGender(c.data)); st.sexEdited=false; }
+    }
     persist(); paint();
   };
   F("csReset").onclick = () => {

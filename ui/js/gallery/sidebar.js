@@ -61,7 +61,7 @@ export function renderSideAlbums(container, albums, { activeAlbumId = null, onOp
         type: "button",
         class: "nav-item" + (activeAlbumId === a.id ? " on" : ""),
         "data-album-id": a.id,
-        title: `${a.name}（可把右側圖片直接拖到這裡加入相簿）`,
+        title: `${a.name}${a.note ? ` — ${a.note}` : ""}（可把右側圖片直接拖到這裡加入相簿）`,
         onclick: () => onOpenAlbum?.(a),
       },
       el("span", { translate: "no" }, a.name),

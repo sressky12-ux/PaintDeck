@@ -21,7 +21,7 @@ const KINDS = ["char", "scene", "frame", "outfit", "prop", "fx", "sound", "snipp
 
 export function mount(box, ctx) {
   const key = "assetDrawer." + box.id;
-  const d = { box, ctx, key, kind:"all", q:"", menu:null, seq:0, open:store.get(key,store.get("assetDrawer",false)) };
+  const d = { box, ctx, key, kind:"all", q:"", onlyFav:false, menu:null, seq:0, open:store.get(key,store.get("assetDrawer",false)) };
   box.classList.add("adr");
   document.addEventListener("assets-updated", () => {
     if (d.open) { d.menu = null; paint(d); }
@@ -46,8 +46,9 @@ async function paint(d) {
   const cards = el("div", { class: "adr-cards" });
   d.box.replaceChildren(head,
     el("div", { class: "row wrap adr-kinds" },
-      ...["all",...KINDS].map((k) => el("button", { class: "chip" + (d.kind === k ? " on" : ""), type: "button", onclick: () => { d.kind = k; paint(d); } }, k === "all" ? "全部" : assets.KIND_NAME[k])),
+      ...["all",...KINDS.filter(k=>k===d.kind || items.some(it=>it.kind===k))].map((k) => el("button", { class: "chip" + (d.kind === k ? " on" : ""), type: "button", onclick: () => { d.kind = k; paint(d); } }, k === "all" ? "全部" : assets.KIND_NAME[k])),
       search,
+      el("button",{type:"button",class:"chip"+(d.onlyFav?" on":""),"aria-pressed":String(d.onlyFav),onclick:()=>{d.onlyFav=!d.onlyFav;paint(d)}},d.onlyFav?"★ 置頂":"☆ 置頂"),
       el("button", { class: "akey sm", type: "button", title: "重新讀資產庫", onclick: async () => { await assets.load(); paint(d); } }, "↻")),
     cards, d.menu || "");
   paintCards(d, cards, items);
@@ -56,11 +57,14 @@ async function paint(d) {
 
 function paintCards(d, box, items) {
   const q = d.q.trim().toLowerCase();
-  const shown = items.filter(x=>(d.kind==="all" ? KINDS.includes(x.kind) : x.kind===d.kind) && assets.matches(x,q));
-  box.replaceChildren(...shown.map((it) => el("button", { class: "adr-card", type: "button", title: it.data?.look_zh || it.data?.look_en || it.data?.text || "", onclick: () => use(d, it) },
-    it.has_thumb ? el("img", { src: `/api/lib/${it.id}/thumb?v=${Math.round(it.updated || 0)}`, alt: "", loading: "lazy" }) : it.data?.images?.[0]?.file ? el("img",{loading:"lazy",src:assets.fileUrl(it.data.images[0].file),alt:""}) : el("span", { class: "adr-ph" }, assets.KIND_NAME[it.kind]),
-    el("span", { class: "adr-name" }, it.name))));
-  if (!shown.length) box.append(el("span", { class: "muted sm" }, q ? "沒有符合的資產" : "這一類還沒有資產"));
+  const shown = items.filter(x=>(!d.onlyFav || x.fav)&&(d.kind==="all" ? KINDS.includes(x.kind) : x.kind===d.kind) && assets.matches(x,q)).sort(assets.favFirst);
+  box.replaceChildren(...shown.map(it=>{
+    const cover=assets.coverUrl(it), caption=it.data?.look_zh || it.data?.look_en || it.data?.text || "";
+    return el("button",{class:"adr-card",type:"button",title:[it.name,it.folder,caption].filter(Boolean).join(" · "),onclick:()=>use(d,it)},
+      cover?el("img",{loading:"lazy",src:cover,alt:""}):el("span",{class:"adr-ph"},assets.KIND_NAME[it.kind]),
+      el("span",{class:"adr-name"},(it.fav?"★ ":"")+it.name));
+  }));
+  if (!shown.length) box.append(el("span", { class: "muted sm" }, q || d.onlyFav ? "沒有符合的資產" : "這一類還沒有資產"));
 }
 
 const toInput = (it, file) => api(`/api/assets/${it.id}/to_input`, { json: { file } });

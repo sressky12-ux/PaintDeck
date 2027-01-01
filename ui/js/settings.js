@@ -151,6 +151,7 @@ export function init() {
   $("#setVidEngine").onchange = async () => {
     const id = $("#setVidEngine").value;
     showVideo();
+    if (isPureT2v(VID?.workflows.find(w => w.id === id))) return;
     try {
       await api("/api/settings", { json: { video_engine: id } });
       VID.engine = id;
@@ -164,6 +165,10 @@ export function init() {
     const id = $("#setVidEngine").value;
     vidmap.open(id, () => loadVideo());
   };
+  $("#setVidT2v")?.addEventListener("click", () => {
+    const w = VID?.workflows.find((x) => x.id === $("#setVidEngine").value);
+    if (w && !w.error && isPureT2v(w)) openT2vDialog(w);
+  });
   vidmap.init();
   $("#setVidDel").onclick = async () => {
     const w = VID?.workflows.find((x) => x.id === $("#setVidEngine").value);
@@ -218,6 +223,89 @@ async function loadVideo() {
   showVideo();
 }
 
+const isPureT2v = (w) => !!w?.info && !w.error && !w.info.image && !(w.media_slots || w.info.media_slots || []).some((s) => s.role === "first" && s.kind === "image");
+
+function readVidPins() {
+  try { return JSON.parse(localStorage.getItem("aw_vidPins") || "{}"); } catch { return {}; }
+}
+
+function writeVidPins(all) {
+  try { localStorage.setItem("aw_vidPins", JSON.stringify(all)); } catch {}
+}
+
+function openT2vDialog(w) {
+  document.getElementById("t2vDialog")?.remove();
+  const i = w.info || {};
+  const promptEl = el("textarea", { rows: "5", spellcheck: "false", placeholder: "描述畫面裡的動作、運鏡與聲音（英文效果最好）" });
+  const secsEl = el("select", {},
+    el("option", { value: "3" }, "3 秒"),
+    el("option", { value: "5", selected: true }, "5 秒"),
+    el("option", { value: "8" }, "8 秒"),
+    el("option", { value: "10" }, "10 秒"));
+  const secsRow = el("label", { hidden: !i.seconds }, el("span", { class: "sub" }, "長度"), secsEl);
+  const pins = w.pins || [];
+  const mine = { ...(readVidPins()[w.id] || {}) };
+  const pinBox = el("div", { class: "wf-grid", hidden: !pins.length }, ...pins.map((p) => {
+    const v = p.key in mine ? mine[p.key] : p.value;
+    const put = (x) => {
+      if (x === p.value) delete mine[p.key]; else mine[p.key] = x;
+      const all = readVidPins();
+      all[w.id] = mine;
+      writeVidPins(all);
+    };
+    let c;
+    if (typeof p.value === "boolean") { c = el("input", { type: "checkbox", checked: !!v }); c.onchange = () => put(c.checked); }
+    else if (typeof p.value === "number") {
+      c = el("input", { type: "number", step: "any", value: v });
+      c.onchange = () => { const n = c.value === "" ? p.value : +c.value; c.value = n; put(Number.isInteger(p.value) ? Math.round(n) : n); };
+    } else { c = el("input", { type: "text", spellcheck: "false", value: v ?? "" }); c.onchange = () => put(c.value); }
+    return el("div", { class: "wf-f" }, el("span", { class: "sub", title: `${p.title} #${p.node} · ${p.input}`, translate: "no" }, p.label), c);
+  }));
+  const msgEl = el("div", { class: "muted sm", role: "status" });
+  const goBtn = el("button", { type: "button", class: "akey go" }, "開始生成（純文生影片）");
+  const closeBtn = el("button", { type: "button", class: "akey sm" }, "關閉");
+  const dlg = el("dialog", { id: "t2vDialog", style: "max-width:min(560px,96vw);width:100%;padding:16px;border-radius:10px;border:1px solid var(--line,rgba(128,128,128,.35));background:var(--bg,Canvas);color:var(--fg,CanvasText)" },
+    el("div", { class: "row between", style: "margin-bottom:8px" }, el("b", {}, `純文字生影片：${w.name}`), closeBtn),
+    el("div", { class: "muted sm", style: "margin-bottom:8px" }, `這個工作流沒有 Load Image，會直接不帶首格圖送出（${i.seconds ? `可調秒數，每秒 ${i.fps} 格` : "長度照工作流"}・長寬照工作流）。`),
+    el("label", { class: "sub" }, "動作與聲音描述"),
+    promptEl,
+    secsRow,
+    pinBox,
+    msgEl,
+    el("div", { class: "row gap", style: "margin-top:10px" }, goBtn));
+  closeBtn.onclick = () => dlg.close();
+  dlg.addEventListener("close", () => dlg.remove());
+  goBtn.onclick = async () => {
+    const prompt = promptEl.value.trim();
+    if (!prompt) { promptEl.focus(); msgEl.textContent = "請先填動作與聲音描述"; return; }
+    const keys = new Set(pins.map((p) => p.key));
+    const ov = Object.fromEntries(Object.entries(mine).filter(([k]) => keys.has(k)));
+    const params = {
+      mode: "video",
+      video_engine: w.id,
+      prompt,
+      seed: -1,
+      ...(i.seconds ? { video_seconds: +secsEl.value } : {}),
+      ...(Object.keys(ov).length ? { wf_overrides: ov } : {}),
+    };
+    goBtn.disabled = true;
+    msgEl.textContent = "送出中…";
+    try {
+      await api("/api/generate", { json: { count: 1, params } });
+      toast("純文生影片已排入：進度看右上角任務面板", "ok");
+      dlg.close();
+    } catch (e) {
+      msgEl.textContent = e.message;
+      toast(e.message, "err");
+    } finally {
+      goBtn.disabled = false;
+    }
+  };
+  document.body.append(dlg);
+  dlg.showModal();
+  promptEl.focus();
+}
+
 /** 選到的影片模型的說明：內建的寫規格，自訂的寫生圖站看懂了什麼 */
 function showVideo() {
   const id = $("#setVidEngine").value;
@@ -225,6 +313,7 @@ function showVideo() {
   const box = $("#setVidInfo");
   $("#setVidDel").hidden = !w;
   $("#setVidMap").hidden = !w;
+  if ($("#setVidT2v")) $("#setVidT2v").hidden = !isPureT2v(w);
   if (id === VID?.builtin.id) {
     box.textContent = "內建：MiniMax H3（10Eros 無審核版），1～15 秒、每秒 24 格、有聲音；「動起來」和導演台都用它，快速＝480p、高畫質＝720p。本機要到安裝精靈勾「H3 影片（本機，選配）」：8GB 顯卡用 w4a8 版跑得動（512×768 5 秒約 3～4 分鐘）；也可以開雲端跑。更多玩法（首尾幀、多素材參考、換角色、特效…）在「導演 → H3 影片」。";
     return;
@@ -234,7 +323,9 @@ function showVideo() {
   const i = w.info, node = (n) => `「${n.title}」（#${n.node}）`;
   const lines = [
     i.placeholder ? `提示詞：放進 ${i.prompt.map(node).join("、")} 的 {{prompt}}` : `提示詞：整格換掉 ${i.prompt.map(node).join("、")}`,
-    i.image ? `首格圖：放進 ${node(i.image)}` : "首格圖：沒有 Load Image（只能文生影片，不能用在「動起來」和導演台）",
+    i.image ? `首格圖：放進 ${node(i.image)}` : isPureT2v(w)
+      ? "純文生影片工作流：按「純文字生影片…」直接送出。選看這個工作流不會變更「動起來」的預設模型。"
+      : "首格圖：請先在「對應與參數」確認素材槽。",
     i.seeds ? `種子：${i.seeds} 個欄位` : "種子：找不到種子欄位（每次結果都一樣）",
     i.sizes ? "長寬：跟著首格圖的比例調" : "長寬：照工作流",
     i.seconds ? `長度：可以選秒數（每秒 ${i.fps} 格）` : "長度：照工作流",
@@ -258,6 +349,13 @@ async function importVideo() {
     const r = await api("/api/video/workflows", { json: { name, file_name: f.name, data_b64: await fileB64(f) }, timeout: 5 * 60 * 1000 });
     $("#setVidName").value = "";
     const warns = r.warnings || [];
+    if (isPureT2v(r.workflow)) {
+      await loadVideo();
+      $("#setVidEngine").value = r.workflow.id;
+      showVideo();
+      toast([`已匯入「${r.workflow.name}」。按「純文字生影片…」使用，未切換預設模型。`, ...warns.slice(0, 6)].join("\n"), warns.length ? "warn" : "ok");
+      return;
+    }
     const use = confirm(`已匯入「${r.workflow.name}」。${warns.length ? `\n\n轉換時的提醒：\n・${warns.slice(0, 6).join("\n・")}\n\n` : ""}現在就改用它來做影片（「動起來」和導演台）嗎？`);
     if (use) await api("/api/settings", { json: { video_engine: r.workflow.id } });
     await loadVideo();

@@ -252,6 +252,53 @@ pub fn read_found_json(b: &[u8]) -> Value {
     })
 }
 
+/// 若圖片同時帶 ComfyUI `prompt` 與 WebUI/C 站 `parameters`（例如 Civitai resources / Hashes），
+/// 把後者讀到的 model/lora hash 與 version_id 合併進 ComfyUI 參數，幫助自動尋找走 Tier 1 精確查詢。
+fn merge_webui_refs(comfy: &mut Value, text: &HashMap<String, String>) {
+    let Some(t) = text.get("parameters").map(|t| t.trim()).filter(|t| !t.is_empty() && !t.starts_with('{')) else {
+        return;
+    };
+    let mut ignored_notes = vec![];
+    let wp = webui_params(t, &mut ignored_notes);
+    if comfy.get("model_hash").is_none() {
+        if let Some(h) = wp.get("model_hash").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            comfy["model_hash"] = json!(h);
+        }
+    }
+    if comfy.get("model_version_id").is_none() {
+        if let Some(v) = wp.get("model_version_id").and_then(Value::as_i64) {
+            comfy["model_version_id"] = json!(v);
+        }
+    }
+    let Some(w_loras) = wp.get("loras").and_then(Value::as_array) else { return };
+    let Some(c_loras) = comfy.get_mut("loras").and_then(Value::as_array_mut) else { return };
+    for cl in c_loras.iter_mut() {
+        let Some(cname) = cl["name"].as_str() else { continue };
+        let cstem = crate::modelhub::lora_stem(cname);
+        let ccomp = crate::modelhub::lora_compact_stem(cname);
+        if cstem.is_empty() {
+            continue;
+        }
+        let matched = w_loras.iter().find(|wl| {
+            let Some(wn) = wl["name"].as_str() else { return false };
+            crate::modelhub::lora_stem(wn) == cstem
+                || (!ccomp.is_empty() && crate::modelhub::lora_compact_stem(wn) == ccomp)
+        });
+        if let Some(wl) = matched {
+            if cl.get("hash").is_none() {
+                if let Some(h) = wl.get("hash").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    cl["hash"] = json!(h);
+                }
+            }
+            if cl.get("version_id").is_none() {
+                if let Some(v) = wl.get("version_id").and_then(Value::as_i64) {
+                    cl["version_id"] = json!(v);
+                }
+            }
+        }
+    }
+}
+
 /// 優先順序：生圖站自己的 → ComfyUI 節點圖（讀得到提示詞的話）→ WebUI 文字／JSON → NovelAI 的 Comment → 讀不到提示詞的節點圖
 fn found_from_text(text: &HashMap<String, String>, size: (u32, u32)) -> Option<Found> {
     let parsed = |k: &str| text.get(k).and_then(|t| serde_json::from_str::<Value>(t).ok());
@@ -262,7 +309,8 @@ fn found_from_text(text: &HashMap<String, String>, size: (u32, u32)) -> Option<F
     }
     let graph = parsed("prompt").and_then(|g| crate::image_wf::graph_params(&g, size));
     let has_prompt = |p: &Value| p["prompt"].as_str().is_some_and(|s| !s.trim().is_empty());
-    if let Some(g) = graph.clone().filter(has_prompt) {
+    if let Some(mut g) = graph.clone().filter(has_prompt) {
+        merge_webui_refs(&mut g, text);
         return found(g, "comfyui", vec![]);
     }
     let mut notes = vec![];
@@ -1019,5 +1067,28 @@ mod tests {
         // 什麼都沒有
         assert!(read_found(&png_with(&[])).is_none());
         assert!(read_params_bytes(b"not an image").is_none());
+
+        // ComfyUI prompt 與 WebUI/C 站 parameters 並存時，補讀後者的 LoRA hash 與 version_id
+        let comfy_with_lora = json!({
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "moss_sft.safetensors"}},
+            "2": {"class_type": "LoraLoader", "inputs": {"model": ["1", 0], "clip": ["1", 1], "lora_name": "moss\\konya.safetensors", "strength_model": 0.6, "strength_clip": 0.6}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "1girl, forest", "clip": ["2", 1]}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry", "clip": ["2", 1]}},
+            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+            "6": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0],
+                  "seed": 42, "steps": 25, "cfg": 3.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+            "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0]}}
+        });
+        let webui_refs = "1girl <lora:konya:0.6>\nSteps: 25, Sampler: Euler, CFG scale: 3, Seed: 42, Size: 1024x1024, Lora hashes: \"konya: abcdef1234\", Civitai resources: [{\"type\":\"lora\",\"modelName\":\"konya\",\"modelVersionId\":3456789}]";
+        let merged = read_found(&png_with(&[
+            ("prompt", &comfy_with_lora.to_string()),
+            ("parameters", webui_refs),
+        ]))
+        .unwrap();
+        assert_eq!(merged.source, "comfyui");
+        let p = merged.params.unwrap();
+        assert_eq!(p["loras"][0]["name"], "moss\\konya.safetensors");
+        assert_eq!(p["loras"][0]["hash"], "abcdef1234");
+        assert_eq!(p["loras"][0]["version_id"], 3456789);
     }
 }

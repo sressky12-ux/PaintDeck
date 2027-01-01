@@ -84,6 +84,38 @@ class LocalServer(io.ComfyNode):
         return io.NodeOutput({"server_url": url})
 
 
+class InputClip(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="PDTelaInputClip", display_name="繪匣 · 參考影片／底片", category=CATEGORY,
+                         description="讀取同機繪匣上傳的本機 MP4，接官方 Tela Refs 的 video_path 或 Tela Inpaint 的 canvas_video_path。JSON 只記檔名。",
+                         inputs=[io.String.Input("filename", default="")],
+                         outputs=[io.String.Output(display_name="video_path")])
+
+    @classmethod
+    def execute(cls, filename):
+        return io.NodeOutput(engine.input_clip(filename))
+
+
+class ReleaseLocal(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(node_id="PDTelaReleaseLocal", display_name="繪匣 · 拍完釋放本機 Tela", category=CATEGORY,
+                         description="server 接繪匣本機服務，after_video 接同一個 Tela Video Render 的 video_path。僅限單服務單鏡。連拍時可關閉。",
+                         inputs=[Server.Input("server"), io.String.Input("after_video", force_input=True),
+                                 io.Boolean.Input("release", default=True, optional=True)],
+                         outputs=[io.String.Output(display_name="status")],
+                         hidden=[io.Hidden.prompt, io.Hidden.unique_id], is_output_node=True)
+
+    @classmethod
+    def execute(cls, server, after_video, release=True):
+        if not release:
+            return io.NodeOutput("已保留本機服務")
+        if after_video and cls.hidden and engine.release_rendered(server, cls.hidden.prompt, cls.hidden.unique_id):
+            return io.NodeOutput("已釋放本機服務")
+        return io.NodeOutput("保留服務：限本機單鏡、直接接線的工作流")
+
+
 class ShotSpec(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -476,7 +508,7 @@ class PoseRefs(io.ComfyNode):
 
 class PaintDeckTela(ComfyExtension):
     async def get_node_list(self):
-        return [LocalServer, ShotSpec, SilentClip, ShotPlan, Pick, ReferenceBatch, MotionOptions, ExtraOptions, PoseRefs]
+        return [LocalServer, ShotSpec, SilentClip, ShotPlan, Pick, ReferenceBatch, MotionOptions, ExtraOptions, PoseRefs, ReleaseLocal, InputClip]
 
 
 async def comfy_entrypoint():

@@ -89,12 +89,13 @@ pub(super) fn image_tools(packs: &[String]) -> bool {
             p.as_str(),
             "studio"
                 | "tela"
+                | "tagger" | "moss_4b" | "moss_v4" | "h3_hq"
                 | "pe"
                 | "pe_35b"
                 | "joy"
                 | "moss_loras"
                 | "anima_loras"
-                | "qwen_loras"
+                | "qwen_loras" | "qwen_turbo_lora"
                 | "other"
         )
     })

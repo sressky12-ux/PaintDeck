@@ -113,13 +113,67 @@ wide.addEventListener('change',placeSource);placeSource();
 reference.addEventListener('click',()=>{sourceDeck.scrollTop=0});
 
 const grip=add('Gripper','━━━━',()=>{});grip.title=lang('拖曳或用上下鍵調整高度，按兩下重設','Drag or use arrows, double click resets');grip.setAttribute('role','separator');grip.setAttribute('aria-label',grip.title);
-function height(h){const n=h?Math.min(Math.round(page.clientHeight*.48)||h,Math.max(200,Math.round(h))):0;page.style.setProperty('--mx-height',n?n+'px':'29vh');grip.setAttribute('aria-valuenow',n||Math.round(innerHeight*.29));return n}
-const saveHeight=n=>store.set('consoleHeight',height(n));
-height(store.get('consoleHeight',0));
-grip.onpointerdown=e=>{if(e.button===0)grip.setPointerCapture(e.pointerId)};
-grip.onpointermove=e=>{if(grip.hasPointerCapture(e.pointerId))height(page.getBoundingClientRect().bottom-e.clientY-22)};
-grip.onlostpointercapture=()=>saveHeight(left.clientHeight);
-grip.ondblclick=()=>saveHeight(0);grip.onkeydown=e=>{if(['ArrowUp','ArrowDown','Enter'].includes(e.key)){e.preventDefault();saveHeight(e.key==='Enter'?0:left.clientHeight+(e.key==='ArrowUp'?20:-20))}};
+const promptGrip=get('promptGrip');
+promptGrip.title=grip.title;
+promptGrip.setAttribute('aria-label',lang('調整提示詞高度','Resize prompt'));
+const layout=()=>!page.classList.contains('stage-split')?'mobile':page.classList.contains('mx')?'console':'column';
+const editor=()=>get('prompt').offsetHeight?get('prompt'):get('negative');
+const saved=Object.fromEntries(['console','column','mobile'].map(k=>[k,Number(store.get(k+'Height',0))||0]));
+function applyHeight(mode,n){
+ const bottom=mode==='console', min=bottom?214:104;
+ const max=Math.max(min,Math.round(bottom?page.clientHeight*.65:innerHeight*.7));
+ const prop=bottom?'--mx-height':'--prompt-'+mode;
+ n=n?Math.min(max,Math.max(min,Math.round(n))):0;
+ if(n)page.style.setProperty(prop,(mode==='column'?'0 0 ':'')+n+'px');
+ else page.style.removeProperty(prop);
+ for(const handle of [grip,promptGrip]){
+  handle.setAttribute('aria-valuemin',min);
+  handle.setAttribute('aria-valuemax',max);
+  handle.setAttribute('aria-valuenow',n||(bottom?get('stagePanePrompt'):editor()).offsetHeight);
+ }
+ return n;
+}
+function restoreHeight(){
+ if(!page.clientHeight)return;
+ const mode=layout();
+ promptGrip.textContent=mode==='console'?lang('↕ 上拉放大','↕ Drag up'):lang('↕ 下拉放大','↕ Drag down');
+ applyHeight(mode,saved[mode]);
+}
+new ResizeObserver(restoreHeight).observe(page);
+new MutationObserver(restoreHeight).observe(page,{attributes:true,attributeFilter:['class']});
+restoreHeight();
+for(const handle of [grip,promptGrip]){
+ let drag=null;
+ const measure=mode=>(mode==='console'?get('stagePanePrompt'):editor()).offsetHeight;
+ function save(mode,n){
+  saved[mode]=applyHeight(mode,n);
+  store.set(mode+'Height',saved[mode]);
+ }
+ handle.onpointerdown=e=>{
+  if(e.button!==0||!e.isPrimary)return;
+  const mode=layout();
+  drag={mode,start:measure(mode),y:e.clientY,id:e.pointerId};
+  handle.setPointerCapture(e.pointerId);
+ };
+ handle.onpointermove=e=>{
+  if(drag?.id!==e.pointerId)return;
+  const delta=(e.clientY-drag.y)*(drag.mode==='console'?-1:1);
+  if(Math.abs(delta)>2||drag.next)drag.next=applyHeight(drag.mode,drag.start+delta);
+ };
+ handle.onlostpointercapture=e=>{
+  if(drag?.id!==e.pointerId)return;
+  if(drag.next)save(drag.mode,drag.next);
+  drag=null;
+ };
+ handle.onpointercancel=()=>{drag=null;restoreHeight()};
+ handle.ondblclick=()=>save(layout(),0);
+ handle.onkeydown=e=>{
+  if(!['ArrowUp','ArrowDown','Enter'].includes(e.key))return;
+  e.preventDefault();
+  const mode=layout(),grow=(e.key==='ArrowUp')===(mode==='console');
+  save(mode,e.key==='Enter'?0:measure(mode)+(grow?24:-24));
+ };
+}
 const pin=add('Quick',lang('釘選參數','Pin'),()=>{const pop=get('mxPins');pop.hidden=!pop.hidden});
 const pins=document.createElement('div');pins.id='mxPins';pins.hidden=true;
 for(const id of ['seed','steps','cfg','count']){

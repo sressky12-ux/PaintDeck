@@ -29,7 +29,7 @@ fn kohaku_test_paths() -> KohakuPaths {
         data_dir: r#"F:\AI\小克 工作區\訓練\"img""#.into(),
         cache_dir: r"F:\快取".into(),
         out_dir: r"F:\輸出".into(),
-        run_name: "xiaokechr".into(),
+        run_name: "examplechr".into(),
         resume: String::new(),
         vram_gb: 8.0,
     }
@@ -37,7 +37,7 @@ fn kohaku_test_paths() -> KohakuPaths {
 
 #[test]
 fn kohaku_configs_match_proven_recipe() {
-    let p = json!({"kind": "character", "trigger": "xiaokechr", "kohaku_params": {"steps": 800}});
+    let p = json!({"kind": "character", "trigger": "examplechr", "kohaku_params": {"steps": 800}});
     let (data, train) = kohaku_configs(&p, &kohaku_test_paths());
     let layers: Vec<_> = train.lines().filter(|l| l.starts_with("use_config(")).collect();
     assert_eq!(layers, ["_base/base_lora", "algo/algo_lora", "data/data_folder_nl", "vram/vram_12g", "precision/precision_bf16"]
@@ -49,7 +49,7 @@ fn kohaku_configs_match_proven_recipe() {
         r#"SCHEDULE = {"mode": "cosine", "warmup": 50, "end": -1, "min_value": 0.1}"#,
         r#"SAVE_FORMAT = "comfy""#, "SAVE_MINUTES = 0", "KEEP_LAST = 20", "SAMPLE_EVERY = 0",
         r#"TRANSFORMER = "moss_image_heal_int8_convrot""#, r#"OUTPUT_DIR = "F:\\輸出""#,
-        r#"RUN_NAME = "xiaokechr""#, r#"WEIGHTS = "F:\\模型""#, r#"CACHE_DIR = "F:\\快取""#,
+        r#"RUN_NAME = "examplechr""#, r#"WEIGHTS = "F:\\模型""#, r#"CACHE_DIR = "F:\\快取""#,
     ] {
         assert!(train.lines().any(|l| l == line), "找不到 {line}");
     }

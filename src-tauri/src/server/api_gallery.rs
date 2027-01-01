@@ -1119,8 +1119,17 @@ pub async fn to_input(State(app): State<Shared>, Body(body): Body) -> ApiResult 
     ok(json!({"name": name, "width": w, "height": h}))
 }
 
-pub async fn input_file(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> ApiResult {
-    file_response(app.paths.input.join(basename(&name)), None).await
+pub async fn input_file(State(app): State<Shared>, UrlPath(name): UrlPath<String>, req: axum::extract::Request) -> ApiResult {
+    input_response(app.paths.input.join(basename(&name)), req).await
+}
+
+// 原片對照與遮罩預覽需要跳格；固定回傳 200 會讓 Chromium 將時間鎖在首格。
+// 其他輸入沿用原本的回應，不套用模型預覽的快取設定。
+async fn input_response(path: PathBuf, req: axum::extract::Request) -> ApiResult {
+    if crate::lora_cover::media::is_clip(&path.to_string_lossy(), "") {
+        return super::api_misc::serve_preview(path, req).await;
+    }
+    file_response(path, None).await
 }
 
 // ---------------------------------------------------------------- 反推
@@ -1184,6 +1193,24 @@ pub async fn tagger(State(app): State<Shared>, Body(body): Body) -> ApiResult {
 #[cfg(test)]
 mod tests {
     use super::thumb_size;
+
+    #[tokio::test]
+    async fn seek_input_movie() {
+        use axum::http::{header, Request, StatusCode};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("h3_aa_full.mp4");
+        std::fs::write(&p, b"0123456789").unwrap();
+        let range = |v| Request::builder().header(header::RANGE, v).body(axum::body::Body::empty()).unwrap();
+        let r = super::input_response(p.clone(), range("bytes=3-5")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 3-5/10");
+        assert_eq!(axum::body::to_bytes(r.into_body(), 3).await.unwrap().as_ref(), b"345");
+        let r = super::input_response(p.clone(), range("bytes=13-")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        let r = super::input_response(p, Request::new(axum::body::Body::empty())).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(r.into_body(), 10).await.unwrap().as_ref(), b"0123456789");
+    }
 
     /// 同一張圖同時要縮圖：每個都成功、最後只有一張縮圖、沒有留下暫存檔
     #[test]

@@ -1,0 +1,284 @@
+/* Film studio: dark transport and tool rail, paper workspace, independent camera controls. */
+@font-face{font-family:FilmMono;src:url(../fonts/IBMPlexMono-400.woff2)}
+body:not(.generating) :is(#genNext,#genPreview,#genInfo,#genSpecs),
+.generating #desk > :not(#genDesk), .generating #timeline,
+.generating footer > :is(#still,#extend,#bridge,#retake,#repair,#returnRepair),
+.generating :is(#dockOptions,#promptGrip,#recipe > summary){display:none!important}
+html body.generating:has(#genDesk){
+  height:100dvh;overflow:hidden;gap:0;background:#191b20;--amber:#ff8556;
+  --accent:#be4019;--action:#ff7140;--studio:#191b20;--ink:#22242b;--muted-ink:#656770;--hair:#dededb;
+  font-family:"Segoe UI","Microsoft JhengHei UI",sans-serif
+}
+body.generating #desk{display:block;flex:1;min-height:0;overflow:hidden;margin:0;padding:0;height:auto}
+html[data-aw] body.generating:has(#genDesk)>header,body.generating footer{
+  background:var(--studio);box-shadow:none;padding:0 19px;gap:10px;min-height:60px;border:0;color:#f4f3ee
+}
+html[data-aw] body.generating:has(#genDesk) header button,
+body.generating footer button,body.generating header select{
+  box-shadow:none;border:0;background:#2c2f36;color:#ececf0;border-radius:8px;padding:8px 13px;font-size:13px
+}
+body.generating header .deskGroup{gap:8px}
+body.generating header .deskLogo{background:repeating-linear-gradient(90deg,#ff7548 0 6px,transparent 6px 9px);width:24px;height:23px;margin:0 13px 0 5px}
+html[data-aw] body.generating:has(#genDesk) header :is(#projects,#importBtn,#focusDesk){background:transparent}
+body.generating header #projectName{font-size:15px;color:white;font-weight:700}
+body.generating header nav{background:none;gap:4px;padding:0;align-self:stretch}
+html[data-aw] body.generating:has(#genDesk) header nav button{
+  background:none;border-radius:0;font-size:14px;padding:0 17px;height:100%;color:#b5b8c0;letter-spacing:.05em
+}
+html[data-aw] body.generating:has(#genDesk) header nav button.on{color:white;box-shadow:inset 0 -3px var(--action);font-weight:700}
+html[data-aw] body.generating:has(#genDesk) header button:hover:not(:disabled),body.generating footer button:hover:not(:disabled){background:#393d46;color:white}
+body.generating #notice{background:#24272d;color:#caced5;padding:3px 20px;max-height:12vh;overflow:auto}
+#genDesk{
+  display:grid;grid-template-columns:84px minmax(0,1fr) clamp(350px,25vw,446px);height:100%;
+  background:#f4f3ef;color:var(--ink);color-scheme:light;
+  --paper:#fff;--well:#f3f3f1;--raised:white;--type:var(--ink);--line:var(--hair);--muted:var(--muted-ink);--amber:var(--accent);
+  font-size:14px;line-height:1.5;accent-color:#e8592c
+}
+#genDesk *{scrollbar-color:#b8babf transparent;scrollbar-width:thin}
+#genDesk :where(button,select,input:not([type=checkbox]),textarea){
+  background:#fff;color:var(--ink);border:1px solid var(--hair);font:inherit;font-size:14px;line-height:1.4;border-radius:8px;
+  padding:8px 11px;max-width:100%;min-width:0;margin:0;box-shadow:none
+}
+#genDesk :is(select,input:not([type=checkbox])){font-size:14px;height:38px}
+#genDesk :is(button,summary){cursor:pointer}
+#genDesk button:disabled{cursor:default;opacity:.42}
+#genDesk :where(button,select):hover:not(:disabled){background:#f7f5f1;border-color:#bfc1c4}
+#genDesk :is(button,select,input,textarea,summary):focus-visible{outline:2px solid var(--action);outline-offset:2px}
+#genDesk :is(label,small,summary){color:var(--muted-ink);font-size:13px;line-height:1.55;margin:0}
+#genDesk :is(input,textarea)::placeholder{color:#81838b}
+#genDesk :is(small,label,.row){overflow-wrap:anywhere;min-width:0}
+#genDesk .row{gap:7px}
+#genDesk #genNav{background:var(--studio);padding:16px 9px;display:flex;flex-flow:column nowrap;gap:6px;align-items:stretch;overflow:auto;min-height:0;scrollbar-width:none}
+#genNav button{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:5px;flex:none;min-height:60px;padding:7px 2px;border:0;background:transparent;color:#b9bbc5;font-size:12px;border-radius:12px}
+#genNav button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
+#genDesk #genNav button:hover:not(:disabled){background:#30333b;color:white}
+#genNav button[aria-current="location"]{color:#ff9267;background:#3b2c29;font-weight:700}
+#genNav hr{border:0;border-top:1px solid #3b3d45;width:65%;margin:6px auto}
+#genScroll,#genOptions{overflow:auto;min-width:0;min-height:0;overscroll-behavior:contain}
+#genScroll{scroll-padding:20px;padding:0 clamp(22px,3.1vw,70px)}
+#genInput{max-width:1240px;margin:auto;padding:clamp(20px,3.3vh,44px) 0 36px}
+#genBar,.gen-title{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#genBar{margin-bottom:22px}
+#genShot{display:flex;align-items:center;gap:14px;font-size:27px;line-height:1.2;margin:0;letter-spacing:.02em;font-weight:750}
+#genShot:before{content:"";width:6px;height:27px;background:var(--action);border-radius:4px}
+#genTime{font:13px FilmMono,monospace;color:#656773;border-left:1px solid #cecfcd;padding-left:14px;white-space:pre}
+#genBar button{border:0;background:transparent;font-size:13px;color:#4c4f57;padding:6px}
+#genDesk #promptDock{border:1px solid #dadbd9;border-radius:16px;background:white;box-shadow:0 3px 6px #25262d05;padding:0;display:flex;flex-direction:column}
+#genDesk #promptDock:focus-within{border-color:#e68765;box-shadow:0 0 0 3px #ff754813}
+#genDesk #promptDock #prompt{order:-1;width:100%;background:transparent;border:0;height:max(clamp(120px,16vh,230px),var(--written));padding:19px 21px;font-size:17px;line-height:1.8;outline:none}
+#genDesk #promptDock.tall #prompt{height:max(28vh,var(--written))}
+#genDesk #promptDock .promptHead{border-top:1px solid #eeefec;padding:10px 13px;gap:6px;margin:0}
+#genDesk #promptDock .promptHead label{display:none}
+#genDesk #promptDock .promptHead button{background:transparent;border:none;padding:6px 10px;color:#53555d;font-size:13px}
+#genDesk #promptDock .promptHead button:hover{background:#f4f4f3}
+#genDesk #promptDock .promptHead #dockRefs{order:-1;background:#ffede5;color:#ae3c17;font-weight:600}
+#genDesk #dockPicks{top:calc(100% + 4px);bottom:auto;left:12px;background:white;border:1px solid var(--hair);box-shadow:0 12px 30px #2223}
+#genDesk #dockCount{color:#71747b;font:12px FilmMono,monospace}
+#genMedia,#genFrames{margin-top:clamp(22px,3vh,38px)}
+.gen-title{margin-bottom:14px}
+.gen-title>b{font-size:18px;letter-spacing:.025em}
+#genHint{font-size:13px;color:#6f7076}
+#genLanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.2vw,22px);margin-bottom:14px}
+.gen-lane{background:white;border:1px solid #dddeda;overflow:hidden;display:grid;grid-template-columns:1fr auto;border-radius:14px;box-shadow:0 2px 3px #24201a04;--wash:#fae9dc}
+.gen-lane[data-kind=video]{--wash:#dceeed}
+.gen-lane[data-kind=audio]{--wash:#e9e6f8}
+.gen-lane.receiving{outline:2px solid var(--action)}
+.gen-list{grid-column:1/-1;grid-row:1;overflow:auto;background:var(--wash);height:clamp(114px,15vh,186px);display:flex;flex-direction:column;gap:5px}
+#genDesk .gen-list button{width:100%;flex:none;display:flex;align-items:center;justify-content:center;border:none;gap:6px;border-radius:0;overflow-wrap:anywhere}
+#genDesk .gen-list button.gen-drop{height:100%;background:none;color:#484951;font:11px FilmMono,monospace;letter-spacing:.06em;flex-direction:column;padding:8px}
+.gen-drop:before{content:"";display:block;aspect-ratio:1.6;height:min(76%,102px);background:url(film-reels.svg) 0 50% / 300% 100% no-repeat;transition:transform .16s}
+[data-kind=video] .gen-drop:before{background-position:50% 50%}
+[data-kind=audio] .gen-drop:before{background-position:100% 50%}
+.gen-drop:hover:before{transform:translateY(-3px) scale(1.05)}
+#genDesk .gen-item{background:#ffffffbc;min-height:48px;text-align:left}
+.gen-item img{width:58px;height:44px;object-fit:contain}
+#genDesk .gen-lane .row{padding:9px 12px;gap:7px}
+#genDesk .gen-lane .row b{font-size:15px}
+#genDesk .gen-lane .row:last-child{padding-left:0;gap:2px}
+#genDesk .gen-lane .row button{padding:5px 7px;background:none;border:0;font-size:13px;color:#555860}
+#genDesk .gen-lane .row button:first-child{font-weight:600;color:var(--accent)}
+#genDesk .gen-lane .row button:disabled{display:none}
+#genDesk .gen-lane .row button:hover{background:#f3f3f2}
+#genDesk details{border:0;padding:0;margin:0;background:transparent}
+#genMedia>details{display:inline-block;margin-right:18px}
+#genDesk details summary{font-weight:500;padding:6px 0;cursor:pointer}
+#genDesk details summary:hover{color:var(--accent)}
+#genDesk #genMedia>details[open]{display:block;background:white;padding:12px 16px;margin:8px 0;border-radius:12px;border:1px solid var(--hair)}
+#genDesk #genFrames{border-top:1px solid #d9dad7;padding-top:18px}
+#genDesk #genLink select{width:auto}
+#genDesk #frames{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+#genDesk #frames label{display:flex;align-items:center;gap:9px;background:#fff;border:1px dashed #c9c9c6;padding:7px;border-radius:12px}
+#genDesk #frames :is(img,canvas){height:54px;width:96px;margin:0;object-fit:contain}
+#genDesk #frames label:not(.has-frame) canvas{display:none}
+#genDesk #frames button{flex:1;border:0;background:none;min-height:48px;color:#555760}
+#genDesk #frames button:hover{background:#f4f3ef}
+#genDesk #frames label:not(.has-frame) button:before{content:"＋";color:var(--accent);font-size:17px;margin-right:8px}
+#genDesk #warn{color:#a83f19}
+#genDesk #h3Board code{color:#863714;background:#fff1e5}
+#genDesk #h3Board .h3-entry{border-color:var(--hair)}
+#genDesk #h3Board :is(small,label){display:block}
+#genRack{display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;border-left:1px solid var(--hair)}
+#genTabs{display:flex;gap:8px;padding:10px 19px 0;border-bottom:1px solid var(--hair)}
+#genTabs button{flex:1;border:0;border-radius:0;padding:12px 4px;color:var(--muted-ink);font-weight:600;white-space:nowrap}
+#genTabs button[aria-pressed=true]{box-shadow:inset 0 -3px var(--action);color:var(--ink);background:white}
+#genOptions{flex:1;padding:20px clamp(16px,1.3vw,26px) 36px}
+#genOptions :is(input:not([type=checkbox]),select,textarea){width:100%;border-color:#e4e5e7;background:#f4f5f6;margin:5px 0 0;padding:7px 9px}
+#genOptions label{display:block;color:#51545b;font-weight:500}
+#genOptions :is(#genLength,#genSteps,#genSeed){min-width:0}
+#genCore{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}
+#genCore #genSteps{grid-column:1/-1;grid-row:2}
+#genCore:has(#seconds[hidden]) #genLength{display:none}
+#genCore:has(#seconds[hidden]) #genSteps{grid-row:auto}
+#genOptions #engine{background:#25282e;border-color:#25282e;color:white;font-weight:600;height:43px; color-scheme:dark}
+#genOptions #recipe{padding:15px 0 0;border:0;border-top:1px solid var(--hair);border-radius:0}
+#genOptions #recipe :is(#comfyFields,#telaFields){display:grid;gap:13px;min-width:0;grid-template-columns:1fr 1fr}
+#genOptions #recipe :is(#comfyFields,#telaFields)>*{grid-column:1/-1;min-width:0;max-width:100%}
+#genOptions #recipe #comfyFields>label:has(:is(#h3Size,#genQuality)){grid-column:auto}
+#genOptions #recipe #comfyFields>label:has(#h3Pick){grid-row:1}
+#genOptions #recipe #comfyFields>label:has(#sampler){grid-column:1/-1}
+#genOptions #recipe #comfyFields>label:has(#h3Silent){grid-column:1/-1}
+#genOptions #recipe :is(.opt,#presetBox),#genMore>details{border:none;border-top:1px solid var(--hair);border-radius:0;padding:12px 0 0;margin:0}
+#genOptions #recipe :is(.opt,#presetBox)[open],#genMore>details[open]{padding-bottom:14px}
+#genOptions :is(.opt,#presetBox,#genMore,#loraBox) :is(label,small,.row){margin:8px 0}
+#genOptions #recipe summary,#genOptions #genMore summary{font-weight:650;color:var(--ink);font-size:14px}
+#genOptions #recipe #presetBox{margin:16px 0}
+#genOptions :is(small,#loraHint){display:block;font-size:12px;line-height:1.6;color:var(--muted-ink)}
+#genOptions button{font-size:13px;padding:7px 10px}
+#genOptions #loraBox{border:0;padding:0;margin:0;background:transparent}
+#genOptions #loraBox .lora-add{align-items:center;display:grid;grid-template-columns:minmax(0,1fr) auto}
+#genOptions #loraPick{margin-top:0}
+#genOptions .lora-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:10px 0}
+#genOptions .lora-row span{overflow-wrap:anywhere;flex:1;min-width:88px;color:var(--ink)}
+#genOptions .lora-row input[type=number],#genOptions .lora-row select{width:76px}
+#genDesk #genMore>details{margin:0 0 16px}
+#genDesk #genMore #slate{width:100%;min-height:84px}
+body.generating footer{min-height:66px;flex-wrap:wrap;padding-block:9px}
+body.generating footer #shoot{background:var(--action);border:0;border-radius:10px;color:#20160f;font-size:16px;font-weight:700;min-width:170px;padding:11px 22px}
+body.generating footer #shoot:before{content:"▶";margin-right:10px;font-size:12px}
+body.generating footer #shoot:hover:not(:disabled){background:#ff925f;color:#20160f}
+body.generating footer #stopShoot{color:#ffad9d}
+#genSpecs{order:-3}
+#genSpecs #recipeLabel{font:13px FilmMono,monospace;color:#dbdce2;padding:0 16px 0 5px}
+#genSpecs:before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--action);margin-right:7px}
+#genInfo{min-width:0;max-width:35%;overflow:auto;max-height:60px}
+#genInfo:empty,#genInfo:has(#telaProgress[hidden]){display:none}
+@media(max-height:790px){
+ #genDesk #genNav{gap:3px;padding-block:8px}
+ #genNav button{min-height:48px;gap:2px;padding:5px}
+ #genNav button svg{width:19px;height:19px}
+ #genInput{padding-top:18px}
+ #genBar{margin-bottom:15px}
+ #genDesk #promptDock:not(.tall) #prompt{height:99px}
+ #genMedia,#genFrames{margin-top:16px}
+ #genDesk #genFrames{padding-top:12px}
+ .gen-title{margin-bottom:10px}
+ .gen-list{height:100px}
+ #genDesk .gen-lane .row{padding-block:6px}
+ #genLanes{margin-bottom:7px}
+}
+@media(max-width:1260px){
+ #genDesk{grid-template-columns:72px minmax(0,1fr) 330px}
+ #genScroll{padding-inline:20px}
+ #genDesk .gen-lane .row{padding-inline:6px;gap:3px}
+ #genDesk .gen-lane .row b{font-size:13px}
+ #genDesk .gen-lane .row button{font-size:12px;padding-inline:3px}
+ html[data-aw] body.generating:has(#genDesk) header :is(nav button,button),body.generating footer button{padding-inline:7px;font-size:13px}
+ body.generating header .deskLogo{margin-inline:0 5px}
+ #genHint{font-size:12px}
+ #genDesk #genNav{padding-inline:5px}
+}
+@media(max-width:1050px){
+ #genDesk{display:block;overflow:auto;scroll-padding-top:65px}
+ #genDesk #genNav{position:sticky;top:0;z-index:100;flex-direction:row;padding:4px 9px;gap:5px}
+ #genNav button{min-width:62px;min-height:49px;gap:3px;padding:3px}
+ #genNav button svg{width:18px;height:18px}
+ #genNav hr{display:none}
+ #genInput{padding:20px 0}
+ #genScroll,#genOptions{overflow:visible}
+ #genRack{border-top:1px solid var(--hair)}
+ #genOptions{padding:16px 20px}
+ #genSpecs,.generating #genPreview{display:none}
+ html[data-aw] body.generating:has(#genDesk) header,body.generating footer{padding:6px 9px;min-height:48px;gap:5px;flex-wrap:wrap}
+ html[data-aw] body.generating:has(#genDesk) header nav button{height:34px}
+ body.generating footer #shoot{min-width:0;padding:9px 12px;font-size:14px}
+}
+@media(max-width:660px){
+ #genLanes{grid-template-columns:1fr;gap:10px}
+ .gen-lane{grid-template-columns:105px 1fr auto}
+ .gen-list{grid-column:1;grid-row:1;height:80px}
+ #genDesk .gen-list .gen-drop span,body.generating footer :is(.space,#voicesOpen),body.generating header :is(#quality,#mp4,#focusDesk){display:none}
+ #genDesk .gen-list:has(.gen-item){grid-column:1/-1}
+ #genDesk .gen-lane .row{padding:7px;gap:4px}
+ #genDesk .gen-lane .row:last-child{margin-left:auto}
+ #genDesk #genBar{gap:7px}
+ #genShot{font-size:21px}
+ #genTime{font-size:11px;white-space:normal;padding-left:7px;order:5;flex-basis:100%;border:0;padding-left:0}
+ #genScroll{padding-inline:13px}
+ #genDesk #frames{grid-template-columns:1fr;gap:8px}
+ #genDesk #promptDock .promptHead{padding:5px;gap:2px}
+ #genDesk #promptDock .promptHead button{padding:6px;font-size:12px}
+ #genLink label{display:none}
+ #genDesk #genLink select{max-width:65%}
+ body.generating header nav{order:3;justify-content:center;width:100%}
+ body.generating footer #genInfo{max-width:100%}
+ body.generating footer #shoot{margin-left:auto}
+ body.generating footer #shoot:before{display:none}
+}
+/* With a single reference the entire tile remains the target. */
+#genDesk .gen-list .gen-item:only-child{min-height:100%;background:transparent;flex-direction:column;gap:7px;padding:8px;font-size:13px}
+#genDesk .gen-list .gen-item:only-child:hover{background:#ffffff45}
+#genDesk .gen-item:only-child img{width:100%;height:auto;max-height:clamp(40px,8vh,106px);min-height:0}
+#genDesk .gen-lane:not([data-kind=image]) .gen-item:only-child:before{
+ content:"";width:86px;height:54px;background:url(film-reels.svg) 50% 50%/300% 100%;flex-shrink:0
+}
+#genDesk .gen-lane[data-kind=audio] .gen-item:only-child:before{background-position:100% 50%}
+@media(max-width:660px){
+ #genDesk .gen-list .gen-item:only-child{flex-direction:row}
+ #genDesk .gen-item:only-child img{width:64px;height:50px}
+}
+@media(prefers-reduced-motion:reduce){.gen-drop:before{transition:none}}
+#telaBoard{background:white;border:1px solid var(--hair);border-radius:13px;padding:12px 14px;margin-bottom:10px}
+#genDesk #telaBoard :is(button,select){font-size:13px;padding:6px 10px}
+#genDesk #telaBoard #tmMode{background:#282b31;color:white;color-scheme:dark}
+#genDesk #telaBoard .tm-tools,#genDesk .tm-row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+#genDesk .tm-tools:not(:empty){margin:4px 0 7px}
+#genDesk .tm-row{border-top:1px solid var(--hair);padding:8px 0}
+#genDesk .tm-row span{flex:1;min-width:95px;overflow-wrap:anywhere}
+#genDesk .tm-row code{color:var(--accent)}
+#genDesk .tm-tools input[type=number]{width:82px;margin-left:6px}
+#genDesk #telaBoard button[data-tela-add]:hover{color:var(--accent);border-color:var(--action)}
+#telaKnobs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px}
+#telaKnobs small{grid-column:1/-1}
+#genDesk #telaBoard .tm-alert{color:var(--accent);font-weight:600}
+#telaReceipt{margin:10px 0;padding:9px 12px;line-height:1.6;border-left:3px solid var(--accent);font-variant-numeric:tabular-nums}
+#genDesk #telaBoard .tm-look{display:flex;align-items:center;gap:8px;min-width:0;flex:1 0 100%;margin:2px 0;color:inherit}
+#genDesk #telaBoard .tm-look input{flex:1;min-width:0;width:auto;padding:6px 9px}
+#genDesk .tm-key{flex:1 0 100%;min-width:0}
+#genDesk .tm-key summary{cursor:pointer}
+#genDesk .tm-key input[type=color]{margin-left:6px;vertical-align:middle;max-width:64px;padding:2px;height:30px}
+#genDesk .tm-play{flex:1 0 100%;display:block;max-width:100%;max-height:220px;object-fit:contain;background:#101214;border-radius:6px}
+#genDesk #tmActor{margin-top:8px}
+#genDesk #tmActorState{overflow-wrap:anywhere}
+#genDesk #tmActorLabel{min-width:0;flex:1 1 140px}
+#genDesk #tmActorUse{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+/* Timeline markers remain the same poses as in the director. */
+#genDesk #telaAnchors{margin:0 0 12px}
+#genDesk .tf-markers{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#genDesk .tf-aspect{color:#964213}
+#genDesk #tfAspect{font-size:12px;padding:7px;max-width:100%;white-space:normal}
+#genDesk .tf-pin{display:flex;align-items:center;gap:8px;max-width:100%;min-width:0;flex-wrap:wrap;background:white;border:1px solid var(--hair);border-radius:11px;padding:5px 9px}
+#genDesk .tf-pin label{display:flex;gap:6px;align-items:center;margin:0;color:#454956;font-size:12px}
+#genDesk .tf-pin input[type=number]{width:76px;font:13px/1.5 Consolas,monospace;padding:4px 6px}
+#genDesk .tf-pin img{width:60px;height:36px;object-fit:contain;border-radius:4px}
+#genDesk .tf-pin button{background:none;padding:5px 7px;color:var(--accent);border:0;font-size:13px}
+#genDesk .tf-pin button:hover{background:#fff1ea}
+#flowBox .row{flex-wrap:wrap;align-items:center;margin-top:6px}
+#flowBox #shotFlow{flex:1;min-width:124px;width:auto}
+#flowBox #flowHelp:not(:empty){display:block;margin:8px 0;border-left:2px solid var(--accent,#fa734b);padding-left:9px}
+#flowBox label{font-size:13px;line-height:1.65}
+
+#genShotModel {display:grid;gap:4px;text-align:left;width:100%;min-width:0;padding:8px 10px;margin-top:9px;border:1px solid var(--hair);background:#f5f5f6;color:var(--ink);white-space:normal;overflow-wrap:anywhere}
+#genShotModel:hover {border-color:var(--action)}
+#genShotModel span,#genShotModel small {font-size:12px;color:#51545b}
+#genShotModel strong {font-weight:600;font-size:13px}
+#genShotModel[data-alert=true] small {color:#993a0b}

@@ -17,6 +17,8 @@ pub const MAX_INPUTS: usize = 1024;
 pub struct Plan {
     pub clips: Vec<Clip>,
     #[serde(default)]
+    pub seam_ms: u64,
+    #[serde(default)]
     pub layers: Vec<Layer>,
     pub music: Option<Music>,
     pub height: u32,
@@ -191,8 +193,9 @@ fn grade(g: &Grade) -> Result<String, String> {
     }
     let mut f = String::new();
     if g.brightness != 1.0 || g.contrast != 1.0 {
+        // Escape every argument separator: the inner min() is also in the filter graph.
         let e = format!(
-            "clip((min(val*{},255)-127.5)*{}+127.5\\,0\\,255)",
+            "clip((min(val*{}\\,255)-127.5)*{}+127.5\\,0\\,255)",
             num(g.brightness),
             num(g.contrast)
         );
@@ -367,6 +370,15 @@ pub fn graph(p: &Plan, streams: &[Streams]) -> Result<Render, String> {
         parts: vec![],
     };
     let mut labels = String::new();
+    if !matches!(p.seam_ms, 0 | 3 | 5 | 10 | 20) {
+        return Err("主片剪點淡化值無效".into());
+    }
+    // At most 960 samples on each side. Even a one-frame clip holds 2,000 samples.
+    let seam = p.seam_ms * 48;
+    let cut = |left: &Clip, right: &Clip| {
+        left.file != right.file || left.start.checked_add(left.frames) != Some(right.start)
+            || left.volume != right.volume
+    };
     let mut main_total = 0;
     let mut captions = vec![];
     for (i, c) in p.clips.iter().enumerate() {
@@ -405,10 +417,16 @@ pub fn graph(p: &Plan, streams: &[Streams]) -> Result<Render, String> {
             v += &format!(",fade=in:0:{fade},fade=out:{}:{fade}", n - 1 - fade)
         }
         b.parts.push(format!("{v}[v{i}]"));
-        b.parts.push(format!(
-            "{}[a{i}]",
-            audio(input, c.start, n, c.volume, s.audio)
-        ));
+        let mut a = audio(input, c.start, n, c.volume, s.audio);
+        if seam > 0 && s.audio && c.volume > 0. {
+            if i > 0 && cut(&p.clips[i - 1], c) {
+                a += &format!(",afade=in:ss=0:ns={seam}");
+            }
+            if p.clips.get(i + 1).is_some_and(|next| cut(c, next)) {
+                a += &format!(",afade=out:ss={}:ns={seam}", n * SPF - seam - 1);
+            }
+        }
+        b.parts.push(format!("{a}[a{i}]"));
         labels += &format!("[v{i}][a{i}]");
         if let Some(k) = c.caption {
             if k >= streams.len() {
@@ -727,6 +745,27 @@ mod tests {
         assert!(r.filters.ends_with("[main0]fps=24,format=yuv420p[outv]"));
     }
     #[test]
+    fn handle_only_real_main_audio_seams() {
+        let mut p = plan(r#"{"height":720,"seam_ms":5,"clips":[
+            {"file":0,"start":0,"frames":2,"volume":1,"zoom":[100,100],"fade":0},
+            {"file":0,"start":2,"frames":1,"volume":1,"zoom":[100,100],"fade":0},
+            {"file":1,"start":3,"frames":1,"volume":1,"zoom":[100,100],"fade":0}
+        ]}"#);
+        let r = graph(&p, &av()).unwrap();
+        assert_eq!(r.total, 4);
+        assert_eq!(r.filters.matches("afade=").count(), 2);
+        assert!(r.filters.contains("afade=out:ss=1759:ns=240[a1]"));
+        assert!(r.filters.contains("afade=in:ss=0:ns=240[a2]"));
+        p.seam_ms = 0;
+        assert!(!graph(&p, &av()).unwrap().filters.contains("afade="));
+        p.seam_ms = 20;
+        p.clips[1].volume = 0.7;
+        let fx = graph(&p, &av()).unwrap().filters;
+        assert!(fx.contains("afade=in:ss=0:ns=960,afade=out:ss=1039:ns=960[a1]"));
+        p.seam_ms = 1000;
+        assert!(graph(&p, &av()).is_err());
+    }
+    #[test]
     fn tracks_extend_with_black_and_order_first_on_top() {
         let p = plan(&format!(
             r#"{{{BASE},"music":null,"tracks":[
@@ -803,7 +842,7 @@ mod tests {
         let p = plan(r#"{"height":720,"music":null,"clips":[{"file":0,"start":0,"frames":48,"volume":1,"zoom":[100,100],"fade":0,"caption":null,"grade":{"brightness":1.2,"contrast":1,"saturation":0}}],
             "subtitles":[{"file":1,"start":0,"frames":10},{"file":2,"start":10,"frames":100}]}"#);
         let r = graph(&p, &av()).unwrap();
-        assert!(r.filters.contains("lutrgb=r=clip((min(val*1.2,255)-127.5)*1+127.5\\,0\\,255)"));
+        assert!(r.filters.contains("lutrgb=r=clip((min(val*1.2\\,255)-127.5)*1+127.5\\,0\\,255)"));
         assert!(r.filters.contains("colorchannelmixer=rr=0.213:"));
         assert!(r.filters.contains("overlay=x=0:y=540:enable='between(n,10,47)'"));
         let p = plan(r#"{"height":720,"music":null,"clips":[{"file":0,"start":0,"frames":48,"volume":1,"zoom":[100,100],"fade":0,"caption":null}],

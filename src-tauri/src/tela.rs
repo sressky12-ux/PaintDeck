@@ -9,18 +9,23 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
+#[path = "tela_catalog.rs"]
+pub mod catalog;
+
 pub const CHECKPOINT: &str = "eros-v1-int4.safetensors";
 pub const TEXT: &str = "qwen3vl_32b_minimax_h3_int4.safetensors";
 pub const VAES: [&str; 2] = ["minimax_h3_video_vae_int8_convrot.safetensors", "minimax_h3_audio_vae_fp32.safetensors"];
 /// 安裝精靈固定基準版，保留舊版回退與使用者的更新偏好
-pub const PIN_TAG: &str = "v0.5.25";
-/// cu128 要 CUDA 12.8 以上的驅動；cu134 要 13.0 以上，舊驅動不能跑，所以固定用 cu128
+pub const PIN_TAG: &str = "v0.6.3";
+/// Keep working engines in place even when the fresh-install baseline advances.
+pub const MIN_TAG: &str = "v0.5.25";
+/// cu128 要 CUDA 12.8 以上的驅動；cu134 要 13.0 以上，舊驅動不能跑，保守預設用 cu128
 pub const ASSET: &str = if cfg!(windows) { "tela-windows-x86_64-cu128.zip" } else { "tela-linux-x86_64-cu128.tar.gz" };
-const PIN_SIZE: u64 = if cfg!(windows) { 607_675_862 } else { 635_193_260 };
+const PIN_SIZE: u64 = if cfg!(windows) { 612056240 } else { 639766208 };
 const PIN_SHA: &str = if cfg!(windows) {
-    "d3484530f6e35c2ceb823e038dd98d5b43aadb5c77b068a321f90b4afaf5d292"
+    "5b15704864bd5cca3443791d7c19a467caf5f11565f57cdd2bdcff25afde68ae"
 } else {
-    "5a637c0274550dbd05b4815f882a1ee868700a0629ec0570342f71ca720c411b"
+    "d96497dcbb8c9d11392de5737e4914a652366796f8f5e2db6816a799f9eef363"
 };
 pub const LATEST_API: &str = "https://api.github.com/repos/sfumato-ai/tela/releases/latest";
 /// 多久問一次官方最新版
@@ -42,6 +47,28 @@ pub fn pinned() -> Release {
         sha256: PIN_SHA.into(),
     }
 }
+pub fn engine_for(gpus: &[serde_json::Value]) -> Release {
+    let mut pin = pinned();
+    if gpus
+        .iter()
+        .filter(|g| g["vendor"].as_str().is_none_or(|v| v == "nvidia"))
+        .filter_map(|g| g["driver"].as_str()?.split('.').next()?.parse::<u32>().ok())
+        .any(|major| major >= 580)
+    {
+        pin.url = pin.url.replace("cu128", "cu134");
+        pin.size = if cfg!(windows) { 486208847 } else { 505277567 };
+        pin.sha256 = if cfg!(windows) {
+            "c66bb825d6725f7fbb15f4c2f16b22d0a1adbc18f2d5c96681eafb74e1dc0f89"
+        } else {
+            "a649931eaaf68bf9c1e70bc02c8d792a72a076d38955d011eb9cdcb58247ca76"
+        }
+        .into();
+    }
+    pin
+}
+pub fn recommended() -> Release {
+    engine_for(&crate::gpu::detect(false).0)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,11 +87,19 @@ pub struct State {
     pub auto: bool,
     /// 使用者設的預設底模（檔名）；None＝自動挑
     pub checkpoint: Option<String>,
+    /// 常駐服務閒置多久自動釋放顯存（秒）；None＝預設 300，0＝不自動
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_unload_seconds: Option<u32>,
+}
+
+pub const DEFAULT_IDLE_UNLOAD: u32 = 300;
+pub fn idle_unload(s: &State) -> u32 {
+    s.idle_unload_seconds.unwrap_or(DEFAULT_IDLE_UNLOAD)
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { version: None, previous: None, verified: false, skip: vec![], checked: 0, latest: None, auto: true, checkpoint: None }
+        Self { version: None, previous: None, verified: false, skip: vec![], checked: 0, latest: None, auto: true, checkpoint: None, idle_unload_seconds: None }
     }
 }
 
@@ -91,6 +126,7 @@ pub fn find(root: &Path, models: &Path, kind: &str, name: &str) -> Option<PathBu
 
 /// 同 find，另外認 ComfyUI 一般的 models\<種類>\：使用者可能把同一顆檔案放在那裡
 pub fn locate(root: &Path, models: &Path, kind: &str, name: &str) -> Option<PathBuf> {
+    if kind == "diffusion_models" { return catalog::path(root, models, name); }
     find(root, models, kind, name).or_else(|| Some(models.join(kind).join(name)).filter(|p| p.is_file()))
 }
 
@@ -122,7 +158,7 @@ fn listed(root: &Path, models: &Path, kind: &str) -> Vec<String> {
 
 /// 已安裝、可以拿來拍的底模（RelayVSR 放大器放在同一個資料夾，但不能當底模）
 pub fn installed(root: &Path, models: &Path) -> Vec<String> {
-    listed(root, models, "diffusion_models").into_iter().filter(|n| !n.to_ascii_lowercase().starts_with("relayvsr")).collect()
+    catalog::scan(root, models).installed()
 }
 
 pub fn text_encoders(root: &Path, models: &Path) -> Vec<String> {
@@ -131,14 +167,7 @@ pub fn text_encoders(root: &Path, models: &Path) -> Vec<String> {
 
 /// 沒指定底模時用哪一顆：使用者設的 → 內建推薦 → 第一顆已安裝的；都沒有就回內建推薦（安裝用）
 pub fn default_model(root: &Path, models: &Path) -> String {
-    let has = |n: &str| locate(root, models, "diffusion_models", n).is_some();
-    if let Some(n) = read_state(root).checkpoint.filter(|n| model_name(n) && has(n)) {
-        return n;
-    }
-    if has(CHECKPOINT) {
-        return CHECKPOINT.into();
-    }
-    installed(root, models).into_iter().next().unwrap_or_else(|| CHECKPOINT.into())
+    catalog::scan(root, models).default
 }
 
 /// 用這顆底模、這個文字編碼器拍，還缺什麼（給畫面看的名字）
@@ -148,7 +177,13 @@ pub fn lacking(root: &Path, models: &Path, base: &str, text: &str) -> Vec<String
         out.push("Tela 執行檔".to_string());
     }
     let files = [("diffusion_models", base), ("text_encoders", text), ("vae", VAES[0]), ("vae", VAES[1])];
-    out.extend(files.into_iter().filter(|(k, n)| locate(root, models, k, n).is_none()).map(|(_, n)| n.to_string()));
+    for (kind,name) in files {
+        if locate(root,models,kind,name).is_none() {
+            out.push(name.to_owned());
+        } else if kind=="diffusion_models" {
+            if let Err(why)=catalog::verify(root,models,name){out.push(why)}
+        }
+    }
     out
 }
 
@@ -276,6 +311,34 @@ pub fn flags(root: &Path) -> Vec<String> {
     found
 }
 
+/// 常駐服務 `tela serve` 支援的能力；依執行檔路徑＋修改時間＋大小快取。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ServeCaps {
+    pub preview: bool,
+    pub idle_unload: bool,
+}
+
+pub fn serve_caps(root: &Path) -> ServeCaps {
+    type Seen = (PathBuf, SystemTime, u64, Instant, ServeCaps);
+    static CACHE: Mutex<Option<Seen>> = Mutex::new(None);
+    let exe = exe(root);
+    let Ok(meta) = std::fs::metadata(&exe) else { return ServeCaps::default() };
+    let (time, size) = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, t, n, at, found)) = cache.as_ref() {
+        if (p, *t, *n) == (&exe, time, size) && ((found.preview || found.idle_unload) || at.elapsed() < Duration::from_secs(60)) {
+            return *found;
+        }
+    }
+    let help = ask(&exe, &["serve", "--help"]).unwrap_or_default();
+    let caps = ServeCaps {
+        preview: help.contains("--preview") || flags(root).iter().any(|f| f == "--preview"),
+        idle_unload: help.contains("--idle-unload-seconds"),
+    };
+    *cache = Some((exe, time, size, Instant::now(), caps));
+    caps
+}
+
 fn parse_version(text: &str) -> Option<String> {
     let w = text.split_whitespace().skip_while(|w| *w != "tela").nth(1)?;
     semver(w).map(|_| format!("v{}", w.trim_start_matches('v')))
@@ -295,9 +358,13 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// GitHub releases/latest 的回應 → 這台要下載的檔（名字、大小、SHA256）
 pub fn parse_latest(v: &serde_json::Value) -> Result<Release, String> {
     let tag = v["tag_name"].as_str().filter(|t| semver(t).is_some()).ok_or("官方最新版的版本號認不得")?;
-    let a = v["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"] == ASSET)).ok_or_else(|| format!("官方 {tag} 沒有 {ASSET}"))?;
-    let sha = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|h| h.len() == 64).ok_or("官方發行檔沒有附 SHA256")?;
-    let url = a["browser_download_url"].as_str().filter(|u| u.starts_with("https://github.com/sfumato-ai/tela/releases/download/")).ok_or("官方發行檔的網址不對")?;
+    let list = v["assets"].as_array().ok_or("沒有可下載的 Tela 發行檔")?;
+    let name=if list.iter().any(|a|a["name"]==ASSET.replace("cu128","cu134")) && recommended().url.contains("cu134"){
+        ASSET.replace("cu128","cu134")
+    }else{ASSET.to_owned()};
+    let a = list.iter().find(|a| a["name"]==name).ok_or_else(||format!("官方 {tag} 沒有 {name}"))?;
+    let sha = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|h| h.len() == 64 && h.bytes().all(|c|c.is_ascii_hexdigit())).ok_or("官方發行檔沒有附 SHA256")?;
+    let url = a["browser_download_url"].as_str().filter(|u| *u == format!("https://github.com/sfumato-ai/tela/releases/download/{tag}/{name}")).ok_or("官方發行檔的網址不對")?;
     Ok(Release { tag: tag.into(), url: url.into(), size: a["size"].as_u64().ok_or("官方發行檔沒有大小")?, sha256: sha.to_ascii_lowercase() })
 }
 
@@ -402,7 +469,13 @@ mod tests {
         s.skip.clear();
         s.auto = false;
         assert_eq!(should_update(&s, true), None);
-        assert_eq!(pinned().url, format!("https://github.com/sfumato-ai/tela/releases/download/v0.5.25/{ASSET}"));
+        assert_eq!(pinned().url, format!("https://github.com/sfumato-ai/tela/releases/download/v0.6.3/{ASSET}"));
+        assert_eq!(engine_for(&[json!({"driver":"579.0"})]),pinned());
+        assert_eq!(engine_for(&[json!({"driver":"610.0","vendor":"amd"})]),pinned());
+        let fast=engine_for(&[json!({"driver":"580.1","vendor":"nvidia"})]);
+        assert!(fast.url.contains("cu134")&&fast.size>400_000_000);
+        assert_ne!(fast.sha256,pinned().sha256);
+        assert!(newer(PIN_TAG, MIN_TAG));
     }
 
     #[test]
@@ -412,7 +485,7 @@ mod tests {
         let (root, models) = (base.join("tela"), base.join("models"));
         let put = |p: PathBuf| {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b"x").unwrap();
+            catalog::fixture(&p, "BF16");
         };
         assert_eq!(missing(&root, &models).len(), 5);
         put(models.join("tela/diffusion_models").join(CHECKPOINT));
@@ -434,12 +507,17 @@ mod tests {
         let (root, models) = (base.path().join("tela"), base.path().join("models"));
         let put = |p: PathBuf| {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b"x").unwrap();
+            catalog::fixture(&p, "BF16");
         };
         let set = |n: Option<&str>| save(&root, &State { checkpoint: n.map(Into::into), ..State::default() }).unwrap();
         assert_eq!(default_model(&root, &models), CHECKPOINT);
         assert!(missing(&root, &models).contains(&CHECKPOINT.to_string()));
-        put(models.join("tela/diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors"));
+        // A real upscaler is not an H3 checkpoint. Exercise content detection rather
+        // than fabricating H3 tensors underneath an unrelated filename.
+        let relay=models.join("tela/diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors");
+        std::fs::create_dir_all(relay.parent().unwrap()).unwrap();
+        let header=br#"{"__metadata__":{"format":"relayvsr"},"conv.weight":{"shape":[1],"dtype":"I8","data_offsets":[0,1]}}"#;
+        std::fs::write(&relay,[(header.len() as u64).to_le_bytes().as_slice(),header,&[1]].concat()).unwrap();
         put(models.join("tela/diffusion_models/readme.txt"));
         assert!(installed(&root, &models).is_empty(), "放大器和雜檔不算底模");
         put(root.join("models/diffusion_models/b-int8.safetensors"));
@@ -458,6 +536,30 @@ mod tests {
         assert_eq!(default_model(&root, &models), "plain.safetensors");
     }
 
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "local, hash-verified release archives; engine startup only"]
+    fn real_tela_archive_activation() {
+        let dir=PathBuf::from(std::env::var_os("PAINTDECK_TEST_ARCHIVES").unwrap());
+        let tmp=tempfile::tempdir().unwrap();
+        let root=tmp.path().join("全新安裝 含空格");
+        for driver in ["570","580"] {
+            let release=engine_for(&[json!({"driver":driver})]);
+            let zip=dir.join(release.url.rsplit('/').next().unwrap());
+            assert_eq!(zip.metadata().unwrap().len(),release.size);
+            assert_eq!(crate::setup::sha256_file(&zip).unwrap(),release.sha256);
+            let state=install(&root,&zip,PIN_TAG).unwrap();
+            assert!(state.verified);
+            assert_eq!(version_of(&exe(&root)).as_deref(),Some(PIN_TAG));
+            let render=flags(&root);
+            assert!(render.iter().any(|arg|arg=="--prompt") && render.iter().any(|arg|arg=="--quant"));
+            assert!(ask(&exe(&root), &["serve","--help"]).unwrap().contains("--checkpoint"));
+            assert!(serve_caps(&root).idle_unload);
+        }
+        assert!(root.join("bin.prev").is_dir());
+        rollback(&root,false).unwrap();
+        assert_eq!(version_of(&exe(&root)).as_deref(),Some(PIN_TAG));
+    }
     #[test]
     fn old_state_json_still_loads() {
         let s: State = serde_json::from_value(json!({"version":"v0.5.26","previous":null,"verified":false,"skip":[],"checked":1,"latest":null,"auto":false})).unwrap();

@@ -54,7 +54,7 @@ test('快取大小讀取失敗時不能直接清理', async () => {
   assert.match(h.node('cacheSummary').textContent, /fixture unavailable/);
 });
 
-function installHarness(key, fail = false) {
+function installHarness(key, fail = false, civ=1) {
   const text = source('setup.js');
   const begin = text.indexOf('async function startRun(');
   assert.ok(begin >= 0);
@@ -63,7 +63,8 @@ function installHarness(key, fail = false) {
   const F = id => {if (!nodes.has(id)) nodes.set(id, {value:'',textContent:'',replaceChildren(){}}); return nodes.get(id);};
   F('wizCivitaiKey').value = key;
   const calls = [];
-  const context = vm.createContext({F,tauri:null,runSeq:0,guided:false,record:null,blocked:()=>false,store:{set(){}}, scan:true, chk:{data:{has_key:false}}, pick:{packs:new Set(['anima'])},
+  const context = vm.createContext({F,tauri:null,runSeq:0,guided:false,record:null,blocked:()=>false,store:{set(){}}, scan:true, chk:{data:{has_key:false}}, pick:{packs:new Set(civ?["anima","anima_loras"]:["anima"])},
+    verifyOnly:false,manualRetry:false,changeEnvironment:()=>false,buildPlan:()=>({civ}),
     finished:false, failedRun:false, usable:false, poll:null,
     chosen:() => ({data_root:'fixture-station', comfy_dir:'fixture-comfy'}),
     api:async (url, options) => {calls.push({url,options}); if (fail) throw Error('fixture rejected');},
@@ -92,4 +93,10 @@ test('安裝請求未送成功時保留輸入供重試，畫面不顯示金鑰',
   assert.equal(h.F('wizCivitaiKey').value, 'TEST-ONLY-KEY');
   assert.equal(h.F('runPhase').innerHTML.includes('TEST-ONLY-KEY'), false);
   assert.equal(h.F('nextBtn').textContent, '重試');
+});
+
+test('沒有 Civitai 缺檔就不送出輸入框的金鑰', async () => {
+  const h = installHarness('TEST-ONLY-KEY',false,0); await h.run();
+  assert.equal(Object.hasOwn(h.calls[0].options.json,'civitai_key'),false);
+  assert.equal(h.hasKey(),false);
 });

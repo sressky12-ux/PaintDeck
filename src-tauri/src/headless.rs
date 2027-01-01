@@ -379,7 +379,7 @@ async fn run_main(o: Options, cfg: Config, wizard: Arc<Setup>, listener: tokio::
         std::thread::spawn(move || {
             launcher::set_pci_order(has_local_extras(&data));
             if !launcher::port_open(comfy_port) && !crate::gpu::prefs().external {
-                if setup::comfy_upgradable(&dir) {
+                if setup::auto_upgrade_needed(&dir) {
                     launcher::set_note(Some(format!("正在把 ComfyUI 升級到 {}（約 1～3 分鐘，只有這一次），好了會自己開", setup::COMFY_VERSION)));
                 }
                 match setup::auto_upgrade_comfy(&dir, &res) {

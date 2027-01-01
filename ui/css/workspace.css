@@ -513,8 +513,66 @@ body #desk {
 #pair select {
   width: 100%;
 }
+#pair > div {
+  min-width: 0;
+}
+#pair video {
+  max-height: 50dvh;
+}
 #pairSeek {
+  min-width: 125px;
   flex: 1;
+}
+#pairTime {
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+  min-width: 12ch;
+}
+#compareDialog .pair-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#compareDialog .pair-controls {
+  margin: 14px 0 0;
+}
+#compareDialog .pair-marks {
+  margin: 12px 0 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+#compareDialog .pair-marks label {
+  color: var(--type);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+#compareDialog .pair-marks input {
+  width: 7em;
+  color: var(--type);
+  font-variant-numeric: tabular-nums;
+}
+#compareDialog :is(#pairListen, #pairRate) {
+  width: auto;
+}
+#pairMessage {
+  color: var(--muted);
+}
+@media (max-width: 680px) {
+  #compareDialog { padding: 10px; }
+  #pair { gap: 8px; margin: 6px 0; }
+  #compareDialog .pair-controls { margin-top: 8px; }
+  #compareDialog .pair-marks { margin-top: 6px; padding-top: 6px; }
+  #compareDialog .pair-meta button { padding: 4px 8px; }
+  #compareDialog .row { gap: 6px; }
+  #pairSeek { order: 1; flex-basis: 100%; }
+  #pair video { max-height: max(100px, 18dvh); margin: 4px 0; }
+  #pairTime { margin-left: auto; min-width: 0; }
 }
 body[data-mode="color"] :is(#titleFields, #effectsFields, #zoomFields, #editor),
 body[data-mode="fx"] :is(#titleFields, #gradeFields, #editor),

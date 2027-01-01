@@ -97,7 +97,7 @@ pub struct Service {
     pub(super) cancels: Mutex<HashMap<String, CancellationToken>>,
     /// 上一次改寫的摘要（秒數等），狀態列用
     pub(super) last: Mutex<Value>,
-    /// 升級換模型（拿掉官方 PE、換新 9B，server\api_pe.rs retire_old_models）做到哪：{phase, msg, pct}；沒在做＝null
+    /// 舊模型相容性通知：{phase, msg}；無通知時為 null
     pub(super) retire: Mutex<Value>,
     pub(super) http: reqwest::Client,
     /// 外接 API 用（要走使用者設的代理；上面那個只連本機）

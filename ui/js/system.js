@@ -47,7 +47,9 @@ export function openHelp() {
 // ---------------------------------------------------------------- 全域快捷鍵
 function globalKeys(e) {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (e.altKey && !e.ctrlKey && /^[0-9]$/.test(e.key) && !typing(e)) {
+  // 原生挑圖、預覽與傳統視窗各自處理快捷鍵；不能在對話框底下換頁。
+  if (document.querySelector("dialog[open],#finder:not([hidden])")) return;
+  if (e.altKey && !e.ctrlKey && /^[0-9]$/.test(e.key) && !typing(e) && !document.querySelector(".modal:not([hidden])")) {
     const page = altPage(e.key);
     if (page) { e.preventDefault(); app.showPage(page); }
     return;

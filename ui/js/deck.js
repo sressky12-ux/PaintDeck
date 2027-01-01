@@ -52,6 +52,7 @@ export const ICONS = {
   gear: '<path d="M10 3H14L15 6L17 7L20 6L22 10L20 12V14L21 16L18 19L15 18L14 21H10L9 18L6 19L3 16L4 14V12L2 10L4 6L7 7L9 6Z"/><circle cx="12" cy="12" r="3"/>',
   arrowL: '<path d="M21 12H4L11 5M4 12L11 19"/>',
   arrowR: '<path d="M3 12H20L13 5M20 12L13 19"/>',
+  resizeV: '<path d="M12 3V21M6 9L12 3L18 9M6 15L12 21L18 15"/>',
   arrowU: '<path d="M12 21V4L5 11M12 4L19 11"/>',
   arrowD: '<path d="M12 3V20L5 13M12 20L19 13"/>',
   external: '<path d="M13 4H20V11M20 4L10 14M9 6H4V20H18V15"/>',

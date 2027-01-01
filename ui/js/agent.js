@@ -1,3 +1,4 @@
+import { stopTracked } from "./cloud-recovery.js";
 import { prepareLocal } from "./health.js";
 import { modelChoice } from "./modelchoice.js";
 // 生圖助手：用中文說想要什麼 → 助手寫提示詞、畫、看圖、挑毛病、再畫 → 交卷。
@@ -1432,7 +1433,7 @@ export function init() {
   F("agCloudStop").onclick = async () => {
     const kind = cloudKind();
     if (!confirm(STOP_ASK[kind])) return;
-    try { cloud = await api("/api/agent/cloud/stop", { json: {} }); paintCloud(); toast(cloud.msg || "已停止", "ok"); }
+    try { cloud = await stopTracked(api, "/api/agent/cloud", kind==="runpod" ? cloud?.pod : null); paintCloud(); toast(cloud.msg || "已停止", "ok"); }
     catch (e) { toast((kind === "runpod" ? "關機失敗：" : "停止失敗：") + e.message + (kind === "runpod" ? "\n請到 RunPod 網站確認機器有沒有刪掉。" : ""), "err"); }
   };
   F("agCloudCfg").onclick = () => openCloudCfg();

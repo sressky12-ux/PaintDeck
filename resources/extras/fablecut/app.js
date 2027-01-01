@@ -2436,7 +2436,11 @@ function showMediaMenu(x, y, m) {
     else {
       item("Create proxy (540p)", () => createProxies([m], 540), why);
       item("Create proxy (720p)", () => createProxies([m], 720), why);
+      item("建立代理檔（1080p）", () => createProxies([m], 1080), why);
     }
+    sep();
+    item("多格取樣預覽…", () => openContactSheetDialog(m), why);
+    item("參考片剪輯分析…", () => openAnalyzeDialog(m), why);
   }
   sep();
   item(m.favorite ? "Remove from favorites" : "Add to favorites", () => setMediaFavorite([m.id], !m.favorite));
@@ -2486,9 +2490,14 @@ function showMediaInfo(m, x, y) {
   ].filter(([, v]) => v);
   const pop = document.createElement("div");
   pop.className = "ctx-menu bin-pop bin-info";
+  const videoBtns = m.kind === "video"
+    ? `<div class="bin-info-actions"><button type="button" class="btn tiny" data-mi-sheet>多格取樣預覽…</button><button type="button" class="btn tiny" data-mi-analyze>參考片剪輯分析…</button></div>`
+    : "";
   pop.innerHTML = `<div class="bin-pop-title"></div><table>${rows.map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join("")}</table>` +
-    (m.size == null && state.connected ? `<div class="bin-pop-hint">Reading the file's details…</div>` : "");
+    (m.size == null && state.connected ? `<div class="bin-pop-hint">Reading the file's details…</div>` : "") + videoBtns;
   pop.querySelector(".bin-pop-title").textContent = m.name;
+  pop.querySelector("[data-mi-sheet]")?.addEventListener("click", () => { hideTrackCtxMenu(); openContactSheetDialog(m); });
+  pop.querySelector("[data-mi-analyze]")?.addEventListener("click", () => { hideTrackCtxMenu(); openAnalyzeDialog(m); });
   showPopover(pop, x, y);
   if (m.size == null) refreshMediaInfo([m]);
 }
@@ -5938,8 +5947,9 @@ function renderInspector(lite) {
       ${row("Gain", `<input type="range" data-k="gain" min="-24" max="24" step="0.1" value="${fmtInspNum(clipGainDb(c), 0.1)}" title="Clip gain, applied before volume — Ctrl/Cmd-click: reset">
          <span class="val" data-val="gain" data-unit=" dB">${fmtInspNum(clipGainDb(c), 0.1)} dB</span>`, "", "gain")}
       ${row("Normalize", `<span class="insp-ctrls"><select data-norm-target title="Loudness target">${NORMALIZE_TARGETS.map((t) =>
-        `<option value="${t.id}" ${t.id === nt.id ? "selected" : ""}>${t.label}</option>`).join("")}</select>
+        `<option value="${t.id}" ${t.id === nt.id ? "selected" : ""}>${t.label}</option>`).join("")}<option value="custom" ${nt.id === "custom" ? "selected" : ""}>自訂…</option></select>
         <button type="button" class="btn tiny" data-norm-run title="Measure the selected clips and set their gain to hit this target (linked stems share one gain)">Apply</button></span>`)}
+      ${nt.id === "custom" ? row("自訂目標", `<span class="insp-norm-custom"><select data-norm-mode title="選擇響度（LUFS）或峰值（dBFS）"><option value="lufs" ${nt.mode === "lufs" ? "selected" : ""}>LUFS 響度</option><option value="peak" ${nt.mode === "peak" ? "selected" : ""}>峰值 dBFS</option></select><input type="number" data-norm-val min="-60" max="0" step="0.5" value="${nt.value}" title="目標數值（例如 -14、-18、-1）"></span>`) : ""}
       ${row("Noise", `<span class="insp-ctrls"><select data-denoise title="${state.connected && state.ffmpeg
         ? "Noise reduction (ffmpeg FFT denoiser) — renders a cleaned copy of the file; Off switches back to the original"
         : "Noise reduction needs the server with ffmpeg on PATH"}" ${state.connected && state.ffmpeg ? "" : "disabled"}>${["off", ...DENOISE_LEVELS].map((v) =>
@@ -5954,6 +5964,8 @@ function renderInspector(lite) {
   }
   if (c.kind === "audio") {
     const duckN = c.keyframes?.duck?.length || 0;
+    const dp = duckParams();
+    const dpSum = duckParamsSummary(dp);
     const lanes = audioTrackIds().filter((id) => id !== c.track);
     html += `<div class="insp-section"><h3>Auto-duck</h3>
       ${row("Under", `<select data-duck-under title="Lower this clip wherever there is sound on these tracks (dialogue / VO)">
@@ -5961,6 +5973,13 @@ function renderInspector(lite) {
       ${row("Amount", `<span class="insp-ctrls"><input type="number" data-duck-amount min="-40" max="-1" step="1" value="${duckAmount()}" title="How far to dip, dB" style="max-width:64px"> dB
         <button type="button" class="btn tiny" data-duck-run title="Write duck keyframes on the selected clips">Apply</button>
         ${duckN ? `<button type="button" class="btn tiny" data-duck-clear title="Remove the ducking">Clear</button>` : ""}</span>`)}
+      <details class="insp-details" data-duck-adv>
+        <summary>進階參數${dpSum ? `<span class="insp-details-sum">${escapeHtml(dpSum)}</span>` : ""}</summary>
+        ${row("門檻", `<span class="insp-ctrls"><input type="number" data-duck-threshold min="-60" max="-10" step="1" value="${dp.threshold}" title="高於此音量才算人聲；環境太吵可調高" style="max-width:68px"> dBFS</span>`)}
+        ${row("壓低時間", `<span class="insp-ctrls"><input type="number" data-duck-attack min="0.02" max="2" step="0.05" value="${dp.attack}" title="說話前幾秒開始壓低配樂" style="max-width:68px"> 秒</span>`)}
+        ${row("恢復時間", `<span class="insp-ctrls"><input type="number" data-duck-release min="0.05" max="3" step="0.05" value="${dp.release}" title="停說後幾秒恢復原音量" style="max-width:68px"> 秒</span>`)}
+        <div class="insp-details-actions"><button type="button" class="btn tiny" data-duck-reset title="還原為門檻 -40 dBFS、壓低 0.3 秒、恢復 0.6 秒">重設預設</button></div>
+      </details>
       ${duckN ? `<div class="insp-note">${duckN} duck keyframe${duckN === 1 ? "" : "s"} — the dashed line on the clip shows the ducked level.</div>` : ""}
     </div>`;
   }
@@ -6149,11 +6168,44 @@ function renderInspector(lite) {
   els.inspector.querySelector("[data-duck-amount]")?.addEventListener("change", (e) => {
     try { localStorage.setItem(DUCK_KEY, String(clamp(+e.target.value || -12, -40, -1))); } catch { }
   });
+  const saveDuckAdv = () => {
+    const readNum = (sel, def, lo, hi) => {
+      const el = els.inspector.querySelector(sel);
+      const raw = el ? String(el.value).trim() : "";
+      const n = raw === "" ? def : Number(raw);
+      return clamp(Number.isFinite(n) ? n : def, lo, hi);
+    };
+    const thr = readNum("[data-duck-threshold]", DUCK_DEFAULTS.threshold, -60, -10);
+    const atk = readNum("[data-duck-attack]", DUCK_DEFAULTS.attack, 0.02, 2);
+    const rel = readNum("[data-duck-release]", DUCK_DEFAULTS.release, 0.05, 3);
+    const next = { threshold: Math.round(thr), attack: Math.round(atk * 100) / 100, release: Math.round(rel * 100) / 100 };
+    try { localStorage.setItem(DUCK_PARAMS_KEY, JSON.stringify(next)); } catch { }
+    const sumEl = els.inspector.querySelector("[data-duck-adv] > summary");
+    if (sumEl) {
+      const s = duckParamsSummary(next);
+      sumEl.innerHTML = `進階參數${s ? `<span class="insp-details-sum">${escapeHtml(s)}</span>` : ""}`;
+    }
+    return next;
+  };
+  for (const sel of ["[data-duck-threshold]", "[data-duck-attack]", "[data-duck-release]"])
+    els.inspector.querySelector(sel)?.addEventListener("change", saveDuckAdv);
+  els.inspector.querySelector("[data-duck-reset]")?.addEventListener("click", () => {
+    try { localStorage.removeItem(DUCK_PARAMS_KEY); } catch { }
+    const open = els.inspector.querySelector("[data-duck-adv]")?.open;
+    renderInspector();
+    const adv = els.inspector.querySelector("[data-duck-adv]");
+    if (adv && open) adv.open = true;
+  });
   els.inspector.querySelector("[data-duck-run]")?.addEventListener("click", () => {
     const sel = selectedClips();
+    const hasAdv = !!els.inspector.querySelector("[data-duck-threshold]");
+    const adv = hasAdv ? saveDuckAdv() : duckParams();
     autoDuckClips(sel.length ? sel : [c], {
       under: els.inspector.querySelector("[data-duck-under]")?.value || null,
       amount: clamp(+els.inspector.querySelector("[data-duck-amount]")?.value || -12, -40, -1),
+      threshold: adv.threshold,
+      attack: adv.attack,
+      release: adv.release,
     });
   });
   els.inspector.querySelector("[data-duck-clear]")?.addEventListener("click", () => {
@@ -6161,13 +6213,27 @@ function renderInspector(lite) {
     clearDuck(sel.length ? sel : [c]);
   });
   els.inspector.querySelector("[data-norm-target]")?.addEventListener("change", (e) => {
+    const prev = (() => { try { return localStorage.getItem(NORMALIZE_KEY); } catch { return null; } })();
     try { localStorage.setItem(NORMALIZE_KEY, e.target.value); } catch { }
+    if (prev === "custom" || e.target.value === "custom") renderInspector();
   });
+  const saveNormCustom = () => {
+    const mode = els.inspector.querySelector("[data-norm-mode]")?.value === "peak" ? "peak" : "lufs";
+    const raw = els.inspector.querySelector("[data-norm-val]")?.value;
+    const def = mode === "peak" ? -1 : -14;
+    const value = clamp(raw === "" || raw == null ? def : Number(raw), -60, 0);
+    const next = { mode, value: Number.isFinite(value) ? Math.round(value * 10) / 10 : def };
+    try { localStorage.setItem(NORMALIZE_CUSTOM_KEY, JSON.stringify(next)); } catch { }
+    return next;
+  };
+  els.inspector.querySelector("[data-norm-mode]")?.addEventListener("change", saveNormCustom);
+  els.inspector.querySelector("[data-norm-val]")?.addEventListener("change", saveNormCustom);
   els.inspector.querySelector("[data-denoise]")?.addEventListener("change", (e) => {
     const sel = selectedClips();
     denoiseClips(sel.length ? sel : [c], e.target.value);
   });
   els.inspector.querySelector("[data-norm-run]")?.addEventListener("click", () => {
+    if (els.inspector.querySelector("[data-norm-mode]")) saveNormCustom();
     const sel = selectedClips();
     normalizeClips(sel.length ? sel : [c]);
   });
@@ -7738,9 +7804,27 @@ const NORMALIZE_TARGETS = [
   { id: "peak-1", label: "−1 dBFS peak", mode: "peak", value: -1 },
 ];
 const NORMALIZE_KEY = "fablecut-normalize-target";
+const NORMALIZE_CUSTOM_KEY = "fablecut-normalize-custom";
+function readNormalizeCustom() {
+  try {
+    const o = JSON.parse(localStorage.getItem(NORMALIZE_CUSTOM_KEY) || "null");
+    if (o && (o.mode === "lufs" || o.mode === "peak") && Number.isFinite(+o.value))
+      return { mode: o.mode, value: clamp(Math.round(+o.value * 10) / 10, -60, 0) };
+  } catch { }
+  return { mode: "lufs", value: -14 };
+}
 function normalizeTarget() {
   let id = null;
   try { id = localStorage.getItem(NORMALIZE_KEY); } catch { }
+  if (id === "custom") {
+    const cu = readNormalizeCustom();
+    return {
+      id: "custom",
+      mode: cu.mode,
+      value: cu.value,
+      label: cu.mode === "peak" ? `自訂 ${cu.value} dBFS 峰值` : `自訂 ${cu.value} LUFS`,
+    };
+  }
   return NORMALIZE_TARGETS.find((t) => t.id === id) || NORMALIZE_TARGETS[0];
 }
 /** Clips that actually sound for this selection: a linked group's audio stems
@@ -7875,10 +7959,32 @@ async function denoiseClips(clips, level) {
    fablecut_auto_duck. The duck rides on top of volume, so the music's own
    level and fades are left alone and a re-run simply replaces the dips. ── */
 const DUCK_KEY = "fablecut-duck-amount";
+const DUCK_PARAMS_KEY = "fablecut-duck-params";
+const DUCK_DEFAULTS = { threshold: -40, attack: 0.3, release: 0.6 };
 function duckAmount() {
   let v = -12;
   try { v = +localStorage.getItem(DUCK_KEY) || -12; } catch { }
   return clamp(v, -40, -1);
+}
+function duckParams() {
+  try {
+    const o = JSON.parse(localStorage.getItem(DUCK_PARAMS_KEY) || "null");
+    if (o && typeof o === "object") {
+      return {
+        threshold: clamp(Number.isFinite(+o.threshold) ? +o.threshold : DUCK_DEFAULTS.threshold, -60, -10),
+        attack: clamp(Number.isFinite(+o.attack) ? +o.attack : DUCK_DEFAULTS.attack, 0.02, 2),
+        release: clamp(Number.isFinite(+o.release) ? +o.release : DUCK_DEFAULTS.release, 0.05, 3),
+      };
+    }
+  } catch { }
+  return { ...DUCK_DEFAULTS };
+}
+function duckParamsSummary(p) {
+  const parts = [];
+  if (p.threshold !== DUCK_DEFAULTS.threshold) parts.push(`門檻 ${p.threshold} dBFS`);
+  if (p.attack !== DUCK_DEFAULTS.attack) parts.push(`壓低 ${p.attack}s`);
+  if (p.release !== DUCK_DEFAULTS.release) parts.push(`恢復 ${p.release}s`);
+  return parts.join(" · ");
 }
 function setDuckKeys(c, keys) {
   for (const x of volGroup(c)) {
@@ -7912,7 +8018,7 @@ async function voiceRegions(voices, threshold) {
   }
   return FableCutDucking.mergeRegions(lists);
 }
-async function autoDuckClips(clips, { under = null, amount = duckAmount(), threshold = -40 } = {}) {
+async function autoDuckClips(clips, { under = null, amount = duckAmount(), threshold = duckParams().threshold, attack = duckParams().attack, release = duckParams().release } = {}) {
   if (typeof FableCutDucking === "undefined") { toast("Ducking module missing — reload the editor"); return; }
   const music = withLinked(clips).filter((x) => x.kind === "audio" && !isGroupLocked(x));
   if (!music.length) { toast("Select the music clip(s) to duck"); return; }
@@ -7934,7 +8040,7 @@ async function autoDuckClips(clips, { under = null, amount = duckAmount(), thres
   for (const c of music) {
     if (done.has(c.linkGroup || c.id)) continue;
     done.add(c.linkGroup || c.id);
-    const keys = FableCutDucking.duckKeyframes(regions, c, { amount });
+    const keys = FableCutDucking.duckKeyframes(regions, c, { amount, attack, release });
     setDuckKeys(c, keys);
     dips += keys.filter((k, i) => k.v === amount && (i === 0 || keys[i - 1].v !== amount)).length;
   }
@@ -11669,7 +11775,8 @@ function maskSectionHtml(c) {
     title="${escapeHtml(mk.shape + (mk.mode !== "add" ? " · " + mk.mode : "") + (mk.invert ? " · inverted" : ""))} — click to edit on the monitor">${escapeHtml(mk.name || `Mask ${j + 1}`)}</button>`).join("");
   let html = `<div class="insp-section" data-mask-section><h3>Masks</h3>
     <div class="cl-row">${tool("rect", "+ Rect", "Add a rectangle mask")}${tool("ellipse", "+ Ellipse", "Add an ellipse mask")}${tool("pen", "Pen", "Click points on the monitor (drag to pull curve handles); click the first point or press Enter to close")}${tool("draw", "Draw", "Drag a free-hand outline on the monitor — it becomes an editable bezier")}
-      ${list.length ? `<button type="button" class="btn tiny${runtime.maskView ? " toggle on" : ""}" data-mact="view" title="Show the matte in the monitor (white = visible)">Matte</button>` : ""}</div>
+      ${list.length ? `<button type="button" class="btn tiny${runtime.maskView ? " toggle on" : ""}" data-mact="view" title="Show the matte in the monitor (white = visible)">Matte</button><button type="button" class="btn tiny" data-mact="measure" title="量測目前畫面的遮罩覆蓋率（保留比例與佔整張畫面比例）">量測遮罩</button>` : ""}</div>
+    ${list.length && runtime.lastMaskMeasure?.clipId === c.id ? `<div class="mask-measure-out">${runtime.lastMaskMeasure.html}</div>` : ""}
     ${ui.tool === "pen" ? `<p class="cl-note">Pen: click to add points, drag to curve. Click the first point or press Enter to close. Ctrl+Z / Backspace removes the last point, Ctrl+Shift+Z puts it back, Esc cancels.</p>` : ""}
     ${ui.tool === "draw" ? `<p class="cl-note">Draw: drag around what to keep. Esc cancels.</p>` : ""}
     ${list.length ? `<div class="cl-row">${chips}</div>` : ui.tool ? "" : `<p class="cl-note">No masks: the whole clip shows. Masks keep (add), cut (subtract) or intersect parts of the picture and move with the clip.</p>`}`;
@@ -11740,6 +11847,10 @@ function bindMaskControls(c) {
   for (const b of root.querySelectorAll("[data-mact]")) b.addEventListener("click", () => {
     const a = b.dataset.mact, i = maskUi.sel;
     if (a === "view") { runtime.maskView = runtime.maskView ? null : { id: c.id }; rerender(); return; }
+    if (a === "measure") {
+      runScopeMeasure({ clip: c, includeMask: true, showInMask: true });
+      return;
+    }
     const list = maskList(c).slice(), m = list[i];
     if (!m || !guard()) return;
     pushUndo();
@@ -16387,8 +16498,17 @@ function openProjectTabMenu(clientX, clientY) {
     const px = document.createElement("div");
     px.className = "ctx-opt";
     px.textContent = `Create proxies for ${vids.length} video${vids.length === 1 ? "" : "s"}`;
+    px.title = "540p 剪輯用預覽副本，不會提高原片解析度";
     px.addEventListener("click", () => { closeBinCtxMenu(); createProxies(vids, 540); });
     menu.appendChild(px);
+    for (const h of [720, 1080]) {
+      const pxH = document.createElement("div");
+      pxH.className = "ctx-opt";
+      pxH.textContent = `為 ${vids.length} 支影片建立代理檔（${h}p）`;
+      pxH.title = "剪輯用預覽副本，不會提高原片解析度";
+      pxH.addEventListener("click", () => { closeBinCtxMenu(); createProxies(vids, h); });
+      menu.appendChild(pxH);
+    }
   }
   document.body.appendChild(menu);
   const pad = 6;
@@ -17159,6 +17279,7 @@ function renderColorPage(force = false) {
   const sig = colorPageSig(c);
   if (!force && sig === colorState.sig) return;
   colorState.sig = sig;
+  syncScopeMeasureLayers(c);
   if (!isGradable(c)) {
     root.innerHTML = `<div class="inspector-empty">Select a video, image or adjustment clip<br>to grade it.</div>`;
     return;
@@ -18245,6 +18366,519 @@ function drawScope(s, kind, data, sw, sh) {
 }
 for (const b of document.querySelectorAll("#wsSwitch [data-ws]"))
   b.addEventListener("click", () => setWorkspace(b.dataset.ws));
+
+/* ── E2: 參考影片剪輯分析（POST/GET /api/analyze） ── */
+const TONE_ZH = {
+  neutral: "中性", red: "偏紅", orange: "偏橘", yellow: "偏黃",
+  green: "偏綠", cyan: "偏青", blue: "偏藍", magenta: "偏洋紅",
+};
+const BRIGHT_ZH = {
+  "very dark": "極暗", dark: "偏暗", mid: "適中", bright: "偏亮", "very bright": "極亮",
+};
+const COLOR_ZH = {
+  black: "黑", "deep blue": "深藍", blue: "藍", "sky blue": "天藍", cyan: "青",
+  green: "綠", lime: "黃綠", olive: "橄欖綠", yellow: "黃", orange: "橘",
+  red: "紅", "dark red": "深紅", magenta: "洋紅", skin: "膚色", grey: "灰",
+  "light grey": "淺灰", white: "白",
+};
+function fmtSecShort(v) {
+  return Number.isFinite(+v) ? `${(+v).toFixed(2)}s` : "—";
+}
+function buildEnergySvg(bp) {
+  const vals = bp?.energy?.values || [];
+  const step = bp?.energy?.step || 0.5;
+  const dur = Math.max(0.1, Number(bp?.duration) || vals.length * step || 1);
+  const W = 680, H = 138, padL = 28, padR = 10, padT = 22, padB = 22;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const xAt = (t) => padL + clamp(t / dur, 0, 1) * pw;
+  const maxE = Math.max(100, ...vals);
+  const yAt = (v) => padT + (1 - clamp(v / maxE, 0, 1)) * ph;
+  const cuts = (bp?.cuts || []).map((t) =>
+    `<line x1="${xAt(t).toFixed(1)}" y1="${padT}" x2="${xAt(t).toFixed(1)}" y2="${padT + ph}" stroke="#ff9f43" stroke-width="1" stroke-dasharray="3,2" opacity="0.85"/>`
+  ).join("");
+  const beats = (bp?.beats || []).slice(0, 120).map((t) =>
+    `<line x1="${xAt(t).toFixed(1)}" y1="${padT + ph - 5}" x2="${xAt(t).toFixed(1)}" y2="${padT + ph}" stroke="#60a5fa" stroke-width="1" opacity="0.65"/>`
+  ).join("");
+  let area = "", line = "";
+  if (vals.length) {
+    const pts = vals.map((v, i) => `${xAt((i + 0.5) * step).toFixed(1)},${yAt(v).toFixed(1)}`);
+    line = `<polyline fill="none" stroke="#e2a72b" stroke-width="1.8" points="${pts.join(" ")}"/>`;
+    area = `<polygon fill="rgba(226,167,43,0.18)" points="${xAt(0).toFixed(1)},${padT + ph} ${pts.join(" ")} ${xAt(vals.length * step).toFixed(1)},${padT + ph}"/>`;
+  }
+  const dropX = Number.isFinite(bp?.drop) ? xAt(bp.drop) : 0;
+  const dropLabelX = clamp(dropX, padL + 28, W - padR - 28);
+  const drop = Number.isFinite(bp?.drop)
+    ? `<line x1="${dropX.toFixed(1)}" y1="${padT}" x2="${dropX.toFixed(1)}" y2="${padT + ph}" stroke="#ff5c6c" stroke-width="2"/><text x="${dropLabelX.toFixed(1)}" y="13" fill="#ff9aa2" font-size="10" text-anchor="middle">drop ${bp.drop.toFixed(1)}s</text>`
+    : "";
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((q) => {
+    const x = padL + q * pw;
+    return `<text x="${x.toFixed(1)}" y="${H - 5}" fill="#a39b88" font-size="9" text-anchor="${q === 0 ? "start" : q === 1 ? "end" : "middle"}">${(dur * q).toFixed(1)}s</text>`;
+  }).join("");
+  return `<div class="fc-energy-chart">
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="聲音能量與切點圖">
+      <line x1="${padL}" y1="${padT + ph}" x2="${padL + pw}" y2="${padT + ph}" stroke="#3c3a34"/>
+      <text x="${padL - 4}" y="${padT + 4}" fill="#a39b88" font-size="9" text-anchor="end">100</text>
+      <text x="${padL - 4}" y="${padT + ph}" fill="#a39b88" font-size="9" text-anchor="end">0</text>
+      ${area}${line}${beats}${cuts}${drop}${ticks}
+    </svg>
+    <div class="fc-energy-legend">
+      <span>● 黃線：聲音能量</span><span>┆ 橘虛線：切點（${(bp?.cuts || []).length}）</span>
+      <span>│ 藍刻度：節拍（${(bp?.beats || []).length}）</span><span>┃ 紅線：高潮點（drop）</span>
+    </div>
+  </div>`;
+}
+function openAnalyzeDialog(m) {
+  if (!m || m.kind !== "video") return;
+  document.getElementById("fcAnalyzeOverlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.id = "fcAnalyzeOverlay";
+  const blocked = !state.connected ? "目前未連上 FableCut 伺服器，請先從主站啟動剪輯台。"
+    : !state.ffmpeg ? "找不到 ffmpeg，無法執行影片分析。請先在主站安裝 ffmpeg 後再試。"
+    : isMediaOffline(m.id) ? "這個素材目前離線，請先重新連結檔案。" : "";
+  overlay.innerHTML = `<div class="dialog fc-tool-dialog fc-analyze-dialog" role="dialog" aria-modal="true" aria-labelledby="fcAnTitle" tabindex="-1" translate="no">
+    <div class="fc-dlg-head">
+      <h2 id="fcAnTitle">參考片剪輯分析</h2>
+      <span class="fc-dlg-sub"></span>
+    </div>
+    <div class="fc-dlg-body">
+      <div class="fc-notice">分析整支影片的切點、各鏡聲音能量、拍速（BPM）、節拍與高潮點（drop）。按下「開始分析」會讀取並處理素材檔，勾選抽出音樂會在素材資料夾建立音訊檔。</div>
+      ${blocked ? `<div class="fc-notice warn">${escapeHtml(blocked)}</div>` : ""}
+      <div class="fc-form-row">
+        <label class="fc-field">切點靈敏度（留空自動）
+          <input type="number" data-an-thr min="0.05" max="0.95" step="0.01" placeholder="自動" title="越低越容易抓到切點（預設自動 0.30→0.20→0.12）">
+        </label>
+        <label class="fc-field fc-field-check">
+          <input type="checkbox" data-an-music checked>
+          <span>同時抽出音樂檔</span>
+        </label>
+        <button type="button" class="btn primary" data-an-run ${blocked ? "disabled" : ""}>開始分析</button>
+        <button type="button" class="btn" data-an-dl disabled>匯出 JSON</button>
+      </div>
+      <div class="fc-notice hidden" data-an-status></div>
+      <div data-an-out></div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-an-close>關閉</button>
+    </div>
+  </div>`;
+  overlay.querySelector(".fc-dlg-sub").textContent = `${m.name} · ${m.src}`;
+  document.body.appendChild(overlay);
+  const dialog = overlay.querySelector(".dialog");
+  const statusEl = overlay.querySelector("[data-an-status]");
+  const outEl = overlay.querySelector("[data-an-out]");
+  const runBtn = overlay.querySelector("[data-an-run]");
+  const dlBtn = overlay.querySelector("[data-an-dl]");
+  const thrInput = overlay.querySelector("[data-an-thr]");
+  const musicChk = overlay.querySelector("[data-an-music]");
+  let lastBp = null;
+  const close = () => overlay.remove();
+  overlay.querySelector("[data-an-close]").addEventListener("click", close);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  dialog.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+  const setStatus = (msg, kind = "") => {
+    statusEl.textContent = msg;
+    statusEl.className = "fc-notice" + (kind ? " " + kind : "");
+    statusEl.classList.toggle("hidden", !msg);
+  };
+  const renderBlueprint = (bp, fromCache = false) => {
+    lastBp = bp;
+    dlBtn.disabled = false;
+    const shots = Array.isArray(bp.shots) ? bp.shots : [];
+    const musicReady = !!(bp.music && bp.music.src);
+    const musicInBin = musicReady && project.media.some((x) => x.src === bp.music.src);
+    const kpis = [
+      ["時長", fmtSecShort(bp.duration)],
+      ["解析度 / FPS", `${bp.width || "?"}×${bp.height || "?"} @ ${bp.fps || "?"}`],
+      ["切點數", String((bp.cuts || []).length)],
+      ["平均鏡長", bp.avgShotLen != null ? `${bp.avgShotLen}s` : "—"],
+      ["每秒切點", bp.cutsPerSecond != null ? String(bp.cutsPerSecond) : "—"],
+      ["拍速（BPM）", bp.bpm != null ? String(bp.bpm) : (bp.hasAudio ? "無法判斷" : "無音軌")],
+      ["高潮點（drop）", bp.drop != null ? fmtSecShort(bp.drop) : "—"],
+      ["靈敏度", bp.sceneThreshold != null ? String(bp.sceneThreshold) : "—"],
+    ];
+    outEl.innerHTML = `
+      <div class="fc-kpis">${kpis.map(([k, v]) => `<div class="fc-kpi"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div></div>`).join("")}</div>
+      ${fromCache ? `<div class="fc-notice ok">已載入先前分析結果（${escapeHtml(bp.analyzedAt || "")}）。如需重新計算請按「開始分析」。</div>` : ""}
+      ${buildEnergySvg(bp)}
+      <div class="fc-apply-bar">
+        <button type="button" class="btn tiny" data-an-apply-spec ${bp.width && bp.height && bp.fps ? "" : "disabled"}>套用參考片規格</button>
+        <button type="button" class="btn tiny" data-an-apply-beats ${(bp.beats || []).length ? "" : "disabled"}>節拍寫入標記（${(bp.beats || []).length}）</button>
+        ${musicReady ? `<button type="button" class="btn tiny" data-an-add-music ${musicInBin ? "disabled" : ""}>${musicInBin ? "音樂已在素材區" : "抽出音樂加入素材區"}</button>` : ""}
+      </div>
+      <div class="fc-table-wrap">
+        <table class="fc-table">
+          <thead><tr><th>鏡號</th><th class="num">開始</th><th class="num">結束</th><th class="num">長度</th><th>聲音能量</th></tr></thead>
+          <tbody>${shots.map((s) => {
+            const e = Number.isFinite(s.energy) ? clamp(s.energy, 0, 100) : null;
+            return `<tr><td class="num">#${(s.index ?? 0) + 1}</td><td class="num">${fmtSecShort(s.start)}</td><td class="num">${fmtSecShort(s.end)}</td><td class="num">${fmtSecShort(s.duration)}</td><td>${e != null ? `<span class="fc-energy-bar" style="width:${Math.max(4, Math.round(e * 0.9))}px"></span>${e}` : "—"}</td></tr>`;
+          }).join("") || `<tr><td colspan="5" class="dim">無分鏡資料</td></tr>`}</tbody>
+        </table>
+      </div>
+      <details class="insp-details">
+        <summary>查看完整 JSON 藍圖</summary>
+        <pre class="fc-json-pre">${escapeHtml(JSON.stringify(bp, null, 2))}</pre>
+      </details>`;
+    outEl.querySelector("[data-an-apply-spec]")?.addEventListener("click", () => {
+      const ok = confirm(`要把專案規格從 ${project.width}×${project.height} @ ${project.fps} fps 改成 ${bp.width}×${bp.height} @ ${bp.fps} fps 嗎？（將覆寫目前專案畫布尺寸與幀率）`);
+      if (!ok) return;
+      setCanvasSize(bp.width, bp.height);
+      project.fps = bp.fps;
+      syncFpsSel();
+      updateMonitorRes();
+      state.dirtyTimeline = true;
+      scheduleSave();
+      toast(`已套用參考片規格：${bp.width}×${bp.height} @ ${bp.fps} fps`);
+    });
+    outEl.querySelector("[data-an-apply-beats]")?.addEventListener("click", () => {
+      const beats = (bp.beats || []).filter((t) => Number.isFinite(+t) && +t >= 0);
+      if (!beats.length) return;
+      const existing = project.markers || [];
+      const ok = confirm(`要把 ${beats.length} 個節拍時間寫入時間軸標記嗎？\n（目前已有 ${existing.length} 個標記，距離 0.05 秒內不會重複新增，可復原）`);
+      if (!ok) return;
+      pushUndo();
+      const merged = existing.slice();
+      let added = 0;
+      for (const t of beats) {
+        if (merged.some((mk) => Math.abs(mk.t - t) < 0.05)) continue;
+        merged.push({ t: +(+t).toFixed(3), label: "節拍", color: "cyan" });
+        added++;
+      }
+      project.markers = normalizeMarkers(merged);
+      drawRuler();
+      scheduleSave();
+      toast(`已新增 ${added} 個節拍標記`);
+    });
+    outEl.querySelector("[data-an-add-music]")?.addEventListener("click", (e) => {
+      if (!bp.music?.src || project.media.some((x) => x.src === bp.music.src)) return;
+      pushUndo();
+      project.media.push({
+        id: "m_" + uid(),
+        name: bp.music.name || "reference_music.mp3",
+        kind: "audio",
+        src: bp.music.src,
+        duration: bp.duration || 0,
+      });
+      renderBin();
+      scheduleSave();
+      e.currentTarget.disabled = true;
+      e.currentTarget.textContent = "音樂已在素材區";
+      toast(`已將「${bp.music.name}」加入素材區`);
+    });
+  };
+  dlBtn.addEventListener("click", () => {
+    if (!lastBp) return;
+    const blob = new Blob([JSON.stringify(lastBp, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(m.name || "reference").replace(/[^\w\-]+/g, "_")}-blueprint.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  runBtn.addEventListener("click", async () => {
+    if (blocked) return;
+    const rawThr = thrInput.value.trim();
+    const body = { src: m.src, music: musicChk.checked };
+    if (rawThr !== "") {
+      const n = Number(rawThr);
+      if (!Number.isFinite(n) || n <= 0 || n >= 1) {
+        setStatus("切點靈敏度必須介於 0.05 與 0.95 之間（或留空自動）。", "warn");
+        return;
+      }
+      body.threshold = n;
+    }
+    runBtn.disabled = true;
+    setStatus("正在分析影片切點、拍速與聲音能量，請稍候…");
+    try {
+      const res = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setStatus("分析完成。", "ok");
+      renderBlueprint(data, false);
+    } catch (err) {
+      setStatus(`分析失敗：${err.message || err}`, "warn");
+    } finally {
+      runBtn.disabled = false;
+    }
+  });
+  // 若已有快取分析，開啟視窗時直接顯示（optional=1 避免無快取時瀏覽器記錄 404）
+  if (!blocked) {
+    fetch("/api/analyze?optional=1&src=" + encodeURIComponent(m.src))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((bp) => { if (bp && bp.cached !== false && overlay.isConnected && !lastBp) renderBlueprint(bp, true); })
+      .catch(() => { });
+  }
+  dialog.focus();
+}
+
+/* ── E3: 多格區間取樣預覽（GET /api/frame?frames=…） ── */
+function openContactSheetDialog(m) {
+  if (!m || m.kind !== "video") return;
+  document.getElementById("fcSheetOverlay")?.remove();
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.id = "fcSheetOverlay";
+  const blocked = !state.connected ? "目前未連上 FableCut 伺服器，請先從主站啟動剪輯台。"
+    : !state.ffmpeg ? "找不到 ffmpeg，無法產生多格取樣預覽。請先安裝 ffmpeg 後再試。"
+    : isMediaOffline(m.id) ? "這個素材目前離線，請先重新連結檔案。" : "";
+  const durMax = m.duration > 0 ? Math.round(m.duration * 100) / 100 : "";
+  overlay.innerHTML = `<div class="dialog fc-tool-dialog fc-sheet-dialog" role="dialog" aria-modal="true" aria-labelledby="fcShTitle" tabindex="-1" translate="no">
+    <div class="fc-dlg-head">
+      <h2 id="fcShTitle">多格區間取樣預覽</h2>
+      <span class="fc-dlg-sub"></span>
+    </div>
+    <div class="fc-dlg-body">
+      <div class="fc-notice">在指定區間均勻取出多格畫面並排成一張圖，同時讀取每格亮度、色彩與畫面變化量，方便快速挑選鏡頭與入點。</div>
+      ${blocked ? `<div class="fc-notice warn">${escapeHtml(blocked)}</div>` : ""}
+      <div class="fc-form-row">
+        <label class="fc-field">張數 (2–60)<input type="number" data-sh-frames min="2" max="60" step="1" value="12"></label>
+        <label class="fc-field">欄數 (留空自動)<input type="number" data-sh-cols min="1" max="12" step="1" placeholder="自動"></label>
+        <label class="fc-field">開始秒數<input type="number" data-sh-from min="0" step="0.1" value="0"></label>
+        <label class="fc-field">結束秒數<input type="number" data-sh-to min="0.1" step="0.1" value="${durMax}" placeholder="到結尾"></label>
+        <label class="fc-field">單格寬度 (px)<input type="number" data-sh-w min="120" max="640" step="10" value="320"></label>
+        <button type="button" class="btn primary" data-sh-run ${blocked ? "disabled" : ""}>產生格表</button>
+        <a class="btn hidden" data-sh-dl download>下載格表</a>
+      </div>
+      <div class="fc-notice hidden" data-sh-status></div>
+      <div class="fc-sheet-preview hidden" data-sh-preview><img alt="多格取樣格表"></div>
+      <div data-sh-stats></div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-sh-close>關閉</button>
+    </div>
+  </div>`;
+  overlay.querySelector(".fc-dlg-sub").textContent = `${m.name}${m.duration ? ` · ${fmtSecShort(m.duration)}` : ""}`;
+  document.body.appendChild(overlay);
+  const dialog = overlay.querySelector(".dialog");
+  const statusEl = overlay.querySelector("[data-sh-status]");
+  const previewEl = overlay.querySelector("[data-sh-preview]");
+  const imgEl = previewEl.querySelector("img");
+  const statsEl = overlay.querySelector("[data-sh-stats]");
+  const dlEl = overlay.querySelector("[data-sh-dl]");
+  const runBtn = overlay.querySelector("[data-sh-run]");
+  const close = () => overlay.remove();
+  overlay.querySelector("[data-sh-close]").addEventListener("click", close);
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  dialog.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+  const setStatus = (msg, kind = "") => {
+    statusEl.textContent = msg;
+    statusEl.className = "fc-notice" + (kind ? " " + kind : "");
+    statusEl.classList.toggle("hidden", !msg);
+  };
+  runBtn.addEventListener("click", async () => {
+    if (blocked) return;
+    const frames = Math.round(Number(overlay.querySelector("[data-sh-frames]").value));
+    const colsRaw = overlay.querySelector("[data-sh-cols]").value.trim();
+    const fromRaw = overlay.querySelector("[data-sh-from]").value.trim();
+    const toRaw = overlay.querySelector("[data-sh-to]").value.trim();
+    const w = Math.round(Number(overlay.querySelector("[data-sh-w]").value) || 320);
+    if (!Number.isFinite(frames) || frames < 2 || frames > 60) { setStatus("張數必須介於 2 到 60。", "warn"); return; }
+    if (!Number.isFinite(w) || w < 120 || w > 640) { setStatus("單格寬度必須介於 120 到 640 px。", "warn"); return; }
+    const qs = new URLSearchParams({ src: m.src, frames: String(frames), w: String(w) });
+    if (colsRaw !== "") {
+      const c = Math.round(Number(colsRaw));
+      if (!Number.isFinite(c) || c < 1 || c > 12) { setStatus("欄數必須介於 1 到 12（或留空自動）。", "warn"); return; }
+      qs.set("cols", String(c));
+    }
+    const from = fromRaw === "" ? 0 : Number(fromRaw);
+    if (!Number.isFinite(from) || from < 0) { setStatus("開始秒數必須 ≥ 0。", "warn"); return; }
+    qs.set("from", String(from));
+    if (toRaw !== "") {
+      const to = Number(toRaw);
+      if (!Number.isFinite(to) || to <= from) { setStatus("結束秒數必須大於開始秒數。", "warn"); return; }
+      qs.set("to", String(to));
+    }
+    const imgUrl = `/api/frame?${qs.toString()}`;
+    const txtUrl = `${imgUrl}&text=1`;
+    runBtn.disabled = true;
+    setStatus("正在產生格表並讀取各格統計…");
+    try {
+      const rTxt = await fetch(txtUrl);
+      const meta = await rTxt.json().catch(() => ({}));
+      if (!rTxt.ok) throw new Error(meta.error || `HTTP ${rTxt.status}`);
+      imgEl.src = imgUrl;
+      previewEl.classList.remove("hidden");
+      dlEl.href = imgUrl;
+      dlEl.download = `${(m.name || "clip").replace(/[^\w\-]+/g, "_")}-sheet.jpg`;
+      dlEl.classList.remove("hidden");
+      const cells = meta?.stats?.cells || [];
+      setStatus(`完成：${meta.cols || "?"}×${meta.rows || "?"}，共 ${meta.frames || cells.length} 格。`, "ok");
+      statsEl.innerHTML = cells.length ? `<details class="insp-details" open>
+        <summary>逐格統計（亮度 / 主要色彩 / 細節 / 與上格差異）</summary>
+        <div class="fc-table-wrap"><table class="fc-table">
+          <thead><tr><th>格</th><th class="num">時間</th><th>亮度</th><th class="num">平均亮度</th><th>主要色彩</th><th class="num">細節</th><th class="num">差異</th></tr></thead>
+          <tbody>${cells.map((cell) => {
+            if (cell.padded) return `<tr><td class="num">${cell.index + 1}</td><td colspan="6" class="dim">（填黑格）</td></tr>`;
+            const cols = (cell.colours || []).slice(0, 3).map((x) => `${COLOR_ZH[x.name] || x.name} ${x.pct}%`).join("、") || "單色";
+            const br = BRIGHT_ZH[cell.brightness] || cell.brightness || "—";
+            return `<tr><td class="num">${cell.index + 1}</td><td class="num">${fmtSecShort(cell.time)}</td><td>${escapeHtml(br)}</td><td class="num">${cell.luma?.mean ?? "—"}</td><td>${escapeHtml(cols)}</td><td class="num">${cell.texture ?? "—"}</td><td class="num">${cell.motion ?? 0}</td></tr>`;
+          }).join("")}</tbody>
+        </table></div>
+      </details>` : "";
+    } catch (err) {
+      setStatus(`產生失敗：${err.message || err}`, "warn");
+    } finally {
+      runBtn.disabled = false;
+    }
+  });
+  dialog.focus();
+}
+
+/* ── E3: 畫面與遮罩／調色選區量測（直接在目前分頁計算，不動播放頭） ── */
+function syncScopeMeasureLayers(c = getClip(state.selId)) {
+  const sel = $("scopeMeasureLayer");
+  if (!sel) return;
+  const layers = isGradable(c) ? gradeLayers(c) : [];
+  if (!layers.length) { sel.hidden = true; sel.innerHTML = ""; return; }
+  const prev = sel.value;
+  sel.hidden = false;
+  sel.innerHTML = `<option value="-1">不測調色圖層</option>` + layers.map((l, i) =>
+    `<option value="${i}">${escapeHtml(l.name || `圖層 #${i + 1}`)}</option>`
+  ).join("");
+  if (prev !== "" && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+async function measureCurrentFrame({ clip = getClip(state.selId), layerIdx = -1, includeMask = true } = {}) {
+  const dur = projDur();
+  const t = clamp(state.time, 0, Math.max(0, dur - 1 / projectFps()));
+  const held = state.rendering;
+  const shown = runtime.matte;
+  const view = runtime.maskView;
+  const mClip = clip && layerIdx >= 0 && gradeLayers(clip)[layerIdx] ? clip : null;
+  const kClip = clip && includeMask && clipMasks(clip) ? clip : null;
+  let kcap = null, cap = null;
+  if (!state.playing && !state.exporting) {
+    state.rendering = true;
+    runtime.matte = null;
+    runtime.maskView = null;
+    if (mClip) runtime.gradeCapture = { id: mClip.id, args: null };
+    runtime.maskCapture = kClip ? { id: kClip.id } : null;
+    try {
+      await renderStillAt(t);
+      kcap = runtime.maskCapture;
+      cap = runtime.gradeCapture;
+    } finally {
+      runtime.matte = shown;
+      runtime.maskView = view;
+      runtime.gradeCapture = null;
+      runtime.maskCapture = null;
+      state.rendering = held;
+      seekMediaWhilePaused();
+    }
+  }
+  const W = els.preview.width, H = els.preview.height;
+  const r = getExportFrame() || { x: 0, y: 0, w: W, h: H };
+  const sw = Math.max(2, Math.min(960, Math.round(r.w))), sh = Math.max(2, Math.round(sw * r.h / r.w));
+  const cv = document.createElement("canvas");
+  cv.width = sw; cv.height = sh;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  g.drawImage(els.preview, r.x, r.y, r.w, r.h, 0, 0, sw, sh);
+  let stats = null;
+  try { stats = Color.scopeStats(g.getImageData(0, 0, sw, sh).data, sw, sh); }
+  catch { return { time: +t.toFixed(3), frame: { w: Math.round(r.w), h: Math.round(r.h) }, error: "畫面受跨網域來源限制，無法讀取像素。" }; }
+  let matte = null;
+  if (mClip) {
+    matte = { clip: mClip.id, layer: layerIdx };
+    if (!cap || !cap.args) matte.error = "此片段在目前時間未出現在畫面上";
+    else {
+      const grade = Color.gradeAt(mClip.props.grade, t - mClip.start);
+      const read = (out) => {
+        const mw = Math.max(2, Math.min(480, out.width)), mh = Math.max(2, Math.round(mw * out.height / out.width));
+        const cv2 = document.createElement("canvas"); cv2.width = mw; cv2.height = mh;
+        const g2 = cv2.getContext("2d", { willReadFrequently: true });
+        g2.drawImage(out, 0, 0, mw, mh);
+        return g2.getImageData(0, 0, mw, mh).data;
+      };
+      const mOut = gradeSource(...cap.args, grade, layerIdx), mm = mOut && read(mOut);
+      const gOut = mm && gradeSource(...cap.args, grade, -1), gg = gOut && read(gOut);
+      if (!mm || !gg) matte.error = "無法讀取此圖層像素（跨網域來源）";
+      else {
+        let sum = 0, n = 0, px = 0;
+        const sel = [];
+        for (let i = 0; i < mm.length; i += 4) {
+          if (gg[i + 3] < 128) continue;
+          px++; sum += mm[i];
+          if (mm[i] >= 128) { sel.push(gg[i], gg[i + 1], gg[i + 2], 255); n++; }
+        }
+        matte.coverage = px ? +(100 * sum / 255 / px).toFixed(2) : 0;
+        if (n) matte.selected = Color.scopeStats(new Uint8ClampedArray(sel), n, 1);
+      }
+    }
+  }
+  let mask = null;
+  if (kClip) {
+    mask = { clip: kClip.id, desc: Mask.describe(clipMasks(kClip)) };
+    if (state.playing) mask.error = "請先暫停播放再量測遮罩覆蓋率";
+    else if (!kcap || kcap.coverage == null) mask.error = "此片段目前不在畫面上，或遮罩皆已關閉";
+    else { mask.coverage = kcap.coverage; mask.frameCoverage = kcap.frameCoverage; }
+  }
+  const onScreen = visibleClipsAt(t).map((c) => `${c.track} ${c.name || c.kind}`);
+  return { time: +t.toFixed(3), frame: { w: Math.round(r.w), h: Math.round(r.h) }, stats, matte, mask, onScreen };
+}
+function formatScopeStatsHtml(res) {
+  if (!res) return "";
+  if (res.error) return `<span class="warn">${escapeHtml(res.error)}</span>`;
+  const st = res.stats;
+  if (!st) return `<span class="dim">目前畫面全透明或無像素可量測。</span>`;
+  const L = st.luma;
+  const whiteCls = st.clipped.whitePct > 1 ? "warn" : "";
+  const blackCls = st.clipped.blackPct > 5 ? "warn" : "";
+  const cast = st.cast || { tone: "neutral", strength: 0 };
+  const castCls = cast.strength >= 0.03 ? "warn" : cast.strength < 0.01 ? "ok" : "";
+  const castText = cast.tone === "neutral"
+    ? `中性（${cast.strength}）`
+    : `${TONE_ZH[cast.tone] || cast.tone} ${cast.hue}°（強度 ${cast.strength}）`;
+  const rows = [
+    ["時間 / 框", `${res.time}s · ${res.frame.w}×${res.frame.h}`],
+    ["亮度 (0–1)", `min ${L.min} · P1 ${L.p1} · 中位 ${L.median} · 平均 ${L.mean} · P99 ${L.p99} · max ${L.max}`],
+    ["過曝 / 死黑", `<span class="${whiteCls}">白 ${st.clipped.whitePct}%</span> / <span class="${blackCls}">黑 ${st.clipped.blackPct}%</span>`],
+    ["平均 RGB", `${st.rgbMean.join(", ")} · 飽和度 ${st.saturation}`],
+    ["中間調偏色", `<span class="${castCls}">${escapeHtml(castText)}</span>`],
+  ];
+  if (res.mask) {
+    rows.push(["遮罩覆蓋", res.mask.error
+      ? `<span class="warn">${escapeHtml(res.mask.error)}</span>`
+      : `保留 <b>${res.mask.coverage}%</b> · 佔畫面 <b>${res.mask.frameCoverage}%</b>`]);
+  }
+  if (res.matte) {
+    rows.push(["圖層選區", res.matte.error
+      ? `<span class="warn">${escapeHtml(res.matte.error)}</span>`
+      : `覆蓋 <b>${res.matte.coverage}%</b>${res.matte.selected ? ` · 平均亮度 ${res.matte.selected.luma.mean}` : ""}`]);
+  }
+  return `<div class="ss-grid">${rows.map(([k, v]) => `<span class="ss-k">${escapeHtml(k)}</span><span class="ss-v">${v.startsWith?.("<span") || v.includes("<b>") ? v : escapeHtml(v)}</span>`).join("")}</div>` +
+    (res.onScreen?.length ? `<div class="ss-clips">畫面片段：${escapeHtml(res.onScreen.join("、"))}</div>` : "");
+}
+async function runScopeMeasure({ clip = getClip(state.selId), includeMask = true, showInMask = false } = {}) {
+  const outEl = $("scopeStatsOut");
+  const layerSel = $("scopeMeasureLayer");
+  const layerIdx = layerSel && !layerSel.hidden ? Number(layerSel.value) : -1;
+  if (outEl) outEl.innerHTML = `<span class="dim">量測中…</span>`;
+  try {
+    const res = await measureCurrentFrame({ clip, layerIdx: Number.isInteger(layerIdx) ? layerIdx : -1, includeMask });
+    const html = formatScopeStatsHtml(res);
+    if (outEl) outEl.innerHTML = html;
+    if (showInMask && clip) {
+      const mHtml = res.mask
+        ? (res.mask.error ? `<span class="warn">${escapeHtml(res.mask.error)}</span>`
+          : `遮罩保留 <b>${res.mask.coverage}%</b> · 佔整張畫面 <b>${res.mask.frameCoverage}%</b>（${escapeHtml(res.time + "s")}）`)
+        : `<span class="dim">此片段目前沒有遮罩。</span>`;
+      runtime.lastMaskMeasure = { clipId: clip.id, html: mHtml };
+      renderInspector();
+    }
+    return res;
+  } catch (err) {
+    const msg = `<span class="warn">量測失敗：${escapeHtml(err.message || err)}</span>`;
+    if (outEl) outEl.innerHTML = msg;
+    if (showInMask && clip) { runtime.lastMaskMeasure = { clipId: clip.id, html: msg }; renderInspector(); }
+    return null;
+  }
+}
+$("btnMeasureScopes")?.addEventListener("click", () => { runScopeMeasure(); });
+$("scopeMeasureLayer")?.addEventListener("change", () => { if ($("scopeStatsBox")?.open) runScopeMeasure(); });
+$("scopeStatsBox")?.addEventListener("toggle", (e) => { if (e.target.open) syncScopeMeasureLayers(); });
 
 initPanelSplit();
 buildTrackDOM();

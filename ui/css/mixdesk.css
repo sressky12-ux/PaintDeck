@@ -126,8 +126,8 @@ button, select, input { font: inherit; color: inherit; }
 .mx-bus { width: 100%; font-size: 10px; background: var(--field); border: 1px solid var(--field-line); border-radius: 3px; padding: 0 2px; }
 .mx-strip .sub { font-size: 9px; color: var(--label-dim); text-align: center; line-height: 1.15; }
 .mx-strip .nm .stale, .mx-fx.sc { color: var(--ph-amber); }
-.mx-fx.sc { cursor: help; }
-.md-note { font-size: 12px; color: var(--label-dim); white-space: pre-wrap; }
+.mx-fx.sc { cursor: pointer; }
+.md-note { font-size: 12px; color: var(--label-dim); white-space: pre-wrap; overflow-wrap:anywhere; max-height:48vh; overflow:auto; }
 .tl-hd { cursor: pointer; }
 
 /* 鋼琴捲軸 */

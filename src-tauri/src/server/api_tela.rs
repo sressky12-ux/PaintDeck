@@ -2,6 +2,10 @@
 //! 引擎的位置、版本、官方更新規則在 crate::tela；這裡管拍攝、引擎按鈕和背景下載換版。
 #[path = "film_jobs.rs"]
 pub(super) mod jobs;
+#[path = "tela_media.rs"]
+mod media;
+#[path = "tela_refmod.rs"]
+mod native_refmod;
 use super::{bad, blocking, internal, ApiResult, Shared};
 use axum::{
     body::Body,
@@ -62,9 +66,10 @@ fn note(s: impl Into<String>) {
 async fn status(app: &Shared) -> serde_json::Value {
     let (root, models) = (root(app), models(app));
     let (r, m) = (root.clone(), models.clone());
-    let (mut needs, st, default, choices, texts, flags) = blocking(move || {
+    let (mut needs, st, inventory, texts, flags, serve_caps) = blocking(move || {
         use crate::tela::*;
-        (missing(&r, &m), load(&r), default_model(&r, &m), installed(&r, &m), text_encoders(&r, &m), flags(&r).into_iter().filter(|f| flag_block(f).is_none()).collect::<Vec<_>>())
+        let inventory = catalog::scan(&r,&m);
+        (lacking(&r, &m, &inventory.default, TEXT), load(&r), inventory, text_encoders(&r, &m), flags(&r).into_iter().filter(|f| flag_block(f).is_none()).collect::<Vec<_>>(), serve_caps(&r))
     })
     .await;
     if crate::studio::tools(&app.paths.data).ffmpeg.is_none() {
@@ -75,18 +80,46 @@ async fn status(app: &Shared) -> serde_json::Value {
         check_later(root.clone(), true);
     }
     let newer = st.latest.as_ref().filter(|l| installed && st.version.as_deref().is_some_and(|v| crate::tela::newer(&l.tag, v)));
-    json!({"available":needs.is_empty(),"missing":needs,"model":default,"default":default,"builtin":CHECKPOINT,
+    let warm = jobs::warm_status().await;
+    let default=&inventory.default;
+    let choices=inventory.installed();
+    let has_default=choices.contains(default);
+    let expected=if installed{0}else{blocking(||crate::tela::recommended().size).await};
+    if !has_default && !needs.contains(default) {needs.push(format!("底模未通過檢查：{default}"));}
+    json!({"catalog":inventory,"available":needs.is_empty(),"missing":needs,"model":default,"default":default,"builtin":CHECKPOINT,
         "choices":choices,"text_encoders":texts,"flags":flags,"busy":ACTIVE.lock().unwrap().is_some(),"shooting":shooting(),"pack":"tela",
         "managed_int4":models.join("tela/diffusion_models").join(CHECKPOINT).is_file(),
+        "warm":warm,"serve_caps":serve_caps,"idle_unload_seconds":crate::tela::idle_unload(&st),
         "engine":{"installed":installed,"version":st.version,"previous":st.previous,"verified":st.verified,"auto":st.auto,
-            "latest":st.latest.as_ref().map(|l| &l.tag),"update":newer.map(|l| &l.tag),"skip":st.skip,"pin":crate::tela::PIN_TAG,
+            "latest":st.latest.as_ref().map(|l| &l.tag),"update":newer.map(|l| &l.tag),"skip":st.skip,"pin":crate::tela::PIN_TAG,"download_bytes":expected,
             "task":ENGINE.lock().unwrap().clone(),"note":NOTE.lock().unwrap().clone()}})
 }
 pub async fn catalog(State(app):State<Shared>) -> ApiResult {
     let mut roots=app.paths.lora_roots();
     roots.push(root(&app).join("models/loras"));
-    let (h3,all)=blocking(move ||scan_loras(&roots)).await;
-    Ok(Json(json!({"h3_loras":h3,"loras":all})).into_response())
+    let home=root(&app);
+    let base=models(&app);
+    let (h3,all,options)=blocking(move || {
+        let (h3,all)=scan_loras(&roots);
+        let mut options=serde_json::Map::new();
+        for kind in ["model_patches","refmods","dials","latent_upscale_models","upscale_models"] {
+            let mut files=std::collections::BTreeSet::new();
+            for parent in [base.join("tela"),home.join("models"),base.clone()] {
+                if let Ok(list)=std::fs::read_dir(parent.join(kind)) {
+                    for entry in list.flatten() {
+                        let Some(name)=entry.file_name().into_string().ok() else {continue};
+                        if crate::tela::model_name(&name) && entry.file_type().is_ok_and(|t|t.is_file()) &&
+                            (kind!="model_patches" || name.to_ascii_lowercase().contains("h3")) {
+                            files.insert(name);
+                        }
+                    }
+                }
+            }
+            options.insert(kind.into(),json!(files));
+        }
+        (h3,all,options)
+    }).await;
+    Ok(Json(json!({"h3_loras":h3,"loras":all,"assets":options})).into_response())
 }
 pub async fn info(State(app): State<Shared>) -> ApiResult {
     Ok(Json(status(&app).await).into_response())
@@ -216,6 +249,19 @@ fn remove_int4(models: &Path) -> Result<PathBuf, String> {
 pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>) -> ApiResult {
     let root = root(&app);
     match b["action"].as_str().unwrap_or("") {
+        "build_refmod" => return native_refmod::build(app,b["spec"].clone()).await,
+        "free_idle" => {
+            // Only release idle model caches. Never call the global release action that cancels text tasks.
+            let _permit=app.comfy.gpu_gate.try_write().map_err(|_|bad("顯卡正在使用中，未釋放"))?;
+            if shooting() || jobs::has_jobs() || SWAP.load(Ordering::SeqCst) || !jobs::confirmed_idle(&app).await.map_err(bad)? {
+                return Err(bad("請等拍攝與 ComfyUI 佇列清空"));
+            }
+            jobs::cool().await;
+            if app.comfy.live().online {
+                tokio::time::timeout(Duration::from_secs(8),app.comfy.post("/free",&json!({"unload_models":true,"free_memory":true})))
+                    .await.map_err(|_|bad("ComfyUI 沒有回應"))?.map_err(|e|bad(e.to_string()))?;
+            }
+        }
         "remove_int4" => {
             if b["confirm"] != CHECKPOINT {
                 return Err(bad("請確認要移除的 INT4 檔名"));
@@ -242,7 +288,7 @@ pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>)
             if crate::tela::exe(&root).is_file() {
                 return Err(bad("Tela 已經裝好了"));
             }
-            start(root, crate::tela::pinned(), "安裝").map_err(bad)?;
+            start(root, crate::tela::recommended(), "安裝").map_err(bad)?;
         }
         "update" => {
             let rel = check(&root, false).await.map_err(bad)?;
@@ -277,14 +323,30 @@ pub async fn engine(State(app): State<Shared>, Json(b): Json<serde_json::Value>)
             let m = models(&app);
             blocking(move || set_model(&root, &m, &name)).await.map_err(bad)?;
         }
-        _ => return Err(bad("action 要是 remove_int4、install、update、rollback、check、auto 或 model")),
+        "idle" => {
+            let secs = b["seconds"].as_u64().filter(|&v| v <= 86400).ok_or_else(|| bad("seconds 要是 0～86400 的整數"))? as u32;
+            blocking(move || {
+                let mut s = crate::tela::load(&root);
+                s.idle_unload_seconds = Some(secs);
+                crate::tela::save(&root, &s)
+            })
+            .await
+            .map_err(internal)?;
+        }
+        "unload" => {
+            jobs::cool().await;
+            note("已釋放 Tela 常駐服務顯存");
+        }
+        _ => return Err(bad("action 要是 build_refmod、free_idle、remove_int4、install、update、rollback、check、auto、model、idle 或 unload")),
     }
     Ok(Json(status(&app).await).into_response())
 }
+pub async fn unload(State(app): State<Shared>) -> ApiResult {
+    jobs::cool().await;
+    Ok(Json(status(&app).await).into_response())
+}
 fn set_model(root: &Path, models: &Path, name: &str) -> Result<(), String> {
-    if !name.is_empty() && (!crate::tela::model_name(name) || crate::tela::locate(root, models, "diffusion_models", name).is_none()) {
-        return Err("找不到這顆底模，請重新整理清單".into());
-    }
+    if !name.is_empty() {crate::tela::catalog::verify(root,models,name)?;}
     let mut s = crate::tela::load(root);
     s.checkpoint = Some(name.to_owned()).filter(|n| !n.is_empty());
     crate::tela::save(root, &s)
@@ -358,6 +420,8 @@ pub(super) struct Shot {
     first: Option<String>,
     last: Option<String>,
     refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media: Option<media::Media>,
     motion: Vec<String>,
     #[serde(default)]
     loras: Vec<LoraSpec>,
@@ -467,6 +531,7 @@ impl Shot {
             .chain(&self.last)
             .chain(&self.refs)
             .chain(&self.motion)
+            .chain(self.media.iter().flat_map(|m|m.items.iter().map(|i| &i.name)))
     }
     fn validate(&self) -> Result<(), String> {
         if !ticket_ok(&self.ticket) || self.prompt.trim().is_empty() || self.prompt.len() > 200_000 || self.prompt.contains('\0') {
@@ -486,7 +551,7 @@ impl Shot {
         }
         if !matches!(self.motion.len(), 0 | 22)
             || (!self.motion.is_empty() && self.first.is_some())
-            || self.inputs().any(|f| !picture(f))
+            || self.first.iter().chain(&self.last).chain(&self.refs).chain(&self.motion).any(|f| !picture(f))
             || self.motion.iter().any(|f| !f.ends_with(".png"))
         {
             return Err("首幀、參考圖或接續畫面無效".into());
@@ -518,7 +583,7 @@ impl Shot {
                 return Err(format!("第 {p} 格已經有別的姿勢圖或首尾幀"));
             }
         }
-        if self.checkpoint.as_deref().is_some_and(|c| !crate::tela::model_name(c)) {
+        if self.checkpoint.as_deref().is_some_and(|c| !crate::tela::catalog::valid(c)) {
             return Err("底模名稱無效".into());
         }
         if self.loras.len() > 32
@@ -529,6 +594,7 @@ impl Shot {
         if self.loras.iter().any(|l| l.mode.as_deref().is_some_and(|m| !matches!(m, "branch" | "fold" | "ref"))) {
             return Err("影片 LoRA 的套用方式要是 branch、fold 或 ref".into());
         }
+        if let Some(m)=&self.media { m.validate(self)?; }
         self.tune.as_ref().map_or(Ok(()), Tune::validate)
     }
     /// 成片前面要裁掉的格數
@@ -641,18 +707,36 @@ impl Tune {
 /// 一次拍攝找好的檔案：底模和文字編碼器都是完整路徑，檔案可能在任一個模型根
 pub(super) struct Kit {
     checkpoint: String,
-    /// 底模載入方式看檔名，不能看整條路徑（資料夾名稱也可能有 int8）
-    base: String,
+    precision: crate::tela::catalog::Precision,
     text: String,
     loras: Vec<String>,
 }
+fn check_precision(s: &Shot, precision: crate::tela::catalog::Precision) -> Result<(), String> {
+    use crate::tela::catalog::Precision;
+    let tune = s.tune();
+    let quant = tune.quant.as_deref();
+    let low = matches!(precision, Precision::Int4 | Precision::Nvfp4);
+    if low && quant.is_some_and(|q| matches!(q, "int8" | "bf16" | "fp16" | "fp32")) {
+        return Err("已量化的 4 位元底模不能改回原始精度。請切到自動載入或改選底模。".into());
+    }
+    if low && s.loras.iter().any(|l| l.mode.as_deref() == Some("fold")) {
+        return Err("4 位元底模不能合併 LoRA，請改用分支。".into());
+    }
+    if let Some(media) = &s.media {
+        media.control_model(s, precision.control())?;
+    }
+    Ok(())
+}
+
 fn kit(root: &Path, models: &Path, lora_roots: &[PathBuf], s: &Shot, base: &str) -> Result<Kit, String> {
+    let (checkpoint,precision)=crate::tela::catalog::verify(root, models, base)?;
+    check_precision(s, precision)?;
     let find = |kind, name: &str| {
         crate::tela::locate(root, models, kind, name).map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| format!("模型不在原處：{name}"))
     };
     Ok(Kit {
-        checkpoint: find("diffusion_models", base)?,
-        base: base.into(),
+        checkpoint: checkpoint.to_string_lossy().into_owned(),
+        precision,
         text: find("text_encoders", s.text_encoder())?,
         loras: resolve_loras(lora_roots, &s.loras)?,
     })
@@ -665,7 +749,7 @@ fn engine_args(s: &Shot, k: &Kit, budget: &str) -> Vec<String> {
     put("--checkpoint", &k.checkpoint);
     let text = t.text_quant.as_deref().unwrap_or(if s.text_encoder() == TEXT { "w4a8" } else { "auto" });
     put("--quant", &format!("text={text}"));
-    if let Some(q) = t.quant.as_ref().map(|q| format!("dit={q}")).or_else(|| jobs::dit_quant(&k.base).map(Into::into)) {
+    if let Some(q) = t.quant.as_ref().map(|q| format!("dit={q}")).or_else(|| k.precision.argument().map(Into::into)) {
         put("--quant", &q);
     }
     put("--text-encoder", &k.text);
@@ -703,7 +787,8 @@ fn shot_args(s: &Shot, input: &Path) -> Vec<String> {
     put("--size", &s.size);
     put("--frames", &s.frames.to_string());
     put("--seed", &s.seed.to_string());
-    put("--audio", if s.silent { "none" } else { "generate" });
+    let sound = s.media.as_ref().and_then(|m|m.sound_arg(input));
+    put("--audio", sound.as_deref().unwrap_or(if s.silent { "none" } else { "generate" }));
     put("--prompt", "@prompt.txt");
     if s.negative().is_some() {
         put("--prompt-neg", "@negative.txt");
@@ -730,6 +815,7 @@ fn shot_args(s: &Shot, input: &Path) -> Vec<String> {
     for f in &s.refs {
         put("--ref", &file(f));
     }
+    if let Some(m)=&s.media { m.append(input,&mut a); }
     for (flag, value) in &s.tune().extra {
         a.push(flag.clone());
         if !value.is_empty() {
@@ -867,6 +953,9 @@ fn render_error(dir: &Path, log: &str, fallback: String, s: &Shot) -> String {
         Some(line) => format!("Tela 拍攝失敗（{log}）：{}", line.chars().filter(|c| !c.is_control()).take(400).collect::<String>()),
         None => fallback,
     };
+    if msg.contains("host RAM") && msg.contains("headroom") {
+        msg = format!("系統記憶體不足，不是顯存不足。請檢查閒置的本機服務或縮短鏡頭。{msg}");
+    }
     if !selected.is_empty() {
         msg.push_str(&format!("。本次 LoRA：{selected}"));
     }
@@ -960,7 +1049,7 @@ async fn fall_back(root: &Path) -> Option<(String, String)> {
 }
 /// 失敗時該不該懷疑是新版 Tela 不相容：用了 LoRA 或自訂設定時多半是那些設定的問題，退版只會冤枉新版
 fn blame_engine(s: &Shot) -> bool {
-    s.loras.is_empty() && s.tune.is_none()
+    s.loras.is_empty() && s.tune.is_none() && s.media.is_none()
 }
 /// 拍完記結果：成功＝目前版本相容；退回後重拍也失敗＝問題不在版本，把退掉的版本從 skip 拿掉（之後自動更新會再試）
 async fn settle(root: &Path, ok: bool, fell: Option<String>) {
@@ -1136,7 +1225,7 @@ mod tests {
         shot(json!({"tune":tune}))
     }
     fn fake_kit(loras: &[&str]) -> Kit {
-        Kit { checkpoint: "M/int8/eros-v1-int4.safetensors".into(), base: CHECKPOINT.into(), text: "M/text.safetensors".into(), loras: loras.iter().map(|l| l.to_string()).collect() }
+        Kit { checkpoint: "M/int8/eros-v1-int4.safetensors".into(), precision: crate::tela::catalog::Precision::Int4, text: "M/text.safetensors".into(), loras: loras.iter().map(|l| l.to_string()).collect() }
     }
     fn args(s: &Shot) -> Vec<String> {
         [engine_args(s, &fake_kit(&[]), "5500mb"), shot_args(s, Path::new("in"))].concat()
@@ -1316,7 +1405,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"x").unwrap();
         };
-        put(root.join("models/diffusion_models/other-int8.safetensors"));
+        crate::tela::catalog::fixture(&root.join("models/diffusion_models/other-int8.safetensors"),"I8");
         put(models.join("tela/text_encoders").join(TEXT));
         put(d.path().join("loras/a.safetensors"));
         let s = shot(json!({"loras":[{"name":"a.safetensors","strength":0.5,"mode":"fold"}]}));
@@ -1332,8 +1421,10 @@ mod tests {
         let (root, models) = (d.path().join("tela"), d.path().join("models"));
         let dir = models.join("tela/diffusion_models");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.safetensors"), b"x").unwrap();
-        std::fs::write(dir.join(CHECKPOINT), b"x").unwrap();
+        crate::tela::catalog::fixture(&dir.join("a.safetensors"), "BF16");
+        crate::tela::catalog::fixture(&dir.join(CHECKPOINT), "I8");
+        std::fs::write(dir.join("broken.safetensors"), b"x").unwrap();
+        assert!(set_model(&root, &models, "broken.safetensors").is_err());
         set_model(&root, &models, "a.safetensors").unwrap();
         assert_eq!(crate::tela::default_model(&root, &models), "a.safetensors");
         for bad in ["gone.safetensors", "../a.safetensors", "sub/a.safetensors"] {
@@ -1451,6 +1542,7 @@ mod tests {
         };
         let flag = "tela: cfg: --cfg > 1.0 requires a non-empty --prompt-neg (negative prompt)";
         assert!(show(flag).contains(flag));
+        assert!(show("tela: decoded frames: needs 0.06 GiB host RAM, only 0.01 GiB headroom").starts_with("系統記憶體不足"));
         assert!(show("tela: ref-tokens: --ref-tokens codec requires the CodecOPSD LoRA").contains("CodecOPSD"));
         assert!(show("tela: unknown option 'bogus'\nusage: tela render [--x]\nenv: invalid --help text").contains("'bogus'"));
         let m = show("error: unsupported LoRA rank\nerror: prompt hidden\nerror: api_key hidden");

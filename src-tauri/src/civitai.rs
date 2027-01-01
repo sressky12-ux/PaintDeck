@@ -43,7 +43,11 @@ pub fn base_models(base: &str) -> Vec<&str> {
     match base {
         // 全部基底：不加 baseModels 過濾，Civitai 回所有基底的 LoRA，使用者自己挑
         "*" => vec![],
-        "MOSS Image" => vec!["MOSS Image", "MOSS Image Base"],
+        "Anima" | "Anima Turbo" => vec!["Anima", "Anima Turbo"],
+        "Qwen 2.1" | "Qwen 2.1 Turbo" => vec!["Qwen 2.1", "Qwen 2.1 Turbo"],
+        "MOSS Image" | "MOSS Image Base" | "MOSS Image Turbo" => {
+            vec!["MOSS Image", "MOSS Image Base", "MOSS Image Turbo"]
+        }
         // Krea 官方建議在 Raw 練 LoRA，套到 Turbo 推論；兩種標記要一起找。
         "Krea 2" | "Krea 2 Turbo" => vec!["Krea 2", "Krea 2 Turbo"],
         b => vec![b],

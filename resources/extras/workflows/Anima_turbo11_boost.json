@@ -91,7 +91,7 @@
    ],
    "flags": {},
    "order": 3,
-   "mode": 0,
+   "mode": 4,
    "inputs": [
     {
      "name": "model",
@@ -449,7 +449,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "使用說明\n\n預設：anima-turbo-v1.1 + Highres Boost 0.6，8 步、CFG 1、euler / simple（實測光影與構圖比 aesthetic+Turbo LoRA 更有張力）。\n\n1. 改「正面提示詞」就能出新圖；評級詞 safe / sensitive / nsfw / explicit 要明確寫。\n2. 多角色時，每個角色用 1girl, 分段寫完整特徵，或改用自然語言描述位置。\n3. 想要較穩定、乾淨的畫風：模型換成 anima-aesthetic-v1.1，並啟用 Turbo LoRA（選取該節點按 Ctrl+B），steps 10、CFG 1。\n4. 不加速（品質優先）：模型用 aesthetic 或 base，停用 Turbo LoRA，steps 30、CFG 4。\n5. turbo-v1.1 本身已是蒸餾版，不要再疊 Turbo LoRA。\n6. 訓練自己的 LoRA 請用 anima-base-v1.0 當底模。"
+    "使用說明\n\n預設：anima-turbo-v1.1，8 步、CFG 1、euler / simple。Highres Boost 是選配，預設略過；安裝後選取節點按 Ctrl+B 啟用。\n\n1. 改「正面提示詞」就能出新圖；評級詞 safe / sensitive / nsfw / explicit 要明確寫。\n2. 多角色時，每個角色用 1girl, 分段寫完整特徵，或改用自然語言描述位置。\n3. 想要較穩定、乾淨的畫風：模型換成 anima-aesthetic-v1.1，並啟用 Turbo LoRA（選取該節點按 Ctrl+B），steps 10、CFG 1。\n4. 不加速（品質優先）：模型用 aesthetic 或 base，停用 Turbo LoRA，steps 30、CFG 4。\n5. turbo-v1.1 本身已是蒸餾版，不要再疊 Turbo LoRA。\n6. 訓練自己的 LoRA 請用 anima-base-v1.0 當底模。"
    ],
    "title": "說明"
   }

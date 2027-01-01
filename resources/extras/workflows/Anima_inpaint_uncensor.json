@@ -48,7 +48,7 @@
    ],
    "flags": {},
    "order": 1,
-   "mode": 0,
+   "mode": 4,
    "inputs": [
     {
      "name": "model",
@@ -617,7 +617,7 @@
    "color": "#432",
    "bgcolor": "#653",
    "widgets_values": [
-    "inpaint 除碼（Anima + anima-lllite-inpainting-v2）\n\n1. 遮罩是灰階 PNG，白色＝要重畫。邊緣羽化 4~8px，硬邊會留接縫。\n2. 被碼那區如果看得出格線，先模糊掉再跑（模型會順著格子畫方塊）。\n   工具包：tools/comfyui/inpaint.py prep --image ... --mask ... --blur 8\n3. AnimaLLLiteApply 的 image 餵**原圖**就好，不用自己抹——\n   這個 patch 的 inpaint_masked_input=true，它會自己把遮罩區歸零再當條件。\n4. SetLatentNoiseMask 只保證潛空間裡沒被遮到的部分不動，整張圖還是走了一次\n   VAE 編碼→解碼，顏色會整體位移。**產出不要整張拿去用**，\n   只把遮罩區貼回原圖：tools/comfyui/inpaint.py run ... --paste-into 原圖.png\n5. 局部做比整張做好：--crop x0,y0,x1,y1 --scale 2（裁切→放大→重繪→縮回貼上）。\n   8 GB VRAM 跑 1024² 很順，1920×1080 會很痛苦。\n6. 差分圖要一致：同一組 seed ＋ 同一組提示詞，或先畫一張再貼到角度相近的差分。\n\n模型路徑（實測這台）：D:\\AI\\ComfyUI_models ← E:\\AI\\ComfyUI_windows_portable\\ComfyUI\\models\n"
+    "請先選擇原圖與遮罩。Highres Boost 是選配，預設略過。\ninpaint 除碼（Anima + anima-lllite-inpainting-v2）\n\n1. 遮罩是灰階 PNG，白色＝要重畫。邊緣羽化 4~8px，硬邊會留接縫。\n2. 被碼那區如果看得出格線，先模糊掉再跑（模型會順著格子畫方塊）。\n   工具包：tools/comfyui/inpaint.py prep --image ... --mask ... --blur 8\n3. AnimaLLLiteApply 的 image 餵**原圖**就好，不用自己抹——\n   這個 patch 的 inpaint_masked_input=true，它會自己把遮罩區歸零再當條件。\n4. SetLatentNoiseMask 只保證潛空間裡沒被遮到的部分不動，整張圖還是走了一次\n   VAE 編碼→解碼，顏色會整體位移。**產出不要整張拿去用**，\n   只把遮罩區貼回原圖：tools/comfyui/inpaint.py run ... --paste-into 原圖.png\n5. 局部做比整張做好：--crop x0,y0,x1,y1 --scale 2（裁切→放大→重繪→縮回貼上）。\n   8 GB VRAM 跑 1024² 很順，1920×1080 會很痛苦。\n6. 差分圖要一致：同一組 seed ＋ 同一組提示詞，或先畫一張再貼到角度相近的差分。\n\n模型路徑（實測這台）：D:\\AI\\ComfyUI_models ← E:\\AI\\ComfyUI_windows_portable\\ComfyUI\\models\n"
    ]
   }
  ],

@@ -388,11 +388,11 @@
     "Node name for S&R": "UNETLoader"
    },
    "widgets_values": [
-    "NoctQ_v3_Turbo_int8.safetensors",
+    "qwen_image_2.1_turbo_int8_convrot.safetensors",
     "default"
    ],
    "widgets_values_named": {
-    "unet_name": "NoctQ_v3_Turbo_int8.safetensors",
+    "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
     "weight_dtype": "default"
    }
   },
@@ -1053,10 +1053,10 @@
    "title": "說明",
    "properties": {},
    "widgets_values": [
-    "繪匣 PaintDeck：AI 改寫提示詞範例（Qwen-Image 2.1 PE Heretic，無審查版）\n① 在 idea 寫一句想法（中英文都可以），按「執行」。第一次會載入改寫模型（約 4 秒），改寫約 6～15 秒。\n② 改寫結果會出現在 edited 欄位；想手動修改就改完再把 use_edited 打開，之後就用你改過的版本。\n③ 建議比例會自動換成約 100 萬像素、對齊 32 的尺寸。\n微調：把上一版貼到 ① 的 previous_prompt、在 instruction 寫想怎麼改，只會改提到的部分。\nunload_after 請保持開啟：8GB 顯卡放不下改寫模型和生圖模型，改寫完要先關掉才能生圖。\n改寫模型授權：Qwen Research License，不可商用。"
+    "繪匣 PaintDeck：AI 改寫提示詞範例（需 Qwen Image 2.1 Turbo、生圖助手與 AI 改寫節點）\n① 在 idea 寫一句想法（中英文都可以），按「執行」。第一次會載入改寫模型（約 4 秒），改寫約 6～15 秒。\n② 改寫結果會出現在 edited 欄位；想手動修改就改完再把 use_edited 打開，之後就用你改過的版本。\n③ 建議比例會自動換成約 100 萬像素、對齊 32 的尺寸。\n微調：把上一版貼到 ① 的 previous_prompt、在 instruction 寫想怎麼改，只會改提到的部分。\nunload_after 請保持開啟：8GB 顯卡放不下改寫模型和生圖模型，改寫完要先關掉才能生圖。\n改寫模型授權：Qwen Research License，不可商用。"
    ],
    "widgets_values_named": {
-    "text": "繪匣 PaintDeck：AI 改寫提示詞範例（Qwen-Image 2.1 PE Heretic，無審查版）\n① 在 idea 寫一句想法（中英文都可以），按「執行」。第一次會載入改寫模型（約 4 秒），改寫約 6～15 秒。\n② 改寫結果會出現在 edited 欄位；想手動修改就改完再把 use_edited 打開，之後就用你改過的版本。\n③ 建議比例會自動換成約 100 萬像素、對齊 32 的尺寸。\n微調：把上一版貼到 ① 的 previous_prompt、在 instruction 寫想怎麼改，只會改提到的部分。\nunload_after 請保持開啟：8GB 顯卡放不下改寫模型和生圖模型，改寫完要先關掉才能生圖。\n改寫模型授權：Qwen Research License，不可商用。"
+    "text": "繪匣 PaintDeck：AI 改寫提示詞範例（需 Qwen Image 2.1 Turbo、生圖助手與 AI 改寫節點）\n① 在 idea 寫一句想法（中英文都可以），按「執行」。第一次會載入改寫模型（約 4 秒），改寫約 6～15 秒。\n② 改寫結果會出現在 edited 欄位；想手動修改就改完再把 use_edited 打開，之後就用你改過的版本。\n③ 建議比例會自動換成約 100 萬像素、對齊 32 的尺寸。\n微調：把上一版貼到 ① 的 previous_prompt、在 instruction 寫想怎麼改，只會改提到的部分。\nunload_after 請保持開啟：8GB 顯卡放不下改寫模型和生圖模型，改寫完要先關掉才能生圖。\n改寫模型授權：Qwen Research License，不可商用。"
    },
    "color": "#432",
    "bgcolor": "#653"

@@ -568,6 +568,19 @@ function wire() {
   $("#mdApply").onclick = () => applyEdits();
   $("#mdCancel").onclick = () => { if (S.job) api.post(`/api/mixdesk/job/${S.job}/stop`).catch(() => {}); };
   $("#mdNew").onclick = newSong;
+  $("#mdVoices").onclick = async () => {
+    const btn = $("#mdVoices");
+    btn.disabled = true;
+    try {
+      const { list, help } = await api.get("/api/mixdesk/voices");
+      await ask("聲音與情緒", [], {
+        note: "可用的說話者\n" + (list || "尚未建立聲音") +
+          "\n\n在台詞上按右鍵可套用情緒。建立新情緒需要在 MixDesk 執行以下指令，這裡只讀取用法。\n" + help,
+        buttons: [{ label: "關閉", value: null }],
+      });
+    } catch (e) { showErr(e.message); }
+    finally { btn.disabled = false; }
+  };
   $("#mdVideoBtn").onclick = videoMenu;
   $("#mdStudio").onclick = toStudio;
   $("#mdSong").onchange = async (e) => {
@@ -596,9 +609,10 @@ async function boot() {
   requestAnimationFrame(frame);
   const st = await api.get("/api/mixdesk/status").catch((e) => ({ ok: false, error: e.message }));
   if (!st.ok) {
-    showEmpty(`混音台需要小克的 mixdesk。\n\n${st.error || "連不上繪匣"}`);
+    showEmpty(`混音台需要另裝 MixDesk。聲音與情緒、側鏈讀值需等引擎連線後才能使用。\n\n${st.error || "連不上繪匣"}\n\n確認安裝位置和執行環境後，重新載入此頁。`);
     return;
   }
+  $("#mdVoices").disabled = false;
   const songs = await fillSongs();
   poll();
   if (!songs.length) return showEmpty("按「＋ 新曲」建立配樂，再選影片對照畫面調音。已有譜檔也可以放進 mixdesk 的 songs 資料夾。");

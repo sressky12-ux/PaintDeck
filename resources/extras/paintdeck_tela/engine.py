@@ -40,6 +40,20 @@ _services = {}  # 設定 → (行程, 埠)；最近用的排最後
 _probed = {}
 
 
+def input_clip(name):
+    """Expose only normalized local PaintDeck inputs. No arbitrary file, directory or URL in a graph."""
+    if not isinstance(name, str) or not re.fullmatch(r"h3_[0-9a-f]{1,128}(?:_full|_t[0-9]{1,10})?\.mp4", name):
+        raise ValueError("請用繪匣上傳的 h3_ 影片檔名，不要填路徑")
+    root = Path(folder_paths.get_input_directory()).resolve()
+    src = root / name
+    if not src.is_file() or src.is_symlink() or src.resolve().parent != root:
+        raise ValueError("找不到影片。請先在同機繪匣加入相同素材，再重新匯出")
+    # The upstream video_path field reads the entire file into a data URI.
+    if not 0 < src.stat().st_size <= 64 * 1024 * 1024:
+        raise ValueError("影片為空或超過 64 MiB，請裁成較短的片段或在繪匣拍攝")
+    return str(src)
+
+
 def tela_root():
     v = os.environ.get("PAINTDECK_TELA_ROOT", "").strip()
     return Path(v) if v else None
@@ -88,47 +102,140 @@ def comfy_files(kind):
         return []
 
 
+def _model_key(name):
+    """A root-relative identifier, never a path supplied by a workflow."""
+    if not isinstance(name, str):
+        return ""
+    name = name.replace("\\", "/")
+    parts = name.split("/")
+    if len(name.encode("utf-8")) > 512 or len(parts) > 9 or len(parts[-1].encode("utf-8")) > 260:
+        return ""
+    if any(not s or s != s.strip() or s.startswith((".", "-")) or s.endswith(".") or
+           re.search(r'[:*?"<>|\x00-\x1f\x7f-\x9f]', s) for s in parts):
+        return ""
+    return name if name.lower().endswith(EXT) else ""
+
+
 def find(kind, name):
-    hit = next((r / kind / name for r in model_roots() if (r / kind / name).is_file()), None)
-    if hit is None and name in comfy_files(kind):
-        full = folder_paths.get_full_path(kind, name)
-        hit = Path(full) if full else None
-    return hit
+    key = _model_key(name)
+    if not key:
+        return None
+    for root in model_roots():
+        folder = root / kind
+        file = folder / key
+        if file.is_file():
+            return file if folder.resolve() in file.resolve().parents else None
+    known = next((n for n in comfy_files(kind) if _model_key(n) == key), None)
+    full = folder_paths.get_full_path(kind, known) if known else None
+    return Path(full) if full else None
 
 
 def tela_files(kind):
-    """tela 專用資料夾裡的檔，照名字排"""
-    names = []
-    for r in model_roots():
-        d = r / kind
-        for f in sorted(d.iterdir()) if d.is_dir() else []:
-            if f.suffix.lower() in EXT and f.is_file() and f.name not in names:
-                names.append(f.name)
+    """Include nested checkpoints, not shortcuts or directory junctions."""
+    names = set()
+    for root in model_roots():
+        folder = root / kind
+        if not folder.is_dir():
+            continue
+        for base, children, items in os.walk(folder, followlinks=False):
+            rel = Path(base).relative_to(folder)
+            children[:] = [n for n in children if not n.startswith(".")
+                           and not Path(base, n).is_symlink()
+                           and not getattr(os.path, "isjunction", lambda _: False)(os.path.join(base, n))]
+            if kind != "diffusion_models" or len(rel.parts) >= 8:
+                children.clear()
+            for item in items:
+                name = _model_key((rel / item).as_posix())
+                if name and not Path(base, item).is_symlink():
+                    names.add(name)
     return sorted(names, key=str.lower)
 
 
-def is_h3_video(path):
-    """ComfyUI 的 diffusion_models 什麼模型都有，看檔頭認出 H3 影片模型（同時有影像與聲音的輸入層）"""
+_probed = {}
+
+
+def _precision(file):
+    """Mirror tela_catalog.rs. A short file, adapter or unknown dtype cannot start a render."""
+    with open(file, "rb") as f:
+        size = struct.unpack("<Q", f.read(8))[0]
+        total = os.fstat(f.fileno()).st_size - 8 - size
+        if size < 2 or size > 32 << 20 or total <= 0:
+            return None
+        tensors = json.loads(f.read(size))
+    if not isinstance(tensors, dict):
+        return None
+    meta = tensors.pop("__metadata__", {})
+    fmt = meta.get("format", "").lower()
+    if (meta.get("tela.role", "dit").lower() not in ("", "dit") or
+            meta.get("tela.family", "h3").lower() not in ("", "h3") or
+            any(n in fmt for n in ("controlnet", "relayvsr", "qwen3vl"))):
+        return None
+    widths = {"BOOL": 8, "U8": 8, "I8": 8, "F8_E4M3": 8, "F8_E5M2": 8, "F8_E8M0": 8,
+              "BF16": 16, "F16": 16, "I16": 16, "U16": 16, "F32": 32, "I32": 32, "U32": 32,
+              "F64": 64, "I64": 64, "U64": 64, "F4": 4, "I4": 4, "U4": 4}
+    offsets = []
+    for key, val in tensors.items():
+        if "controlnet_blocks." in key or key.endswith((".lora_A.weight", ".lora_down.weight")):
+            return None
+        start, end = val["data_offsets"]
+        width = widths[val["dtype"]]
+        if not all(type(j) is int and 0 <= j <= total for j in (start, end)):
+            return None
+        for n in val["shape"]:
+            if type(n) is not int or n < 0 or width * n > 8 * total:
+                return None
+            width *= n
+        if width != (end - start) * 8:
+            return None
+        offsets.append((start, end))
+    pos = 0
+    for start, end in sorted(offsets):
+        if start != pos:
+            return None
+        pos = end
+    if pos != total:
+        return None
+
+    def get(key):
+        return tensors.get(key) or tensors.get("model.diffusion_model." + key) or tensors.get("diffusion_model." + key)
+
+    video, audio = get("video_patch_proj.weight"), get("audio_patch_proj.weight")
+    if not (audio and video and get("condition_proj.weight") and get("final_layer.video_out.weight")):
+        return None
+    if not video["shape"][0] or audio["shape"][0] != video["shape"][0]:
+        return None
+    raw, quant = get("blocks.0.attn.qkv_proj.weight"), get("blocks.0.attn.qkv_proj.q_weight")
+    if not (raw or quant or meta.get("tela.role") == "dit"):
+        return None
+    if "fp4" in fmt:
+        return "nvfp4"
+    if "w4a" in fmt or "int4" in fmt:
+        return "w4a8"
+    if "w8a" in fmt or "int8" in fmt:
+        return "int8"
+    if raw and not quant:
+        return {"BF16": "bf16", "F32": "fp32", "F16": "fp16", "I8": "int8"}.get(raw["dtype"])
+    return None
+
+def _probe(path, refresh=False):
+    if not path:
+        return None
     try:
         st = os.stat(path)
         key = (str(path), st.st_size, st.st_mtime_ns)
-        if key not in _probed:
-            with open(path, "rb") as f:
-                size = struct.unpack("<Q", f.read(8))[0]
-                keys = json.loads(f.read(size)) if size < 64 << 20 else {}
-            _probed[key] = all(any(k.endswith(part) for k in keys)
-                               for part in ("audio_patch_proj.weight", "video_patch_proj.weight"))
+        if refresh or key not in _probed:
+            if len(_probed) >= 512:
+                _probed.clear()
+            _probed[key] = _precision(path)
         return _probed[key]
-    except (OSError, ValueError, struct.error):
-        return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, struct.error):
+        return None
 
 
 def installed():
-    """能當底模的檔；RelayVSR 放大器放在同一個資料夾，但不能當底模"""
-    names = [n for n in tela_files("diffusion_models") if not n.lower().startswith("relayvsr")]
-    names += [n for n in comfy_files("diffusion_models")
-              if n not in names and is_h3_video(folder_paths.get_full_path("diffusion_models", n) or n)]
-    return sorted(names, key=lambda n: (n != DEFAULT, n.lower()))
+    names = {_model_key(n) for n in tela_files("diffusion_models") + comfy_files("diffusion_models")}
+    valid = [name for name in names if name and _probe(find("diffusion_models", name))]
+    return sorted(valid, key=lambda n: (n != DEFAULT, n.lower()))
 
 
 def default_checkpoint():
@@ -154,12 +261,8 @@ def loras():
     return sorted(comfy_files("loras"), key=lambda n: ("h3" not in n.lower(), n.lower()))
 
 
-def dit_quant(name):
-    """量化跟著檔名走（跟繪匣片場同一套）：nvfp4 自帶格式、int8 → int8、其他（INT4 預量化）→ w4a8"""
-    low = name.lower()
-    if "nvfp4" in low:
-        return []
-    return ["--quant", "dit=int8" if "int8" in low else "dit=w4a8"]
+def dit_quant(precision):
+    return ["--quant", f"dit={precision}"] if precision in ("int8", "w4a8") else []
 
 
 def vae_root(name=VAE):
@@ -243,13 +346,18 @@ def plan(checkpoint, budget=AUTO, text_encoder=AUTO, video_vae=AUTO, dit=AUTO, t
         missing.append(f"影片 VAE {decoder}（放 ComfyUI models\\vae）")
     if missing:
         raise RuntimeError("Tela 本機服務還缺：\n- " + "\n- ".join(missing))
+    precision = _probe(ck, refresh=True)
+    if not precision:
+        raise ValueError("請選用完整的 H3 影音底模，這份檔案不相容或無法辨識")
+    if precision in ("w4a8", "nvfp4") and dit in ("bf16", "int8", "fp16", "fp32"):
+        raise ValueError("4 位元底模無法還原精度，請改用自動或換模型")
     # 直接放在 <根>\diffusion_models 的用檔名就找得到；子資料夾裡的要給完整路徑
-    plain = ck.parent.name == "diffusion_models"
+    plain = ck.parent.name == "diffusion_models" and ck.name == checkpoint
     root = ck.parent.parent if plain else next(iter(model_roots()), ck.parent)
     env = dict(os.environ, TELA_MODELS=str(root), COMFYUI_MODELS=str(vae))
     args = [str(tela), "serve", "--checkpoint", checkpoint if plain else str(ck),
             "--text-encoder", te.name if te.parent == root / "text_encoders" else str(te), "--lora", "none",
-            *(dit_quant(checkpoint) if dit == AUTO else ["--quant", f"dit={dit}"])]
+            *(dit_quant(precision) if dit == AUTO else ["--quant", f"dit={dit}"])]
     if text == AUTO:
         text = "w4a8" if encoder == TEXT else "auto"
     args += ["--quant", f"text={text}"]
@@ -318,6 +426,35 @@ def start(checkpoint, budget=AUTO, keep=1, **settings):
             time.sleep(0.4)
         _stop(key)
         raise RuntimeError(f"Tela 本機服務沒開起來，請看 {log}\n{tail(log)}")
+
+
+def release_rendered(server, nodes, node_id):
+    """Only close a node-owned child after its single render has returned. Never call arbitrary URLs."""
+    if not isinstance(nodes, dict) or not isinstance(server, dict):
+        return False
+    local = [str(k) for k,v in nodes.items() if v.get("class_type") == "PDTelaLocal4070"]
+    if len(local) != 1:
+        return False
+    edge = [local[0], 0]
+    own_inputs = nodes.get(str(node_id), {}).get("inputs", {})
+    after = own_inputs.get("after_video")
+    if own_inputs.get("server") != edge or not isinstance(after, (list, tuple)) or len(after) != 2 or after[1] != 0:
+        return False
+    render = nodes.get(str(after[0]), {})
+    if render.get("class_type") != "TelaVideoRender" or render.get("inputs", {}).get("server") != edge:
+        return False
+    # Do not free under another render or an indirect server consumer in a branched workflow.
+    for key, entry in nodes.items():
+        if str(key) not in {str(node_id), str(after[0])} and edge in entry.get("inputs", {}).values():
+            return False
+    with LOCK:
+        key = next((k for k, (proc, port) in _services.items()
+                    if proc.poll() is None and server.get("server_url") == f"http://127.0.0.1:{port}"), None)
+        if key is None:
+            return False
+        _stop(key)
+    logging.info("Tela 已結束本次節點的本機服務，釋放顯存與系統記憶體")
+    return True
 
 
 def _trim(keep):

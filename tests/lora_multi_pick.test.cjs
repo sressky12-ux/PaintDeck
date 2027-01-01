@@ -22,7 +22,7 @@ test('loraNames：有 title 用 title，檔名不同才另外給', () => {
   assert.deepEqual(loraNames('真實細節增強', 'real_detail.safetensors'), { name: '真實細節增強', file: 'real_detail.safetensors' });
   assert.deepEqual(loraNames('', 'detail_slider.safetensors'), { name: 'detail_slider', file: null });
   assert.deepEqual(loraNames(undefined, 'a.safetensors'), { name: 'a', file: null });
-  assert.deepEqual(loraNames('xiaokechr_e9', 'xiaokechr\\xiaokechr_e9.safetensors'), { name: 'xiaokechr_e9', file: 'xiaokechr\\xiaokechr_e9.safetensors' });
+  assert.deepEqual(loraNames('examplechr_e9', 'examplechr\\examplechr_e9.safetensors'), { name: 'examplechr_e9', file: 'examplechr\\examplechr_e9.safetensors' });
 });
 
 test('pickAddLabel', () => {

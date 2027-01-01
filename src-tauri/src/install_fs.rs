@@ -1,9 +1,9 @@
 use std::{io, path::Path, time::Duration};
 
 // Windows can still hold a just-probed executable or a newly closed download.
-const DELAYS: [u64; 6] = [80, 150, 300, 600, 1200, 1800];
+pub(crate) const DELAYS: [u64; 6] = [80, 150, 300, 600, 1200, 1800];
 
-fn transient(e: &io::Error) -> bool {
+pub(crate) fn transient(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 

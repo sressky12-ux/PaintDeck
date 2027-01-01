@@ -39,7 +39,7 @@ import * as taglibPage from "./taglibpage.js";
 import * as modeldrop from "./modeldrop.js";
 import { apply as applyRepairs } from "./repair/patches.js";
 
-function showPage(p) {
+function showPage(p,section) {
   // 忽略局部導覽或失效的舊連結，避免把所有主頁一起隱藏。
   if (!document.getElementById("page-" + p)?.matches("main.page")) return;
   if (app.page !== p) closeAllCaps();
@@ -54,7 +54,7 @@ function showPage(p) {
   if (p === "assets") assets.show();
   if (p === "posewear") posewear.showPage();
   if (p === "booru") booru.show();
-  if (p === "modelcenter") modelCenter.show();
+  if (p === "modelcenter") modelCenter.show(gen.refreshModelChoices,section);
   if (p === "loras") loras.showPage();
   if (p === "civitai") hub.show();
   if (p === "settings") settings.show();
@@ -66,7 +66,7 @@ function showPage(p) {
 }
 $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-page]"); if (b && !b.disabled) showPage(b.dataset.page); });
 // 頁面裡「到 API 頁」這種跳頁按鈕：data-page-target＝頁名
-document.addEventListener("click", (e) => { const b = e.target.closest("button[data-page-target]"); if (b) showPage(b.dataset.pageTarget); });
+document.addEventListener("click", (e) => { const b = e.target.closest("button[data-page-target]"); if (b) showPage(b.dataset.pageTarget,b.dataset.section); });
 app.showPage = showPage;
 
 // 好幾個地方會同時要求重讀（換設定、ComfyUI 上線、重新連線）：只收最後一次的結果，晚回的舊狀態不能蓋掉新的

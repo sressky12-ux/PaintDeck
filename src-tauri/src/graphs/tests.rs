@@ -536,7 +536,7 @@ fn moss_edit_uses_reference_conditioning() {
 
 #[test]
 fn moss_multiref_uses_snapref_after_loras() {
-    // 2026-12-08 實測 SnapRef-Moss PRE1：MOSS Base int8 也能用；接在 LoRA 後、ModelSamplingAuraFlow 前
+    // Base 預設 v4；接在 LoRA 後、ModelSamplingAuraFlow 前
     let dir = std::env::temp_dir();
     let p = json!({"mode": "multiref", "family": "moss", "model": "moss_image_base_int8_convrot.safetensors", "prompt": "a girl", "negative": "",
                    "seed": 1, "steps": 25, "cfg": 3, "sampler": "euler", "scheduler": "sgm_uniform", "width": 1536, "height": 1024,
@@ -549,6 +549,8 @@ fn moss_multiref_uses_snapref_after_loras() {
     let i = &sr["inputs"];
     assert_eq!((i["reference_1"].as_str(), i["reference_2"].as_str(), i["weight_2"].as_f64()), (Some("face.png"), Some("body.png"), Some(0.5)));
     assert!(i.get("reference_3").is_none());
+    assert_eq!(i["adapter"], "snapref_moss_v4_fp8.safetensors");
+    assert_eq!(i["mode"], "Character & Style");
     assert_eq!((i["strength"].as_f64(), i["fidelity"].as_f64(), i["adapter"].as_str()), (Some(1.0), Some(0.7), Some(SNAPREF_MOSS_ADAPTER)));
     assert_eq!(n[i["model"][0].as_str().unwrap()]["class_type"], "LoraLoaderModelOnly");
     let ms = n.values().find(|v| v["class_type"] == "ModelSamplingAuraFlow").unwrap();
@@ -913,6 +915,35 @@ fn pose_control_graph() {
     let depth = ll.iter().find(|v| n[v["inputs"]["model_patch"][0].as_str().unwrap()]["inputs"]["name"] == "anima-lllite-depth-1.safetensors").unwrap();
     assert_eq!((depth["inputs"]["strength"].as_f64(), depth["inputs"]["end_percent"].as_f64()), (Some(0.8), Some(0.6)));
     assert!(by_class(&n, "LoadImage").iter().any(|v| v["inputs"]["image"] == format!("{POSE_INPUT}/cowgirl_pose.png")));
+    // Qwen 2.1：各層自己的強度、結束點；上傳的控制圖在 input 根目錄，不加 anima_pose
+    let mut qw = json!({"mode": "txt2img", "family": "qwen21", "model": "qwen_image_2.1_turbo.safetensors", "prompt": "a girl", "negative": "", "seed": 1,
+                        "width": 832, "height": 1216, "steps": 8, "cfg": 1, "sampler": "euler", "scheduler": "simple",
+                        "pose_control": {"uploaded": true, "depth": "d.png", "pose": "s.png", "depth_strength": 0.42, "depth_end": 0.6, "pose_strength": 0.88, "pose_end": 0.92}});
+    let inputs = tempfile::tempdir().unwrap();
+    image::RgbImage::new(512, 512).save(inputs.path().join("in.png")).unwrap();
+    let layers = |p: &Value, submit: bool| -> Vec<(String, f64, f64)> {
+        let builder = if submit { build_for_submit } else { build };
+        let (n, _) = builder(p, inputs.path(), 0).unwrap();
+        let mut v: Vec<_> = by_class(&n, "ZImageFunControlnet").iter().map(|c| {
+            let c = &c["inputs"];
+            (n[c["image"][0].as_str().unwrap()]["inputs"]["image"].as_str().unwrap().to_string(), c["strength"].as_f64().unwrap(), c["end_percent"].as_f64().unwrap())
+        }).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    for params in [
+        json!({"mode":"txt2img"}),
+        json!({"mode":"img2img","init_image":"in.png","denoise":0.6}),
+        json!({"mode":"multiref","refs":[{"image":"in.png"},{"image":"in.png"}]}),
+    ] {
+        let mut case = qw.clone();
+        case.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        for submit in [false, true] {
+            assert_eq!(layers(&case, submit), [("d.png".to_string(), 0.42, 0.6), ("s.png".to_string(), 0.88, 0.92)], "{params}, submit={submit}");
+        }
+    }
+    qw["pose_control"] = json!({"depth": "d.png", "pose": "s.png", "strength": 0.36});
+    assert_eq!(layers(&qw, true), [("anima_pose/d.png".to_string(), 0.36, 0.8), ("anima_pose/s.png".to_string(), 0.36, 0.8)]);
     // Qwen 2.1／MOSS 沒有 LLLite：控制整段不進圖
     let mut m = q.clone();
     m["family"] = json!("moss");
@@ -944,6 +975,10 @@ fn moss_control_maps_and_adapter() {
     let (n, _) = build(&d, &dir, 0).unwrap();
     let ctl = &by_class(&n, "MOSSImageControl")[0]["inputs"];
     assert!(ctl.get("color_map").is_none() && ctl.get("depth_map").is_some());
+    // 已經是深度圖：直接用，不再估一次
+    d["moss_control"]["precomputed_depth"] = json!(true);
+    let (n, _) = build(&d, &dir, 0).unwrap();
+    assert!(by_class(&n, "DA3Inference").is_empty() && by_class(&n, "MOSSImageControl")[0]["inputs"].get("depth_map").is_some());
     // 姿勢參考圖＋有轉接器：深度圖直接當控制、前一半步數，從空白畫（不再用重繪 0.95 的老辦法）
     let mut pc = p.clone();
     pc["moss_control"] = Value::Null;
@@ -1189,7 +1224,11 @@ fn moss_auto_adapter_prefers_v4_only_on_base() {
     };
     let base = "moss_image_base_int8_convrot.safetensors";
     assert_eq!(pick(base, true, json!({})), v4);
-    assert_eq!(pick(base, false, json!({})), old);
+    for (model,list,version) in [(base,vec![old,v4],false),(base,vec![old],true),("moss_image_sft_fp8.safetensors",vec![v4],true)] {
+        let mut p=json!({"model":model,"snapref":{}});
+        let options=json!({"installed":true,"adapters":list,"modes":["cs"],"moss_v4":version});
+        assert!(resolve_moss_snapref(p.as_object_mut().unwrap(),&options).is_err());
+    }
     assert_eq!(pick("moss_image_sft_fp8.safetensors", true, json!({})), old);
     assert_eq!(pick(base, true, json!({"adapter":old})), old);
 }
@@ -1202,6 +1241,11 @@ fn moss_v4_contract_is_shared() {
     n["input"]["optional"]["style_share"] = json!(["FLOAT"]);
     assert!(super::moss_v4_available(&n));
     assert!(!super::moss_v4_available(&json!({})));
+    n["input"]["required"] = json!({"adapter":[["snapref_moss_v1_pre1_fp8.safetensors","snapref_moss_v4_fp8.safetensors"]]});
+    n["input"]["optional"]["mode"] = json!([["Auto","Character","Style","Character & Style","Mix"]]);
+    let opts = snapref_options(&n);
+    assert_eq!(opts["duo_adapters"], json!(["snapref_moss_v4_fp8.safetensors"]));
+    assert_eq!(opts["style_adapters"], json!(["snapref_moss_v4_fp8.safetensors"]));
 }
 
 #[test]

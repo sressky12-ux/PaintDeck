@@ -11,8 +11,11 @@ const path = require("node:path");
     await context.route("**/*", route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
+      // Simulate the empty legacy response until the first project is saved.
+      if (url.pathname==="/api/film/presets") return route.fulfill({json:[]});
+      if (url.pathname==="/api/film/capabilities") return route.fulfill({json:{vram:[],choices:[]}});
       if (url.pathname.startsWith("/api/")) return route.fulfill({json:[]});
-      const file = path.resolve(root, "." + url.pathname);
+      const file = path.resolve(root, "." + url.pathname.replace(/^\/static\//,"/"));
       if (!file.startsWith(root + path.sep)) return route.abort();
       return route.fulfill({path:file}).catch(()=>route.abort());
     });
@@ -38,7 +41,7 @@ const path = require("node:path");
       await p.waitForFunction(()=>!document.body.inert);
       return d.message();
     };
-    await p.goto(origin+"/film.html");
+    await p.goto(origin+"/static/film.html");
     try {
       await ready();
       await p.locator('#recipe').evaluate(n=>n.open=true);

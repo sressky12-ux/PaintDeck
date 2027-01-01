@@ -1,6 +1,7 @@
 // 單鏡直接走影片台的 board 引擎，保留兩段式省記憶體；長片才需要 AV latent 交棒。
 import { activeLoras, settings } from "./recipe.js";
 import { checkRefs, referencePrompt, motionCount } from "./continuity.js";
+import { applyBoard } from "./h3-board.js";
 // Persisted shots may come from Tela or another OS. Keep the exact name
 // advertised by the target ComfyUI, including directory separators.
 function localLoras(loras, caps) {
@@ -27,8 +28,6 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
   if (shot) checkRefs(shot);
   const prompt = shot ? referencePrompt({ ...shot, prompt: s.text }, items) : s.text;
   if (!shot) for (const name of s.refs || []) items.push({ kind: "image", name, use: "ref" });
-  if (capabilities.split_encode && capabilities.ref_latents === false && items.some((x) => x.use === "ref"))
-    throw Error("多圖參考缺少 AnimaH3AddRefLatents，請先安裝或關閉參考");
   if (shot?.motion || motion.length) {
     if (!shot?.motion || motion.length !== motionCount || chain.first || !(s.secs > 0) ||
         capabilities.motion_frames !== motionCount || motion.some((name) => !/^h3_[a-f0-9]+\.png$/i.test(name)))
@@ -61,11 +60,10 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
   if (loras.length) params.loras = localLoras(loras, capabilities);
   if (cfg.h3Model) params.model=cfg.h3Model;
   else if (capabilities.pick) params.model = capabilities.pick;
-  if (capabilities.chunk) params.ff_chunks = 8;
-  if (capabilities.split_encode) params.split_encode = "on";
+  applyBoard(params, shot, capabilities, cfg.h3);
   if (cfg.two_pass) {
     if (cfg.selflift) throw Error("二次取樣與 SelfLift 只能選一種");
-    if (items.some(x=>x.use!=="ref") || shot?.motion) throw Error("二次取樣只適用文生影片或一般參考，請取消首尾幀、接續及釘圖");
+    if (items.some(x=>x.use!=="ref") || shot?.motion || params.lora_mode) throw Error("二次取樣只適用文生影片或一般參考，請取消首尾幀、接續及釘圖");
     if (!capabilities.two_pass) throw Error("請先從環境健檢補裝 H3 高畫質二次取樣節點與放大權重，重開 ComfyUI");
     params.two_pass=true;
   }
@@ -79,11 +77,14 @@ export function localRequest(chain, capabilities, ticket, accelerate, shot = nul
     if (capabilities.selflift && cfg.selflift) params.selflift = true;
     if (cfg.speedup) params.speedup = true;
   }
-  return { where: "local", count: 1, params };
+  return { where: "local", count: h.count || 1, params };
+}
+export async function filmJobs(api, ref) {
+  const r = await api("/api/jobs?limit=300");
+  return r.jobs.filter((j) => j.params?.film_ticket === ref.ticket);
 }
 export async function filmJob(api, ref) {
-  const r = await api("/api/jobs?limit=300");
-  return r.jobs.find((j) => j.params?.film_ticket === ref.ticket);
+  return (await filmJobs(api, ref))[0];
 }
 
 /** 只接自己這一筆的訊息。先連線再送出，避免第一段編碼失敗時沒有任務可查。 */

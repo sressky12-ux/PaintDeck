@@ -8,6 +8,8 @@
 //! - POST /api/h3/write：用改寫腦袋把中文想法寫成 H3 官方格式的提示詞
 use super::{bad, blocking, ok, ApiResult, Body, Shared};
 use crate::director::tx;
+#[path = "film_origin.rs"]
+mod film_origin;
 use crate::h3;
 use axum::extract::State;
 use base64::Engine;
@@ -141,20 +143,52 @@ fn part_path(dst: &Path) -> PathBuf {
 
 /// ffmpeg 正規化素材的參數：影片轉 24fps（H3 只認 24）、H.264＋AAC；聲音轉成 wav。max_secs＝截到幾秒，0＝不截
 pub fn ffmpeg_args(src: &Path, dst: &Path, kind: Kind, max_secs: f64) -> Vec<String> {
+    media_args(src, dst, kind, max_secs, None)
+}
+// Control guidance uses shape and timing only. A fixed local filter, never a client-supplied filtergraph.
+enum Guide {
+    Edges,
+    Color(u32, u8),
+}
+impl Guide {
+    fn parse(b: &Value, kind: Kind) -> Result<Option<Self>, String> {
+        let edges = b["control_edges"].as_bool().unwrap_or(false);
+        let color = &b["mask_color"];
+        if !edges && color.is_null() {return Ok(None)}
+        if kind != Kind::Video {return Err("取輪廓與取色遮罩需要影片".into())}
+        if edges && !color.is_null() {return Err("輪廓和遮罩請分開處理".into())}
+        if edges {return Ok(Some(Self::Edges))}
+        let rgb = color["rgb"].as_u64().filter(|n| *n<=0xffffff).ok_or("請指定遮罩顏色")?;
+        let range = color["range"].as_u64().filter(|n| (1..=40).contains(n)).ok_or("取色範圍應在 1～40%")?;
+        Ok(Some(Self::Color(rgb as u32,range as u8)))
+    }
+    fn filter(&self) -> String {
+        let op = match self {
+            Self::Edges => "format=gray,edgedetect=low=0.12:high=0.28:mode=wires,lut=y=val*6,format=yuv420p".to_string(),
+            Self::Color(rgb,tol) => format!("format=yuva444p,chromakey=0x{rgb:06x}:0.{tol:02}:0.016,alphaextract,negate,dilation"),
+        };
+        format!("scale=trunc(iw/2)*2:trunc(ih/2)*2,{op}")
+    }
+}
+fn media_args(src: &Path, dst: &Path, kind: Kind, max_secs: f64, guide: Option<&Guide>) -> Vec<String> {
     // 只准讀本機檔（素材是使用者給的檔，不讓它帶 ffmpeg 去連別的網址）
     let mut a: Vec<String> =
         ["-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-i"].map(String::from).into_iter().chain([src.display().to_string()]).collect();
     if max_secs > 0.0 && kind != Kind::Image {
         a.extend(["-t".to_string(), format!("{max_secs}")]);
     }
-    match kind {
-        Kind::Video => a.extend(
+    match (kind,guide) {
+        (Kind::Video,Some(op)) => a.extend(
+            ["-map", "0:v:0", "-an", "-r", "24", "-vf", &op.filter(),
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", "-movflags", "+faststart"].map(String::from),
+        ),
+        (Kind::Video,None) => a.extend(
             ["-map", "0:v:0", "-map", "0:a:0?", "-r", "24", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
              "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
                 .map(String::from),
         ),
-        Kind::Audio => a.extend(["-vn", "-ac", "2", "-ar", "48000"].map(String::from)),
-        Kind::Image => {}
+        (Kind::Audio,_) => a.extend(["-vn", "-ac", "2", "-ar", "48000"].map(String::from)),
+        (Kind::Image,_) => {}
     }
     a.push(dst.display().to_string());
     a
@@ -176,10 +210,10 @@ fn run_tool(exe: &Path, args: &[String]) -> Result<String, String> {
 }
 
 /// ffprobe：(寬, 高, 秒數, 有沒有聲音)
-fn probe(ffprobe: &Path, f: &Path) -> Result<(i64, i64, f64, bool), String> {
+fn probe(ffprobe: &Path, f: &Path) -> Result<(i64, i64, f64, bool, Option<u64>), String> {
     let out = run_tool(
         ffprobe,
-        &["-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "json"].map(String::from).into_iter().chain([f.display().to_string()]).collect::<Vec<_>>(),
+        &["-v", "error", "-show_entries", "stream=codec_type,width,height,avg_frame_rate,nb_frames:format=duration", "-of", "json"].map(String::from).into_iter().chain([f.display().to_string()]).collect::<Vec<_>>(),
     )?;
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
@@ -188,7 +222,7 @@ fn probe(ffprobe: &Path, f: &Path) -> Result<(i64, i64, f64, bool), String> {
     let h = vid.and_then(|s| s["height"].as_i64()).unwrap_or(0);
     let secs = tx(&v["format"]["duration"]).parse().unwrap_or(0.0);
     let audio = streams.iter().any(|s| s["codec_type"] == "audio");
-    Ok((w, h, secs, audio))
+    Ok((w, h, secs, audio, vid.and_then(film_origin::frames)))
 }
 
 /// 素材截到幾秒、檔名要加的尾巴。預設 15 秒的檔名不變；不同長度要分開存，不然會拿到別的長度的快取
@@ -223,13 +257,31 @@ pub async fn media(State(app): State<Shared>, Body(b): Body) -> ApiResult {
         (data, name)
     };
     let kind = kind_of(&orig).ok_or_else(|| bad(format!("不認得這種檔案：{orig}（圖：png、jpg、webp；影片：mp4、webm、mov；聲音：wav、mp3、flac、m4a）")))?;
-    let hash = Sha256::digest(&bytes).iter().take(6).map(|b| format!("{b:02x}")).collect::<String>();
+    let guide = Guide::parse(&b,kind).map_err(bad)?;
+    let edges = matches!(&guide,Some(Guide::Edges));
+    let color = matches!(&guide,Some(Guide::Color(..)));
+    let mut hash = Sha256::new();
+    if let Some(op) = &guide {
+        hash.update(b"PaintDeck-Tela-guide-v1\0");
+        hash.update(op.filter());
+        hash.update([0]);
+    }
+    hash.update(&bytes);
+    let hash = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect::<String>();
     let ext = Path::new(&orig).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
     let (max_secs, tail) = media_cut(&b["max_secs"]).map_err(bad)?;
+    let restore = b["restore_film"] == true;
+    if restore && (guide.is_some() || max_secs != 0. || kind == Kind::Image || !b["gallery_id"].is_null()) {
+        return Err(bad("還原參考影音不能同時剪短、取輪廓或套用遮罩"));
+    }
     let input = app.paths.input.clone();
     let tools = crate::studio::tools(&app.paths.data);
     let r = blocking(move || -> Result<Value, String> {
         std::fs::create_dir_all(&input).map_err(|e| e.to_string())?;
+        if restore {
+            let ffprobe = tools.ffprobe.as_deref().ok_or("還原參考影音需要 ffprobe")?;
+            return film_origin::restore(&input, ffprobe, &orig, &bytes, kind);
+        }
         if kind == Kind::Image {
             let name = format!("h3_{hash}.{ext}");
             let dst = input.join(&name);
@@ -248,19 +300,20 @@ pub async fn media(State(app): State<Shared>, Body(b): Body) -> ApiResult {
             let part = part_path(&dst);
             let src = part.with_extension(format!("src.{ext}"));
             std::fs::write(&src, &bytes).map_err(|e| format!("存素材失敗：{e}"))?;
-            let res = run_tool(&ffmpeg, &ffmpeg_args(&src, &part, kind, max_secs)).and_then(|_| std::fs::rename(&part, &dst).map_err(|e| e.to_string()));
+            let args = if guide.is_some() { media_args(&src, &part, kind, max_secs, guide.as_ref()) } else { ffmpeg_args(&src, &part, kind, max_secs) };
+            let res = run_tool(&ffmpeg, &args).and_then(|_| std::fs::rename(&part, &dst).map_err(|e| e.to_string()));
             let _ = std::fs::remove_file(&src);
             if let Err(e) = res {
                 let _ = std::fs::remove_file(&part);
                 return Err(format!("轉檔失敗：{e}"));
             }
         }
-        let (w, h, secs, audio) = probe(&ffprobe, &dst)?;
+        let (w, h, secs, audio, frames) = probe(&ffprobe, &dst)?;
         // MiniMaxH3ReferenceToVideo 少於 5 格直接報錯
-        if secs * h3::FPS as f64 + 0.01 < 5.0 && kind == Kind::Video {
+        if kind == Kind::Video && frames.map_or(secs * h3::FPS as f64 + 0.01 < 5.0, |n| n < 5) {
             return Err(format!("參考影片太短（{secs:.2} 秒）：H3 至少要 5 格（約 0.21 秒）"));
         }
-        Ok(json!({"name": name, "kind": k, "w": w, "h": h, "secs": secs, "audio": audio || kind == Kind::Audio}))
+        Ok(json!({"name": name, "kind": k, "w": w, "h": h, "secs": secs, "frames":frames, "audio": audio || kind == Kind::Audio, "control_edges": edges, "mask_color": color}))
     })
     .await
     .map_err(bad)?;
@@ -1416,6 +1469,30 @@ mod tests {
         assert!(friendly_error("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate").starts_with("顯存不夠"));
         assert!(friendly_error("Value not in list: unet_name: '10Eros_Max_h3.safetensors' not in []").contains("H3 影片包"));
         assert_eq!(friendly_error("別的錯"), "別的錯");
+    }
+
+    #[test]
+    fn safe_video_color_mask() {
+        let key=json!({"mask_color":{"rgb":0xc60707,"range":16}});
+        let op=Guide::parse(&key,Kind::Video).unwrap().unwrap();
+        assert!(op.filter().contains("chromakey=0xc60707:0.16:0.016,alphaextract,negate"));
+        assert!(Guide::parse(&key,Kind::Image).is_err());
+        for bad in [json!({"rgb":"red:0.2","range":12}),json!({"rgb":0,"range":90}),json!({"rgb":16777216,"range":4})]{
+            assert!(Guide::parse(&json!({"mask_color":bad}),Kind::Video).is_err());
+        }
+        assert!(Guide::parse(&json!({"control_edges":true,"mask_color":{"rgb":20,"range":12}}),Kind::Video).is_err());
+    }
+
+    #[test]
+    fn control_edges_drop_sound_and_keep_timing() {
+        let make = |edges| media_args(Path::new("in.mp4"), Path::new("edges.mp4"), Kind::Video, 0.0, if edges {Some(&Guide::Edges)} else {None}).join(" ");
+        let args = make(true);
+        assert!(args.contains("-protocol_whitelist file -i in.mp4"));
+        assert!(args.contains("-an -r 24") && !args.contains("0:a") && args.contains("edgedetect="));
+        // Boost the grayscale lines BEFORE conversion to video range. lutyuv would
+        // also multiply the Y=16 pedestal, turning a black control map gray.
+        assert!(args.contains("mode=wires,lut=y=val*6,format=yuv420p"));
+        assert!(!make(false).contains("edgedetect"));
     }
 
     #[test]

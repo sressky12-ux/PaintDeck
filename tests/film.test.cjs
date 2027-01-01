@@ -325,6 +325,48 @@ test("接續參考可逐項關閉，保留頭尾編號、素材去重及固定�
   assert.throws(() => validate(p), /參考圖/);
 });
 
+test("H3 單鏡：同用途多張、鎖臉、釘圖影音和編碼選項可還原，停用後不帶新欄位", async () => {
+  const { create, draft } = await core;
+  const { localRequest } = await import("../ui/js/film/local.js");
+  const { setRoleImages, inheritRefs } = await import("../ui/js/film/continuity.js");
+  const { snapshotRecipe } = await import("../ui/js/film/recipe.js");
+  const { pack, unpack } = await import("../ui/js/film/archive.js");
+  const p = create("素材板"), s = p.shots[0];
+  const caps = { split_encode: true, chunk: true, choices: { text_encoders: ["h3/a.gguf"] } };
+  const send = () => localRequest(draft(p, 0, true), caps, "test", false, s);
+  s.prompt = "轉身";
+  const before = send();
+  setRoleImages(s, "character", ["h3_a.png", "h3_b.png", "h3_a.png"]);
+  s.h3Board = { cast: [{ id: 3, name: "阿春", look_en: "Blue shirt", look_zh: "", refmod: "paintdeck/pd_char_3" }], refmod: true, items: [
+    { kind: "image", use: "anchor", name: "h3_c.png", secs: 1.5, as_ref: false, label: "釘圖" },
+    { kind: "video", use: "control", name: "h3_d_full.mp4", control_type: "none", control_strength: 0.6 },
+    { kind: "audio", use: "ref", name: "h3_e_full.wav" },
+  ] };
+  s.setup = { h3: { count: 3, ff_chunks: 2, te: "h3/a.gguf" } };
+  const { params, count } = send();
+  assert.equal(count, 3);
+  assert.deepEqual([params.ff_chunks, params.te, params.split_encode], [2, "h3/a.gguf", "off"]);
+  assert.deepEqual(params.refmods, ["paintdeck/pd_char_3"]);
+  assert.match(params.prompt, /阿春.*Blue shirt.*<Picture 1> and <Picture 2>/);
+  assert.deepEqual(params.items[2], { kind: "image", name: "h3_c.png", use: "anchor", secs: 1.5, as_ref: false });
+  assert.deepEqual([params.control_type,params.control_strength], ["none", 0.6]);
+  assert.equal(inheritRefs(s).h3Board.items, undefined);
+  assert.deepEqual(snapshotRecipe(s, params).shot.h3Board, s.h3Board);
+  const backup = await pack(p, null, name => new Blob([name]));
+  const copy = (await unpack(backup, n => n.replace("h3_", "h3_f"))).project.shots[0];
+  assert.deepEqual(copy.moreRefs.character, ["h3_fb.png"]);
+  assert.equal(copy.h3Board.items[1].name, "h3_fd_full.mp4");
+  s.setup.h3.split_encode = "on";
+  assert.throws(send, /參考影片或聲音/);
+  s.h3Board.items[2] = { ...s.h3Board.items[2], use: "anchor", secs: 0 };
+  assert.equal(send().params.split_encode, "on");
+  s.h3Board.items[0].secs = 8;
+  assert.throws(send, /超出這一鏡/);
+  s.characterOff = s.h3Board.off = true;
+  delete s.setup;
+  assert.deepEqual(send(), before);
+});
+
 test("關掉的接續圖仍隨備份還原，跨鏡只收一次", async () => {
   const { create, clipFor } = await core;
   const { pack, unpack } = await import("../ui/js/film/archive.js");

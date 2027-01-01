@@ -32,8 +32,9 @@ const setStatus = text => { if (statusEl) statusEl.textContent = text; };
 
 function describe(r) {
   const e = r.engine || {};
-  if (r.available) return `${r.model} · LCM · Tela ${e.version || ""}`.trim();
-  return "未安裝，可使用 ComfyUI。還缺 " + r.missing.join("、");
+  if (r.available) return `引擎就緒 · Tela ${e.version || ""}`.trim();
+  if (e.installed) return "Tela "+(e.version||"")+" · 全站預設尚缺："+r.missing.join("、");
+  return "Tela 未安裝，還缺 " + r.missing.join("、");
 }
 
 function draw(r) {
@@ -52,7 +53,7 @@ function draw(r) {
       await api(endpoint + "/engine", { json: { action: "remove_int4", confirm: r.builtin } });
     }));
   }
-  if (models.length && !installing && !e.task) add(button("一鍵安裝 Tela", () => install(r)));
+  if (models.length && !installing && !e.task) add(button(r.catalog?"補齊全站預設套件":"一鍵安裝 Tela", () => install(r)));
   if (nvidia === false) add(Object.assign(document.createElement("small"), { textContent: "沒有偵測到 NVIDIA 顯示卡。Tela 只支援 NVIDIA，這台請用 ComfyUI · H3。" }));
   if (e.installed && e.update && !e.task) add(button("更新到 " + e.update, () => api(endpoint + "/engine", { json: { action: "update" } })));
   if (e.previous && !e.task && !r.busy) add(button("退回 " + e.previous, () => {
@@ -64,6 +65,22 @@ function draw(r) {
     box.onchange = () => run(box, () => api(endpoint + "/engine", { json: { action: "auto", auto: box.checked } }));
     label.append(box, "自動跟隨官方更新（拍壞會自動退回上一版）");
     add(label);
+    const idleRow = document.createElement("label");
+    const idleSel = document.createElement("select");
+    idleSel.ariaLabel = "閒置自動釋放顯存";
+    for (const [v, t] of [["0", "不自動"], ["90", "90 秒"], ["300", "5 分鐘"], ["600", "10 分鐘"], ["1800", "30 分鐘"], ["3600", "1 小時"]])
+      idleSel.add(new Option(t, v));
+    idleSel.value = String(r.idle_unload_seconds ?? 300);
+    if (![...idleSel.options].some(o => o.value === idleSel.value)) idleSel.add(new Option(idleSel.value + " 秒", idleSel.value));
+    idleSel.onchange = () => run(idleSel, () => api(endpoint + "/engine", { json: { action: "idle", seconds: +idleSel.value } }));
+    idleRow.append("閒置釋放顯存 ", idleSel);
+    add(idleRow);
+    const w = r.warm || {};
+    if (w.active) {
+      const n = (w.loras || []).length;
+      add(Object.assign(document.createElement("small"), { textContent: `常駐中：${w.model || ""}${n ? `（${n} 顆 LoRA）` : ""}` }));
+      if (!r.shooting) add(button("立即釋放顯存", () => api(endpoint + "/unload", { json: {} })));
+    }
   }
   if ((e.task || installing) && !polling) poll();
 }
@@ -86,9 +103,11 @@ async function install(r) {
   const listed = (await api("/api/models/fetch_listed", { json: { check_pack: "tela" } })).files;
   const files = listed.filter(f => r.missing.includes(f.rel.split("/").pop()));
   const engine = !r.engine?.installed;
-  const total = files.reduce((n, f) => n + f.size, 0) + (engine ? ENGINE_BYTES : 0);
+  if(!files.length&&!engine)throw Error("沒有可直接補裝的檔案。請到安裝與修復檢查原有檔案。");
+  const engineBytes=r.engine?.download_bytes||ENGINE_BYTES;
+  const total = files.reduce((n, f) => n + f.size, 0) + (engine ? engineBytes : 0);
   const lines = [
-    ...(engine ? [`・Tela 官方執行檔 ${r.engine?.pin || ""}（GitHub，約 0.6 GB）`] : []),
+    ...(engine ? [`・Tela 官方執行檔 ${r.engine?.pin || ""}（GitHub，約 ${gb(engineBytes)}）`] : []),
     ...files.map(f => `・${f.rel.split("/").pop()}　${gb(f.size)}`),
   ];
   if (!confirm(`安裝 Tela 高速影片引擎，共約 ${gb(total)}：\n${lines.join("\n")}\n\n` +

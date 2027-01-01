@@ -13,6 +13,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify the export boundary
+        if: hashFiles('tools/export_public.py') != ''
+        run: python -I -B -X utf8 tools/test_public_export.py
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -39,5 +47,8 @@ jobs:
         shell: pwsh
         run: |
           $bad = 0
-          Get-ChildItem ui/js/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { $bad++ } }
+          Get-ChildItem ui/js -Recurse -File -Filter *.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { $bad++ } }
           if ($bad) { exit 1 }
+          $cases = @(Get-ChildItem tests -Recurse -File -Include *.test.cjs,*.test.mjs | ForEach-Object FullName)
+          if (!$cases.Count) { throw "No front-end tests found" }
+          node --test --test-concurrency=3 $cases

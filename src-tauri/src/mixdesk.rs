@@ -201,6 +201,17 @@ impl Mixdesk {
 
     /// 跑一個 mixdesk 指令，回傳 stdout 最後一行的 JSON；失敗回 stderr 的繁中訊息。參數不經 shell，中文、空白照原樣傳。
     pub async fn json(&self, args: Vec<OsString>, timeout: Duration) -> Result<Value, String> {
+        let stdout = self.run_output(args, timeout).await?;
+        last_json(&stdout).ok_or_else(|| "mixdesk 的輸出看不懂（不是 JSON）".to_string())
+    }
+
+    pub async fn voice_info(&self, help: bool) -> Result<String, String> {
+        let args = if help { vec!["voice", "emotion", "--help"] } else { vec!["voice", "list"] };
+        let out = self.run_output(args.into_iter().map(OsString::from).collect(), Duration::from_secs(30)).await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    async fn run_output(&self, args: Vec<OsString>, timeout: Duration) -> Result<Vec<u8>, String> {
         self.check()?;
         let mut c = self.command(&args);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -213,7 +224,7 @@ impl Mixdesk {
             let err = clean_err(&out.stderr);
             return Err(if err.is_empty() { format!("mixdesk 失敗（{}）", out.status) } else { err });
         }
-        last_json(&out.stdout).ok_or_else(|| "mixdesk 的輸出看不懂（不是 JSON）".to_string())
+        Ok(out.stdout)
     }
 
     /// 網頁要讀的檔案：必須在 mixdesk 資料夾底下，而且是音檔／圖／報告／影片
@@ -494,6 +505,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v, json!(["inspect", r"D:\AI\小克工作區\音樂\我的 曲子.yaml"]));
+        assert_eq!(m.voice_info(false).await.unwrap(), r#"["voice","list"]"#);
+        assert_eq!(m.voice_info(true).await.unwrap(), r#"["voice","emotion","--help"]"#);
     }
 
     #[cfg(windows)]

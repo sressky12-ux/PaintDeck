@@ -309,7 +309,9 @@ export class Timeline {
         e.preventDefault();
         menu(e.clientX, e.clientY, [
           { label: "改情緒…", fn: async () => {
-            const r = await ask("情緒", [{ key: "emotion", label: "情緒名稱（要先用 mixdesk voice emotion 建好；空白＝中性）", value: l.emotion || "" }]);
+            const used = [...new Set(lines.filter(x => x.speaker === l.speaker && x.emotion).map(x => x.emotion))];
+            const r = await ask("情緒 · " + l.speaker, [{ key: "emotion", label: "已建立的情緒（空白＝中性）", value: l.emotion || "", choices: used }],
+              { note: "可重用這位說話者在本曲用過的情緒。建立新情緒請看上方「聲音與情緒」。" });
             if (r) h.edit({ op: "line.set", line: l.index, emotion: r.values.emotion.trim() || null });
           } },
           { label: "改時間…", fn: async () => {
@@ -328,7 +330,7 @@ export class Timeline {
       const last = lines[lines.length - 1];
       const r = await ask(`在 ${at.toFixed(2)} 秒新增台詞`, [
         { key: "text", label: "要唸的字", type: "textarea", value: "" },
-        { key: "speaker", label: "說話者（mixdesk voice list 看有哪些）", value: last ? last.speaker : "xiaoke" },
+        { key: "speaker", label: "說話者（名單見「聲音與情緒」）", value: last ? last.speaker : "xiaoke", choices: [...new Set(lines.map(l => l.speaker))] },
         { key: "lang", label: "語言", value: last ? last.lang : "zh-TW" },
       ]);
       if (r && r.values.text.trim()) h.edit({ op: "line.add", at_sec: at, speaker: r.values.speaker.trim(), lang: r.values.lang.trim(), text: r.values.text.trim() });

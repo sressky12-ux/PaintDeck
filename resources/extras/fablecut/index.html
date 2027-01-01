@@ -87,6 +87,16 @@
     <aside class="panel scopes" id="scopesPanel" aria-label="Scopes">
       <div class="scope-slot" data-slot="0"></div>
       <div class="scope-slot" data-slot="1"></div>
+      <details class="scope-stats-box" id="scopeStatsBox" translate="no">
+        <summary>畫面與遮罩量測</summary>
+        <div class="scope-stats-body" id="scopeStatsBody">
+          <div class="scope-stats-tools">
+            <button type="button" class="btn tiny" id="btnMeasureScopes">量測目前畫面</button>
+            <select id="scopeMeasureLayer" class="head-select" title="選擇要量測覆蓋率的調色圖層" hidden></select>
+          </div>
+          <div class="scope-stats-out" id="scopeStatsOut"><span class="dim">點「量測目前畫面」讀取亮度百分位、過曝／死黑比例、偏色與遮罩覆蓋率。</span></div>
+        </div>
+      </details>
     </aside>
 
     <section class="panel monitor" id="monitorPanel">

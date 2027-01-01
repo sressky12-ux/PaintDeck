@@ -15,6 +15,7 @@ export function create(title, shots = [{ id: 0, title: "第一鏡", prompt: "", 
 }
 export function validate(p) {
   if (p?.schemaVersion !== 1 || p.fps !== fps || !p.id || !p.clips?.length) throw Error("無法讀取此專案版本");
+  if (p.seamMs!==undefined&&![0,3,5,10,20].includes(p.seamMs)) throw Error("主片剪點淡化值無效");
   const map = new Map(p.shots.map((s) => [s.id, s]));
   if (map.size !== p.shots.length) throw Error("鏡頭識別碼重複");
   for (const s of p.shots) { checkRefs(s); if(s.slate!=null&&(typeof s.slate!=="string"||s.slate.length>1600))throw Error("場記最多 1600 字"); settings(s); checkBeats(s); }

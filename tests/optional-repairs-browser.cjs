@@ -5,8 +5,8 @@ const {chromium}=require(process.env.FUSE_PLAYWRIGHT||"playwright-core"),assert=
   const p=await b.newPage({viewport:{width:960,height:660}}),errors=[],posts=[];
   p.on('pageerror',e=>errors.push(e.message));p.setDefaultTimeout(5000);
   let remote=false,ready=false;
-  const versions={base:"0.43.0",selected:"base",installed:[],recommended:"0.46.0",bytes:2085169944};
-  let live=versions.base;
+  const versions={base:"0.43.0",selected:"base",installed:[],recommended:"0.50.0",bytes:1970315900};
+  let live=versions.base,offered={version:versions.recommended,bytes:versions.bytes};
   const html=fs.readFileSync("ui/index.html","utf8").match(/<section class="box" id="setUpdates"[\s\S]*?<\/section>/)[0];
   const js=fs.readFileSync("ui/js/health.js","utf8").replace(/^import .*$/gm,"");
   await p.route('**/*',async r=>{
@@ -17,7 +17,7 @@ const {chromium}=require(process.env.FUSE_PLAYWRIGHT||"playwright-core"),assert=
    if(path==='/api/system/checkup')return r.fulfill({json:{comfy:live}});
    if(path==='/api/comfy/versions'){
     const {action,version}=JSON.parse(r.request().postData());
-    if(action==="check")return r.fulfill({json:{version:"0.49.0",bytes:2061674932}});
+    if(action==="check")return r.fulfill({json:offered});
     if(action==="download")versions.installed.push(version);
     if(action==="select"){versions.previous=versions.selected;versions.selected=version}
     return r.fulfill({json:versions});
@@ -42,15 +42,21 @@ const {chromium}=require(process.env.FUSE_PLAYWRIGHT||"playwright-core"),assert=
   }
   await p.click("#comfyVersions summary");
   const click=text=>p.locator("#comfyVersionActions button",{hasText:text}).click();
+  await click("查詢官方最新版");
+  await p.getByText(/官方最新版就是推薦版/).waitFor();
+  assert.doesNotMatch(await p.innerText("#comfyVersionInfo"),/試用/);
+  assert.equal(await p.locator("#comfyVersionActions button",{hasText:"下載推薦版 0.50.0"}).count(),1);
+  assert.equal(await p.locator("#comfyVersionActions button",{hasText:"下載官方試用版"}).count(),0);
+  offered={version:"99.1.0",bytes:2100000000}; // 模擬未來發行的不同版本
   await click("查詢官方最新版");await click("下載官方試用版");
   await p.locator("#comfyVersionNote").getByText(/已備妥/).waitFor();
   assert.equal(versions.selected,"base");
   if(process.env.WIZ_SHOT)await p.locator("#comfyVersions").screenshot({path:"work/wiz-version.png"});
-  await click("下次啟用 0.49.0");
-  await p.locator("#comfyVersionInfo").getByText(/下次啟動：0.49.0/).waitFor();
+  await click("下次啟用 99.1.0");
+  await p.locator("#comfyVersionInfo").getByText(/下次啟動：99.1.0/).waitFor();
   assert.equal(live,"0.43.0");
-  live="0.49.0";await click("重新整理");
-  await p.locator("#comfyVersionInfo").getByText(/執行中：0.49.0/).waitFor();
+  live="99.1.0";await click("重新整理");
+  await p.locator("#comfyVersionInfo").getByText(/執行中：99.1.0/).waitFor();
   await click("回滾至 原版");
   await p.locator("#comfyVersionInfo").getByText(/下次啟動：原版/).waitFor();
   assert.equal(versions.selected,"base");

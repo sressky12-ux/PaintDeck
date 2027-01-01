@@ -115,6 +115,6 @@ export function scenariosFor(pages, tabs) {
 
 // 目前的清單也可供離線使用；run 會從測試站當下的頁籤產生同樣格式。
 export const SCENARIOS = scenariosFor(
-  ['gen', 'taglib', 'gallery', 'assets', 'posewear', 'loras', 'civitai', 'director', 'comic', 'agent', 'train', 'api', 'booru', 'settings'],
-  ['plan', 'edit', 'frames', 'video', 'previz', 'mixdesk'],
+  ['gen', 'taglib', 'gallery', 'assets', 'posewear', 'loras', 'civitai', 'director', 'comic', 'agent', 'train', 'api', 'booru', 'settings', 'modelcenter'],
+  ['film', 'frames', 'mixdesk'],
 );

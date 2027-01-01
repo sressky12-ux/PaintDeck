@@ -613,6 +613,28 @@ footer {
 #refSlots button {
   padding: 5px;
 }
+#refSlots .ref-list, #h3Board .h3-entry {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+#h3Board .h3-entry {
+  border-block-start: 1px solid #96896d77;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+#h3Board .row, #refSlots .ref-list > div {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#h3Board img { max-width: 72px; max-height: 56px; object-fit: contain; }
+#h3Board label, #h3Board select, #h3Board input:not([type=checkbox]),
+#comfyFields .opt-pair > label, #comfyFields select { min-width: 0; max-width: 100%; }
+#h3Board select, #h3Board input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
+#h3Board .h3-entry button { padding: 5px 7px; }
 #tailDialog {
   width: min(820px, 94vw);
 }

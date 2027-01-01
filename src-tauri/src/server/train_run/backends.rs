@@ -116,22 +116,19 @@ pub(super) fn unseal(s: &str) -> Option<String> {
     Some(s.to_string())
 }
 
-pub(super) fn runpod_body(gpu_ids: &[String], token: &str, agent_py: &[u8]) -> Value {
+pub(super) fn runpod_body(gpu: &str, token: &str, agent_py: &[u8]) -> Value {
     json!({
-        "name": RUNPOD_POD, "imageName": train::TOOLKIT_IMAGE, "gpuTypeIds": gpu_ids, "gpuCount": 1, "cloudType": "SECURE",
-        "allowedCudaVersions": ["13.0", "13.1", "13.2", "13.4", "13.5"], "containerDiskInGb": 80, "volumeInGb": 0, "ports": [format!("{RUNPOD_PORT}/http")],
+        "name": RUNPOD_POD, "image": train::TOOLKIT_IMAGE, "cloud": "SECURE",
+        "gpu":{"id":gpu, "count":1,"allowedCudaVersions":["13.0", "13.1", "13.2", "13.4", "13.5"]},
+        "disk":80, "ports":[format!("{RUNPOD_PORT}/http")],
         "env": {"TRAIN_TOKEN": token, "TRAIN_AGENT_B64": base64::engine::general_purpose::STANDARD.encode(agent_py)},
-        "dockerStartCmd": ["bash", "-c", train::image_boot_script(RUNPOD_PORT)],
+        "entrypoint": ["bash", "-c"], "cmd": [train::image_boot_script(RUNPOD_PORT)],
     })
 }
 
-/// 刪機。使用者先在 RunPod 網站刪掉了（回 404）也算關好，不然專案會一直卡在「關不掉」
+/// Only the confirmed v2 deletion (204) retires the saved id. A 404 can be a permission error.
 pub(super) async fn runpod_delete(app: &Shared, pod: &str) -> Result<(), String> {
-    match app.agent.cloud.rp(reqwest::Method::DELETE, &format!("/pods/{pod}"), None).await {
-        Ok(_) => Ok(()),
-        Err(e) if crate::server::api_cloud::runpod_gone(&e) => Ok(()),
-        Err(e) => Err(e),
-    }
+    app.agent.cloud.rp(reqwest::Method::DELETE,&format!("/pods/{pod}"),None).await.map(|_|())
 }
 
 pub(super) const SSH_PORT: u16 = 38200;
@@ -326,7 +323,8 @@ pub(super) async fn runpod_run(app: &Shared, id: &str, gpu: &str, cancel: &Cance
             let agent_py = std::fs::read(app.paths.res.join("train").join("agent.py")).map_err(|e| format!("讀不到訓練小幫手：{e}"))?;
             let token = format!("{}{}", train::new_id(), train::new_id());
             emit(app, id, "train", "running", json!({"msg": format!("租 {}…", opt.name)}));
-            let r = cloud.rp(reqwest::Method::POST, "/pods", Some(&runpod_body(&opt.ids, &token, &agent_py))).await?;
+            let r = cloud.rp(reqwest::Method::POST, "/pods", Some(&runpod_body(opt.ids.first().ok_or("顯卡清單已變更，請重新整理")?, &token, &agent_py))).await?;
+            let r_cost=r["cost"].as_f64().unwrap_or(opt.price_hi);
             let pod = tx(&r["id"]);
             if pod.is_empty() {
                 return Err("RunPod 沒有回機器編號".into());
@@ -336,7 +334,7 @@ pub(super) async fn runpod_run(app: &Shared, id: &str, gpu: &str, cancel: &Cance
                 let sealed = seal(&token).ok_or("口令加密失敗")?;
                 let pod2 = pod.clone();
                 set_run(app, id, |r| {
-                    r.insert("remote".into(), json!({"pod": pod2, "token": sealed, "gpu": opt.name, "usd_per_hour": opt.price_hi}));
+                    r.insert("remote".into(), json!({"pod": pod2, "token": sealed, "gpu": opt.name, "usd_per_hour": r_cost}));
                 })
                 .await
             };

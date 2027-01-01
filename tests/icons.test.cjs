@@ -13,7 +13,7 @@ const groups = {
   starOn: '★', star: '☆', check: '✓', close: '✕✗', dot: '●', ring: '○', gear: '⚙',
   arrowL: '←', arrowR: '→➜', arrowU: '↑', arrowD: '↓', external: '↗', redo: '↻↷', undo: '↺↶',
   diamond: '◆', sparkle: '✦', warn: '⚠', caretD: '▾', caretU: '▴', caretR: '▸', caretL: '◀',
-  play: '▶', stop: '■', bolt: '⚡', lock: '🔒', pencil: '✎', list: '☰', grid: '▦', swap: '⇄⇆↔',
+  play: '▶', stop: '■', bolt: '⚡', lock: '🔒', pencil: '✎', list: '☰', grid: '▦', swap: '⇄⇆↔', resizeV: '↕',
   tip: '💡', die: '🎲', heart: '♡', note: '♪', thumb: '👍', clap: '🎬', folder: '📁',
 };
 

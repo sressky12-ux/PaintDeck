@@ -10,13 +10,19 @@ pub const STRIP_REFINE: &str = "anima-turbo-v1.1.safetensors";
 /// 輸出最多幾像素（原圖比這小就照原尺寸）
 pub(super) const STRIP_MAX_OUT: i64 = 2048 * 2048;
 
-/// 一鍵脫衣、四視圖編輯的 Qwen 那段：生成頁選的是 Qwen 就照它（模型、步數、CFG、LoRA），不然用官方 Turbo、不掛 LoRA
+/// 一鍵脫衣、四視圖編輯的 Qwen 那段：生成頁選的是 Qwen 就照它（模型、步數、CFG、LoRA），缺失的取樣欄位補齊安全預設；不然用官方 Turbo、不掛 LoRA
 pub(super) fn edit_qwen_params(p: &Value, fam: &str) -> Value {
     let mut qp = if fam == "qwen21" {
         p.clone()
     } else {
         json!({"model": STRIP_QWEN, "cfg": 1, "sampler": "euler", "scheduler": "simple", "steps": 8, "loras": []})
     };
+    if let Some(m) = qp.as_object_mut() {
+        if m.get("cfg").and_then(Value::as_f64).is_none() { m.insert("cfg".into(), json!(1.0)); }
+        if m.get("steps").and_then(Value::as_i64).is_none() { m.insert("steps".into(), json!(8)); }
+        if m.get("sampler").and_then(Value::as_str).is_none_or(str::is_empty) { m.insert("sampler".into(), json!("euler")); }
+        if m.get("scheduler").and_then(Value::as_str).is_none_or(str::is_empty) { m.insert("scheduler".into(), json!("simple")); }
+    }
     qp["pose_control"] = Value::Null;
     qp
 }
@@ -34,7 +40,7 @@ pub(super) fn edit_uses_mmimage(p: &Value, sub_key: &str, fam: &str) -> bool {
     eng == crate::families::MMIMG || (eng == "auto" && fam == crate::families::MMIMG)
 }
 
-/// 一鍵脫衣、四視圖編輯、差分的 MiniMax H3 Image 那段：生成頁選的是 mmimage 就照它，不然用解析到的 mm_edit_model，強制關 mm_pe
+/// 一鍵脫衣、四視圖編輯、差分的 MiniMax H3 Image 那段：生成頁選的是 mmimage 就照它並補齊缺失取樣欄位，不然用解析到的 mm_edit_model，強制關 mm_pe
 pub(super) fn edit_mmimage_params(p: &Value, fam: &str) -> Value {
     let mut mp = if fam == crate::families::MMIMG {
         p.clone()
@@ -42,6 +48,12 @@ pub(super) fn edit_mmimage_params(p: &Value, fam: &str) -> Value {
         let model = s(p.get("mm_edit_model"), MMIMG_DEFAULT_MODEL);
         json!({"model": model, "cfg": 1, "sampler": "euler", "scheduler": "simple", "steps": 6, "loras": []})
     };
+    if let Some(m) = mp.as_object_mut() {
+        if m.get("cfg").and_then(Value::as_f64).is_none() { m.insert("cfg".into(), json!(1.0)); }
+        if m.get("steps").and_then(Value::as_i64).is_none() { m.insert("steps".into(), json!(6)); }
+        if m.get("sampler").and_then(Value::as_str).is_none_or(str::is_empty) { m.insert("sampler".into(), json!("euler")); }
+        if m.get("scheduler").and_then(Value::as_str).is_none_or(str::is_empty) { m.insert("scheduler".into(), json!("simple")); }
+    }
     mp["mm_pe"] = json!("");
     mp["pose_control"] = Value::Null;
     mp
@@ -94,7 +106,7 @@ pub(super) const MMIMG_OUTPAINT_HINT: &str = "Extend <Picture 1> seamlessly outw
 pub const SAM3_CKPT: &str = "sam3.1_multiplex_fp16.safetensors";
 /// SAM3 找每顆頭的詞：後面的「:8」＝最多 8 個（ComfyUI 的 SAM3 詞不加 :N 只回分數最高的 1 個，2026-11-17 查 sam3_clip._parse_prompts）
 pub const HEAD_PROMPT: &str = "head:8";
-/// SAM3 每個詞最多找幾個（修臉修手、預演台找人、漫畫找頭）
+/// SAM3 每個詞最多找幾個（修臉修手、動作控制找人、漫畫找頭）
 pub const DETECT_MAX: u32 = 8;
 /// 去背模型（ComfyUI 0.38 原生 RemoveBackground；Comfy-Org/BiRefNet，放 models\background_removal）
 pub const BG_MODEL: &str = "birefnet.safetensors";
@@ -136,6 +148,11 @@ pub fn bbox_of(img: &image::GrayImage) -> Option<(u32, u32, u32, u32)> {
 /// Qwen 2.1 Fun ControlNet（姿勢參考圖用）與參考圖在 ComfyUI input 底下的資料夾（MOSS 也用同一個資料夾的深度圖）
 pub const POSE_CONTROLNET: &str = "qwen_image_2.1_fun_controlnet_union_int8_convrot.safetensors";
 pub const POSE_INPUT: &str = "anima_pose";
+
+/// uploaded＝這次上傳到 input 根目錄的控制圖；其餘是內建體位圖（anima_pose 底下）
+pub(super) fn pose_image(pc: &Value, file: &str) -> String {
+    if truthy(pc.get("uploaded")) { file.to_string() } else { format!("{POSE_INPUT}/{file}") }
+}
 /// MOSS 色彩／深度控制的轉接器（darask0/MOSS-Image-color-depth-control，Apache-2.0）：一般 LoRA 載入器掛在模型上，
 /// 圖由 ComfyUI 0.43 內建的 MOSSImageControl 送進條件。精靈清單放在 loras\moss\
 pub const MOSS_CONTROL_LORA: &str = "moss\\moss-color-depth-control.safetensors";
@@ -161,7 +178,8 @@ pub(super) fn moss_control(g: &mut Graph, p: &Value, pos: Ref, neg: Ref, w: i64,
     let (mut kw, depth_img, color_img) = match (mc, pose_depth) {
         (Some(c), _) => {
             let want = |k: &str| c.get(k).map(|v| truthy(Some(v))).unwrap_or(true);
-            let depth = want("depth").then(|| control_image(g, &json!({"image": c["image"], "preprocess": "depth"}), w, h));
+            let pre = if truthy(c.get("precomputed_depth")) { "none" } else { "depth" };
+            let depth = want("depth").then(|| control_image(g, &json!({"image": c["image"], "preprocess": pre}), w, h));
             let color = want("color").then(|| {
                 let li = g.add("LoadImage", json!({"image": c["image"]}));
                 let src = g.scale(&li, w, h, "center", "lanczos");
@@ -171,8 +189,8 @@ pub(super) fn moss_control(g: &mut Graph, p: &Value, pos: Ref, neg: Ref, w: i64,
             (json!({"strength": f(c.get("strength"), 1.0), "start_percent": f(c.get("start"), 0.0), "end_percent": f(c.get("end"), 1.0)}), depth, color)
         }
         (None, Some(file)) => {
-            let li = g.add("LoadImage", json!({"image": format!("{POSE_INPUT}/{file}")}));
             let pc = p.get("pose_control").unwrap_or(&empty);
+            let li = g.add("LoadImage", json!({"image": pose_image(pc, file)}));
             let depth = Some(g.scale(&li, w, h, "center", "lanczos"));
             (json!({"strength": f(pc.get("strength"), 1.0), "start_percent": 0.0, "end_percent": f(pc.get("end"), 0.5)}), depth, None)
         }
@@ -211,7 +229,7 @@ pub(super) fn sample(
         // 蒸餾模型對排程很敏感：官方 Turbo 用官方的 8 步，Noct Q Turbo（Viggle）用作者的 ManualSigmas
         let guider = g.add(
             "CFGGuider",
-            json!({"model": model, "positive": pos, "negative": neg, "cfg": f(p.get("cfg"), 0.0)}),
+            json!({"model": model, "positive": pos, "negative": neg, "cfg": f(p.get("cfg"), 1.0)}),
         );
         let noise = g.add("RandomNoise", json!({"noise_seed": seed}));
         let sampler = g.add(
@@ -227,11 +245,11 @@ pub(super) fn sample(
     let st = if truthy(steps) {
         i(steps, 0)
     } else {
-        i(p.get("steps"), 0)
+        i(p.get("steps"), 8)
     };
     g.add("KSampler", json!({
         "model": model, "positive": pos, "negative": neg, "latent_image": latent, "seed": seed, "steps": st,
-        "cfg": f(p.get("cfg"), 0.0), "sampler_name": raw(p, "sampler", json!("euler")),
+        "cfg": f(p.get("cfg"), 1.0), "sampler_name": raw(p, "sampler", json!("euler")),
         "scheduler": raw(p, "scheduler", json!("simple")), "denoise": denoise,
     }))
 }
@@ -300,7 +318,7 @@ pub(super) fn control_list(g: &mut Graph, p: &Value, w: i64, h: i64) -> Vec<Llli
             let Some(file) = pc.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()) else {
                 continue;
             };
-            let li = g.add("LoadImage", json!({"image": format!("{POSE_INPUT}/{file}")}));
+            let li = g.add("LoadImage", json!({"image": pose_image(pc, file)}));
             let img = g.scale(&li, w, h, "center", "lanczos");
             out.push((lllite(k), img, None, st, 0.0, end));
         }
@@ -645,8 +663,11 @@ pub fn snapref_options(node: &Value) -> Value {
     }).collect();
     let optional = &node["input"]["optional"];
     let mix = optional["mix_roles"].is_array();
-    let duo: Vec<_> = adapters.iter().filter(|n| optional["two_characters"].is_array()
-        && n.to_ascii_lowercase().contains("snapref_v3")).collect();
+    let duo: Vec<_> = adapters.iter().filter(|n| {
+        let low = n.to_ascii_lowercase();
+        (optional["two_characters"].is_array() && low.contains("snapref_v3"))
+            || (optional["multi_character"].is_array() && low.contains("snapref_moss_v4"))
+    }).collect();
     json!({"installed":node["input"].is_object(), "adapters":adapters, "duo_adapters":duo, "style_adapters":style_adapters,
         "modes":SNAP_MODES.iter().filter(|(id, label)| modes.contains(label) && (*id != "mix" || mix) && (!matches!(*id,"style"|"mix") || !style_adapters.is_empty()))
             .map(|(id, _)| id).collect::<Vec<_>>()})
@@ -673,21 +694,26 @@ pub fn resolve_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
     Ok(())
 }
 
-/// MOSS 多圖參考送出前：節點、權重要裝好；沒指定權重用第一個 snapref_moss 權重
+/// 自動只配對同系列權重。明選的舊作與自訂 adapter 不覆寫。
 pub fn resolve_moss_snapref(p: &mut Map<String, Value>, options: &Value) -> R<()> {
     if options["installed"] != true {
-        return err("ComfyUI 沒有 SnapRef-Moss 節點：重開繪匣會自動放進 custom_nodes，再重開 ComfyUI");
+        return err("沒有 SnapRef-Moss 節點，請在安裝精靈補裝「多人與畫風參考」並重開 ComfyUI");
     }
     let adapters = options["adapters"].as_array().filter(|a| !a.is_empty())
-        .ok_or_else(|| GraphError(format!("沒有 SnapRef-Moss 權重：到「安裝與修復」補下載 MOSS（或手動放 {SNAPREF_MOSS_ADAPTER} 到 models\\snapref_moss）")))?;
-    // 沒指定權重：Base 底模且 v4 可用就用 v4，其餘沿用 PRE1。前端 autoAdapter 用同一條規則。
-    let base = p.get("model").and_then(Value::as_str).unwrap_or("").to_lowercase().contains("moss_image_base");
-    let want = if base && options["moss_v4"] == true { ["snapref_moss_v4", "_pre1"] } else { ["_pre1", "_pre1"] };
-    let auto = want.iter().find_map(|w| adapters.iter().find(|a| a.as_str().is_some_and(|n| n.to_lowercase().contains(w))))
-        .unwrap_or(&adapters[0]);
+        .ok_or_else(|| GraphError("沒有 SnapRef-Moss 權重。請先安裝「多人與畫風參考」，再選 MOSS Base ＋ v4。".into()))?;
+    let model = p.get("model").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let base = model.contains("moss_image_base");
+    let want = if base { "snapref_moss_v4" } else { "_pre1" };
     let cfg = p.entry("snapref").or_insert_with(|| json!({})).as_object_mut()
         .ok_or_else(|| GraphError("snapref 必須是物件".into()))?;
-    let adapter = cfg.entry("adapter").or_insert_with(|| auto.clone());
+    if cfg.get("adapter").and_then(Value::as_str).is_none_or(str::is_empty) {
+        let Some(auto) = adapters.iter().find(|a| a.as_str().is_some_and(|n|n.to_lowercase().contains(want))) else {
+            return err(if base {"MOSS Base 需要 SnapRef v4，請先補裝「多人與畫風參考」。"}
+                       else {"請切換到 MOSS Base 搭配 v4。SFT 舊作僅能沿用本機既有的參考權重。"});
+        };
+        cfg.insert("adapter".into(),auto.clone());
+    }
+    let adapter=&cfg["adapter"];
     if !adapters.contains(adapter) {
         return err(format!("找不到指定的 SnapRef-Moss 權重：{adapter}"));
     }

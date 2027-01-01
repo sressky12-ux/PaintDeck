@@ -15,11 +15,12 @@ use crate::director::tx;
 use crate::modelhub as mh;
 use axum::extract::{Query, State};
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RH_SEARCH: &str = "https://www.runninghub.cn/api/sku/list";
 
@@ -411,58 +412,19 @@ async fn ms_repo_files(cookie: Option<&str>, id: &str) -> Result<Vec<Value>, Str
     mh::ms_files(&v, id)
 }
 
-async fn resolve_on_civitai(
-    app: &Shared,
+fn score_civitai_items(
+    raw_items: Vec<Value>,
     kind: &str,
     want_name: &str,
     want_fam: Option<&str>,
-    terms: &[String],
-) -> Result<Vec<Value>, String> {
-    let mut raw_items: Vec<Value> = vec![];
-    let mut last_err: Option<String> = None;
-    let fam_str = want_fam.unwrap_or("");
-    for term in terms.iter().take(2) {
-        let query = mh::civitai_query(kind, fam_str, term, "downloads", true, "");
-        match app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
-            Ok(d) => {
-                let got: Vec<Value> = d["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| mh::civitai_item(x, kind, fam_str))
-                    .collect();
-                raw_items.extend(got);
-                if raw_items.len() >= 5 {
-                    break;
-                }
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    if raw_items.is_empty() && !fam_str.is_empty() {
-        if let Some(term) = terms.first() {
-            let query = mh::civitai_query(kind, "", term, "downloads", true, "");
-            if let Ok(d) = app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
-                raw_items.extend(
-                    d["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|x| mh::civitai_item(x, kind, "")),
-                );
-            }
-        }
-    }
-    if raw_items.is_empty() {
-        if let Some(e) = last_err {
-            return Err(e);
-        }
-        return Ok(vec![]);
-    }
-
+    seen_models: &mut HashSet<String>,
+) -> Vec<Value> {
     let mut out = vec![];
     for it in raw_items {
         let model_id = tx(&it["id"]);
+        if model_id.is_empty() || !seen_models.insert(model_id.clone()) {
+            continue;
+        }
         let title = tx(&it["name"]);
         let author = it["author"].clone();
         let cover = it["cover"].clone();
@@ -475,7 +437,7 @@ async fn resolve_on_civitai(
             let fam = v["family"].as_str().or_else(|| it["family"].as_str());
             for f in v["files"].as_array().into_iter().flatten() {
                 let fname = tx(&f["name"]);
-                if fname.is_empty() {
+                if fname.is_empty() || !crate::model_dirs::is_model_file(Path::new(&fname)) {
                     continue;
                 }
                 let (score, match_kind) = mh::score_lora_candidate(want_name, want_fam, &title, fam, &fname);
@@ -518,7 +480,410 @@ async fn resolve_on_civitai(
             }
         }
     }
+    out
+}
+
+async fn resolve_on_civitai(
+    app: &Shared,
+    kind: &str,
+    want_name: &str,
+    want_fam: Option<&str>,
+    terms: &[String],
+) -> Result<Vec<Value>, String> {
+    let mut out: Vec<Value> = vec![];
+    let mut seen_models: HashSet<String> = HashSet::new();
+    let mut last_err: Option<String> = None;
+    let fam_str = want_fam.unwrap_or("");
+    for term in terms.iter().take(3) {
+        let query = mh::civitai_query(kind, fam_str, term, "downloads", true, "");
+        match app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
+            Ok(d) => {
+                let got: Vec<Value> = d["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| mh::civitai_item(x, kind, fam_str))
+                    .collect();
+                let scored = score_civitai_items(got, kind, want_name, want_fam, &mut seen_models);
+                let hit_exact = scored.iter().any(|c| c["exact"] == true);
+                out.extend(scored);
+                // 只有真的找到精確檔名才提早停止；避免第一組寬鬆詞撈回一堆無關熱門模型就跳過核心詞
+                if hit_exact {
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let has_strong = out.iter().any(|c| c["score"].as_u64().unwrap_or(0) >= 60);
+    if !has_strong && !fam_str.is_empty() {
+        if let Some(term) = terms.first() {
+            let query = mh::civitai_query(kind, "", term, "downloads", true, "");
+            if let Ok(d) = app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
+                let got: Vec<Value> = d["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| mh::civitai_item(x, kind, ""))
+                    .collect();
+                out.extend(score_civitai_items(got, kind, want_name, want_fam, &mut seen_models));
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+    }
     Ok(out)
+}
+
+// ---------------------------------------------------------------- C 站家族檔名索引快取（Tier 2.5）
+const CIVITAI_INDEX_SCHEMA: u32 = 1;
+const CIVITAI_INDEX_TTL_SECS: u64 = 24 * 3600;
+const CIVITAI_NEWEST_COOLDOWN_SECS: u64 = 15 * 60;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct IndexedLora {
+    stem: String,
+    compact: String,
+    model_id: String,
+    version_id: i64,
+    title: String,
+    author: Option<String>,
+    image: Option<String>,
+    base: String,
+    family: String,
+    downloads: u64,
+    file_name: String,
+    file_size: Option<u64>,
+    sha256: Option<String>,
+    dl_url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CivitaiFamIndexDisk {
+    schema: u32,
+    family: String,
+    built_at: u64,
+    newest_checked_at: u64,
+    complete: bool,
+    pages: u32,
+    entries: Vec<IndexedLora>,
+}
+
+struct CivitaiFamIndex {
+    disk: CivitaiFamIndexDisk,
+    by_stem: HashMap<String, Vec<usize>>,
+    by_compact: HashMap<String, Vec<usize>>,
+}
+
+impl CivitaiFamIndex {
+    fn from_disk(disk: CivitaiFamIndexDisk) -> Self {
+        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_compact: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, e) in disk.entries.iter().enumerate() {
+            if !e.stem.is_empty() {
+                by_stem.entry(e.stem.clone()).or_default().push(i);
+            }
+            if e.compact.chars().count() >= 4 {
+                by_compact.entry(e.compact.clone()).or_default().push(i);
+            }
+        }
+        Self { disk, by_stem, by_compact }
+    }
+
+    fn lookup(&self, want_name: &str) -> Vec<Value> {
+        let want_stem = mh::lora_stem(want_name);
+        if want_stem.is_empty() {
+            return vec![];
+        }
+        if let Some(idxs) = self.by_stem.get(&want_stem) {
+            return idxs.iter().map(|&i| indexed_to_candidate(&self.disk.entries[i], true)).collect();
+        }
+        let want_compact = mh::lora_compact_stem(want_name);
+        if want_compact.chars().count() >= 4 {
+            if let Some(idxs) = self.by_compact.get(&want_compact) {
+                return idxs.iter().map(|&i| indexed_to_candidate(&self.disk.entries[i], false)).collect();
+            }
+        }
+        vec![]
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn civitai_index_cache() -> &'static tokio::sync::RwLock<HashMap<String, Arc<CivitaiFamIndex>>> {
+    static CACHE: OnceLock<tokio::sync::RwLock<HashMap<String, Arc<CivitaiFamIndex>>>> = OnceLock::new();
+    CACHE.get_or_init(|| tokio::sync::RwLock::new(HashMap::new()))
+}
+
+async fn civitai_index_lock(fam: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let mut g = map.lock().await;
+    g.entry(fam.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+}
+
+fn civitai_index_path(app: &Shared, fam: &str) -> PathBuf {
+    app.paths.data.join("hub").join(format!("civitai_lora_index_{fam}.json"))
+}
+
+fn civitai_index_max_pages(fam: &str) -> u32 {
+    match fam {
+        "sdxl" | "sd15" | "flux" => 15,
+        _ => 20,
+    }
+}
+
+fn indexed_to_candidate(e: &IndexedLora, exact_stem: bool) -> Value {
+    let url = if e.version_id > 0 {
+        format!("https://civitai.com/models/{}?modelVersionId={}", e.model_id, e.version_id)
+    } else {
+        format!("https://civitai.com/models/{}", e.model_id)
+    };
+    let file_obj = json!({
+        "name": e.file_name,
+        "size": e.file_size,
+        "sha256": e.sha256,
+        "url": e.dl_url,
+        "primary": true,
+    });
+    json!({
+        "source": "civitai",
+        "source_label": "C 站",
+        "id": e.model_id,
+        "version": e.version_id,
+        "exact": true,
+        "match_kind": "exact_file",
+        "score": if exact_stem { 95 } else { 94 },
+        "title": e.title,
+        "author": e.author,
+        "url": url,
+        "image": e.image,
+        "family": e.family,
+        "family_label": mh::family(&e.family).map(|x| x.label),
+        "base": e.base,
+        "downloads": e.downloads,
+        "file": file_obj,
+        "download": {
+            "source": "civitai",
+            "id": e.model_id,
+            "kind": "lora",
+            "family": e.family,
+            "base": e.base,
+            "version": e.version_id,
+            "file": {
+                "name": e.file_name,
+                "size": e.file_size,
+                "sha256": e.sha256,
+                "url": e.dl_url,
+            },
+        },
+    })
+}
+
+fn extract_indexed_entries(
+    raw_items: &[Value],
+    fam: &str,
+    out: &mut Vec<IndexedLora>,
+    seen: &mut HashSet<(String, String)>,
+) {
+    for raw in raw_items {
+        let Some(it) = mh::civitai_item(raw, "lora", fam) else { continue };
+        let model_id = tx(&it["id"]);
+        if model_id.is_empty() {
+            continue;
+        }
+        let title = tx(&it["name"]);
+        let author = it["author"].as_str().map(str::to_string);
+        let cover = it["cover"].as_str().map(str::to_string);
+        let downloads = it["downloads"].as_u64().unwrap_or(0);
+        for v in it["versions"].as_array().into_iter().flatten() {
+            let vid = v["id"].as_i64().unwrap_or(0);
+            let base = tx(&v["base"]);
+            let vfam = v["family"].as_str().unwrap_or(fam).to_string();
+            let vcover = v["cover"].as_str().map(str::to_string).or_else(|| cover.clone());
+            for f in v["files"].as_array().into_iter().flatten() {
+                let fname = tx(&f["name"]);
+                if fname.is_empty() || !crate::model_dirs::is_model_file(Path::new(&fname)) {
+                    continue;
+                }
+                let stem = mh::lora_stem(&fname);
+                if stem.is_empty() || !seen.insert((model_id.clone(), stem.clone())) {
+                    continue;
+                }
+                out.push(IndexedLora {
+                    compact: mh::lora_compact_stem(&fname),
+                    stem,
+                    model_id: model_id.clone(),
+                    version_id: vid,
+                    title: title.clone(),
+                    author: author.clone(),
+                    image: vcover.clone(),
+                    base: base.clone(),
+                    family: vfam.clone(),
+                    downloads,
+                    file_name: fname,
+                    file_size: f["size"].as_u64(),
+                    sha256: f["sha256"].as_str().map(str::to_string),
+                    dl_url: tx(&f["url"]),
+                });
+            }
+        }
+    }
+}
+
+async fn fetch_civitai_index_pages(
+    app: &Shared,
+    fam: &str,
+    sort: &str,
+    max_pages: u32,
+    entries: &mut Vec<IndexedLora>,
+    seen: &mut HashSet<(String, String)>,
+) -> (u32, bool, Option<String>) {
+    let mut cursor = String::new();
+    let mut pages = 0u32;
+    let mut complete = false;
+    let mut last_err = None;
+    for _ in 0..max_pages {
+        let query = mh::civitai_query_limit("lora", fam, "", sort, true, &cursor, 100);
+        match app.civitai.get_json(&format!("{}/models", crate::civitai::API), &query).await {
+            Ok(d) => {
+                pages += 1;
+                let items = d["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                extract_indexed_entries(items, fam, entries, seen);
+                let next = d["metadata"]["nextCursor"].as_str().unwrap_or("").trim();
+                if next.is_empty() || items.is_empty() {
+                    complete = true;
+                    break;
+                }
+                cursor = next.to_string();
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    (pages, complete, last_err)
+}
+
+fn load_index_disk(path: &Path, fam: &str, now: u64) -> Option<CivitaiFamIndexDisk> {
+    let bytes = std::fs::read(path).ok()?;
+    let disk: CivitaiFamIndexDisk = serde_json::from_slice(&bytes).ok()?;
+    if disk.schema != CIVITAI_INDEX_SCHEMA || disk.family != fam {
+        return None;
+    }
+    if now.saturating_sub(disk.built_at) > CIVITAI_INDEX_TTL_SECS {
+        return None;
+    }
+    Some(disk)
+}
+
+fn save_index_disk(path: &Path, disk: &CivitaiFamIndexDisk) {
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    if let Ok(v) = serde_json::to_value(disk) {
+        let _ = crate::director::write_atomic(path, &v);
+    }
+}
+
+/// 關鍵字沒精確命中時，改查 C 站該家族的本機檔名索引快取（按需建置並磁碟快取 24 小時，並發安全）
+async fn lookup_civitai_family_index(app: &Shared, fam: &str, want_name: &str) -> Result<Vec<Value>, String> {
+    if mh::family(fam).is_none() {
+        return Ok(vec![]);
+    }
+    let now = unix_now();
+    // 快速路徑：記憶體快取未過期時直接查表
+    if let Some(idx) = civitai_index_cache().read().await.get(fam).cloned() {
+        if now.saturating_sub(idx.disk.built_at) <= CIVITAI_INDEX_TTL_SECS {
+            let hits = idx.lookup(want_name);
+            if !hits.is_empty() || now.saturating_sub(idx.disk.newest_checked_at) < CIVITAI_NEWEST_COOLDOWN_SECS {
+                return Ok(hits);
+            }
+        }
+    }
+
+    // 單家族互斥鎖，避免同一張圖多個缺件同時重掃 C 站
+    let fam_lock = civitai_index_lock(fam).await;
+    let _guard = fam_lock.lock().await;
+    let now = unix_now();
+
+    let mut existing = civitai_index_cache()
+        .read()
+        .await
+        .get(fam)
+        .cloned()
+        .filter(|idx| now.saturating_sub(idx.disk.built_at) <= CIVITAI_INDEX_TTL_SECS);
+
+    if existing.is_none() {
+        let p = civitai_index_path(app, fam);
+        let fam_s = fam.to_string();
+        if let Some(disk) = blocking(move || load_index_disk(&p, &fam_s, now)).await {
+            let idx = Arc::new(CivitaiFamIndex::from_disk(disk));
+            civitai_index_cache().write().await.insert(fam.to_string(), idx.clone());
+            existing = Some(idx);
+        }
+    }
+
+    if let Some(idx) = existing {
+        let hits = idx.lookup(want_name);
+        if !hits.is_empty() || now.saturating_sub(idx.disk.newest_checked_at) < CIVITAI_NEWEST_COOLDOWN_SECS {
+            return Ok(hits);
+        }
+        // 快取未過期但沒查到且已過冷卻期：增量補抓 2 頁最新上架 LoRA 合併進快取
+        let mut entries = idx.disk.entries.clone();
+        let mut seen: HashSet<(String, String)> = entries.iter().map(|e| (e.model_id.clone(), e.stem.clone())).collect();
+        let (_, _, err) = fetch_civitai_index_pages(app, fam, "newest", 2, &mut entries, &mut seen).await;
+        let mut disk = idx.disk.clone();
+        disk.entries = entries;
+        disk.newest_checked_at = unix_now();
+        let updated = Arc::new(CivitaiFamIndex::from_disk(disk.clone()));
+        civitai_index_cache().write().await.insert(fam.to_string(), updated.clone());
+        let p = civitai_index_path(app, fam);
+        blocking(move || save_index_disk(&p, &disk)).await;
+        let hits = updated.lookup(want_name);
+        if hits.is_empty() {
+            if let Some(e) = err {
+                return Err(e);
+            }
+        }
+        return Ok(hits);
+    }
+
+    // 首次建置（或快取逾 24 小時）：掃描該家族熱門模型，未掃到底時再補 2 頁最新模型
+    let max_pages = civitai_index_max_pages(fam);
+    let mut entries: Vec<IndexedLora> = vec![];
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let (pages, complete, err) = fetch_civitai_index_pages(app, fam, "downloads", max_pages, &mut entries, &mut seen).await;
+    if !complete && err.is_none() {
+        let _ = fetch_civitai_index_pages(app, fam, "newest", 2, &mut entries, &mut seen).await;
+    }
+    if entries.is_empty() {
+        if let Some(e) = err {
+            return Err(e);
+        }
+        return Ok(vec![]);
+    }
+    let ts = unix_now();
+    let disk = CivitaiFamIndexDisk {
+        schema: CIVITAI_INDEX_SCHEMA,
+        family: fam.to_string(),
+        built_at: ts,
+        newest_checked_at: ts,
+        complete,
+        pages,
+        entries,
+    };
+    let idx = Arc::new(CivitaiFamIndex::from_disk(disk.clone()));
+    civitai_index_cache().write().await.insert(fam.to_string(), idx.clone());
+    let p = civitai_index_path(app, fam);
+    blocking(move || save_index_disk(&p, &disk)).await;
+    Ok(idx.lookup(want_name))
 }
 
 async fn resolve_on_modelscope(
@@ -534,7 +899,7 @@ async fn resolve_on_modelscope(
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut last_err: Option<String> = None;
 
-    for term in terms.iter().take(2) {
+    for term in terms.iter().take(3) {
         let body = mh::ms_body(kind, fam_str, term, 1, 12, "popular", "");
         match ms_search(cookie.as_deref(), &body).await {
             Ok(v) => {
@@ -545,9 +910,6 @@ async fn resolve_on_modelscope(
                             repos.push(it);
                         }
                     }
-                }
-                if repos.len() >= 4 {
-                    break;
                 }
             }
             Err(e) => last_err = Some(e),
@@ -575,13 +937,13 @@ async fn resolve_on_modelscope(
         return Ok(vec![]);
     }
 
-    // 先依標題初排，只挑前 3 個最有可能的魔塔 repo 查檔案清單，避免過度請求
+    // 先依標題初排，挑前 5 個最有可能的魔塔 repo 查檔案清單，找到精確檔名即停止
     repos.sort_by(|a, b| {
         let sa = mh::score_lora_candidate(want_name, want_fam, &tx(&a["name"]), a["family"].as_str(), "").0;
         let sb = mh::score_lora_candidate(want_name, want_fam, &tx(&b["name"]), b["family"].as_str(), "").0;
         sb.cmp(&sa).then_with(|| b["downloads"].as_u64().cmp(&a["downloads"].as_u64()))
     });
-    repos.truncate(3);
+    repos.truncate(5);
 
     let mut out = vec![];
     for repo in repos {
@@ -608,12 +970,13 @@ async fn resolve_on_modelscope(
             continue;
         }
         let fname = tx(&f["name"]);
+        let is_exact = match_kind == "exact_file";
         out.push(json!({
             "source": "modelscope",
             "source_label": "魔塔",
             "id": id,
             "version": Value::Null,
-            "exact": match_kind == "exact_file",
+            "exact": is_exact,
             "match_kind": match_kind,
             "score": score,
             "title": title,
@@ -643,12 +1006,74 @@ async fn resolve_on_modelscope(
                 },
             },
         }));
+        if is_exact {
+            break;
+        }
     }
     Ok(out)
 }
 
+/// 排序、去重與撞名保護：多個不同模型（且 SHA256 不同／未知）命中相同檔名時，
+/// 全部降級為 `ambiguous_file`（exact=false），交由使用者看圖選擇，不盲目自動下載。
+pub(crate) fn finalize_lora_matches(matches: &mut Vec<Value>, prefer_ms: bool) -> bool {
+    let sort_matches = |list: &mut Vec<Value>| {
+        list.sort_by(|a, b| {
+            let ea = a["exact"].as_bool().unwrap_or(false);
+            let eb = b["exact"].as_bool().unwrap_or(false);
+            let sa = a["score"].as_u64().unwrap_or(0);
+            let sb = b["score"].as_u64().unwrap_or(0);
+            let pa = (a["source"] == "modelscope") == prefer_ms;
+            let pb = (b["source"] == "modelscope") == prefer_ms;
+            eb.cmp(&ea)
+                .then_with(|| sb.cmp(&sa))
+                .then_with(|| pb.cmp(&pa))
+                .then_with(|| b["downloads"].as_u64().cmp(&a["downloads"].as_u64()))
+        });
+    };
+
+    sort_matches(matches);
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    matches.retain(|m| {
+        seen.insert((
+            tx(&m["source"]),
+            tx(&m["id"]),
+            mh::lora_stem(&tx(&m["file"]["name"])),
+        ))
+    });
+
+    // 偵測 exact_file 撞名（exact_version / exact_hash 是絕對唯一指向，不受影響）
+    let exact_file_idxs: Vec<usize> = matches
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["exact"] == true && m["match_kind"] == "exact_file")
+        .map(|(i, _)| i)
+        .collect();
+    if exact_file_idxs.len() >= 2 {
+        let distinct_models: HashSet<(String, String)> = exact_file_idxs
+            .iter()
+            .map(|&i| (tx(&matches[i]["source"]), tx(&matches[i]["id"])))
+            .collect();
+        let shas: Vec<String> = exact_file_idxs
+            .iter()
+            .map(|&i| tx(&matches[i]["file"]["sha256"]).trim().to_lowercase())
+            .collect();
+        let all_same_sha = shas.first().is_some_and(|s| !s.is_empty() && shas.iter().all(|x| x == s));
+        if distinct_models.len() >= 2 && !all_same_sha {
+            for i in exact_file_idxs {
+                matches[i]["exact"] = json!(false);
+                matches[i]["match_kind"] = json!("ambiguous_file");
+                matches[i]["score"] = json!(92);
+            }
+            sort_matches(matches);
+        }
+    }
+
+    matches.truncate(5);
+    matches.first().is_some_and(|m| m["exact"] == true)
+}
+
 /// POST /api/hub/resolve_lora（別名 /api/hub/resolve_asset）{name, kind?, model?, family?, hash?, version_id?}
-/// 讀圖片參數或匯入工作流缺少某顆 LoRA／主模型／VAE 時，依序以精確編號／雜湊與關鍵字並行查詢魔塔與 C 站，回傳可直接送 /api/hub/download 的候選清單
+/// 讀圖片參數或匯入工作流缺少某顆 LoRA／主模型／VAE 時，依序以精確編號／雜湊、關鍵字與家族檔名索引查詢魔塔與 C 站，回傳可直接送 /api/hub/download 的候選清單
 pub async fn resolve_lora(State(app): State<Shared>, Body(b): Body) -> ApiResult {
     let want_name = tx(&b["name"]).trim().to_string();
     if want_name.is_empty() {
@@ -679,10 +1104,11 @@ pub async fn resolve_lora(State(app): State<Shared>, Body(b): Body) -> ApiResult
     let want_fam = Some(tx(&b["family"]))
         .filter(|s| mh::family(s).is_some())
         .or_else(|| mh::infer_family_from_model_name(&model_name).map(str::to_string))
+        .or_else(|| mh::infer_family_from_lora_path(&want_name).map(str::to_string))
         .or_else(|| (kind == "model").then(|| mh::infer_family_from_model_name(&want_name).map(str::to_string)).flatten());
     let hash = tx(&b["hash"]).trim().to_string();
     let version_id = b["version_id"].as_i64().filter(|&v| v > 0);
-    let terms = mh::lora_search_terms(&want_name);
+    let terms = mh::lora_search_terms_for(&want_name, want_fam.as_deref());
 
     let mut matches: Vec<Value> = vec![];
     let mut errors = Map::new();
@@ -735,31 +1161,20 @@ pub async fn resolve_lora(State(app): State<Shared>, Body(b): Body) -> ApiResult
         }
     }
 
-    // 排序與去重：精確命中 > 分數 > 中文檔名略偏魔塔／英文略偏 C 站 > 下載數
-    let prefer_ms = mh::has_cjk(&want_name);
-    matches.sort_by(|a, b| {
-        let ea = a["exact"].as_bool().unwrap_or(false);
-        let eb = b["exact"].as_bool().unwrap_or(false);
-        let sa = a["score"].as_u64().unwrap_or(0);
-        let sb = b["score"].as_u64().unwrap_or(0);
-        let pa = (a["source"] == "modelscope") == prefer_ms;
-        let pb = (b["source"] == "modelscope") == prefer_ms;
-        eb.cmp(&ea)
-            .then_with(|| sb.cmp(&sa))
-            .then_with(|| pb.cmp(&pa))
-            .then_with(|| b["downloads"].as_u64().cmp(&a["downloads"].as_u64()))
-    });
-    let mut seen: HashSet<(String, String, String)> = HashSet::new();
-    matches.retain(|m| {
-        seen.insert((
-            tx(&m["source"]),
-            tx(&m["id"]),
-            mh::lora_stem(&tx(&m["file"]["name"])),
-        ))
-    });
-    matches.truncate(5);
+    // Tier 2.5：若仍無精確檔名命中（常見於檔名與標題無關、縮寫或訓練預設檔名），查 C 站家族檔名索引快取
+    let has_exact_yet = matches.iter().any(|m| m["exact"] == true);
+    if kind == "lora" && !has_exact_yet {
+        if let Some(fam) = want_fam.as_deref() {
+            match lookup_civitai_family_index(&app, fam, &want_name).await {
+                Ok(v) => matches.extend(v),
+                Err(e) => {
+                    errors.entry("civitai".to_string()).or_insert_with(|| json!(e));
+                }
+            }
+        }
+    }
 
-    let has_exact = matches.first().is_some_and(|m| m["exact"] == true);
+    let has_exact = finalize_lora_matches(&mut matches, mh::has_cjk(&want_name));
     ok(json!({
         "ok": true,
         "kind": kind,
@@ -1060,5 +1475,92 @@ mod tests {
     fn key_tag_differs() {
         assert_ne!(key_tag("a"), key_tag("b"));
         assert_eq!(key_tag("a"), key_tag("a"));
+    }
+
+    #[test]
+    fn civitai_index_lookup_and_ambiguous_collision_protection() {
+        let raw_items = vec![
+            json!({
+                "id": 3007815, "name": "Moss detail tweaker", "creator": {"username": "a"},
+                "stats": {"downloadCount": 13925, "thumbsUpCount": 100},
+                "modelVersions": [{
+                    "id": 3429070, "name": "v1", "baseModel": "MOSS Image",
+                    "files": [{"name": "target-epoch0150-step000150.safetensors", "sizeKB": 102400.0, "primary": true,
+                               "downloadUrl": "https://civitai.com/api/download/models/3429070",
+                               "hashes": {"SHA256": "1111111111111111111111111111111111111111111111111111111111111111"}}],
+                    "images": [{"url": "https://image.civitai.com/x/width=450/a.jpeg", "nsfwLevel": 1}]
+                }]
+            }),
+            json!({
+                "id": 3011752, "name": "Vector ink slider", "creator": {"username": "b"},
+                "stats": {"downloadCount": 743, "thumbsUpCount": 10},
+                "modelVersions": [{
+                    "id": 3428921, "name": "v1", "baseModel": "MOSS Image",
+                    "files": [{"name": "target-epoch0150-step000150.safetensors", "sizeKB": 90000.0, "primary": true,
+                               "downloadUrl": "https://civitai.com/api/download/models/3428921",
+                               "hashes": {"SHA256": "2222222222222222222222222222222222222222222222222222222222222222"}}],
+                    "images": [{"url": "https://image.civitai.com/x/width=450/b.jpeg", "nsfwLevel": 1}]
+                }]
+            }),
+            json!({
+                "id": 3004144, "name": "FFstyle Anima/Moss Heal", "creator": {"username": "c"},
+                "stats": {"downloadCount": 2676, "thumbsUpCount": 50},
+                "modelVersions": [{
+                    "id": 3484103, "name": "v1", "baseModel": "MOSS Image",
+                    "files": [
+                        {"name": "readme.txt", "sizeKB": 1.0, "primary": false, "downloadUrl": "https://civitai.com/api/download/models/1"},
+                        {"name": "nai3_v5_step1495.safetensors", "sizeKB": 145000.0, "primary": true,
+                         "downloadUrl": "https://civitai.com/api/download/models/3484103",
+                         "hashes": {"SHA256": "3333333333333333333333333333333333333333333333333333333333333333"}}
+                    ],
+                    "images": []
+                }]
+            }),
+        ];
+        let mut entries = vec![];
+        let mut seen = HashSet::new();
+        extract_indexed_entries(&raw_items, "moss", &mut entries, &mut seen);
+        assert_eq!(entries.len(), 3); // readme.txt 已過濾
+        let idx = CivitaiFamIndex::from_disk(CivitaiFamIndexDisk {
+            schema: CIVITAI_INDEX_SCHEMA,
+            family: "moss".into(),
+            built_at: 1,
+            newest_checked_at: 1,
+            complete: true,
+            pages: 1,
+            entries,
+        });
+
+        // 唯一檔名命中 → exact=true（即使標題與檔名完全無關）
+        let mut unique_hits = idx.lookup("moss\\nai3_v5_step1495.safetensors");
+        assert_eq!(unique_hits.len(), 1);
+        assert!(finalize_lora_matches(&mut unique_hits, false));
+        assert_eq!(unique_hits[0]["id"], "3004144");
+        assert_eq!(unique_hits[0]["match_kind"], "exact_file");
+
+        // 連字號/底線差異也能靠 compact stem 找到
+        let comp_hits = idx.lookup("nai3-v5-step1495.safetensors");
+        assert_eq!(comp_hits.len(), 1);
+        assert_eq!(comp_hits[0]["id"], "3004144");
+
+        // 多個不同模型撞名（且 SHA256 不同）→ 降級為 ambiguous_file，exact=false，按下載數排
+        let mut collide_hits = idx.lookup("moss\\target-epoch0150-step000150.safetensors");
+        assert_eq!(collide_hits.len(), 2);
+        assert!(!finalize_lora_matches(&mut collide_hits, false));
+        assert_eq!(collide_hits[0]["id"], "3007815");
+        assert_eq!(collide_hits[1]["id"], "3011752");
+        assert_eq!(collide_hits[0]["match_kind"], "ambiguous_file");
+        assert_eq!(collide_hits[1]["match_kind"], "ambiguous_file");
+        assert_eq!(collide_hits[0]["exact"], false);
+
+        // 跨站同檔（不同 source 但 SHA256 相同）仍維持 exact=true
+        let mut same_sha = vec![
+            json!({"source": "civitai", "id": "10", "exact": true, "match_kind": "exact_file", "score": 95, "downloads": 100,
+                   "file": {"name": "x.safetensors", "sha256": "aaaa"}}),
+            json!({"source": "modelscope", "id": "u/x", "exact": true, "match_kind": "exact_file", "score": 95, "downloads": 50,
+                   "file": {"name": "x.safetensors", "sha256": "AAAA"}}),
+        ];
+        assert!(finalize_lora_matches(&mut same_sha, false));
+        assert_eq!(same_sha[0]["exact"], true);
     }
 }

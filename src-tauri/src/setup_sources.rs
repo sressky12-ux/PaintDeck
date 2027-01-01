@@ -263,6 +263,54 @@ mod tests {
         (s, temp)
     }
     #[tokio::test]
+    async fn manual_model_retry_checks_bytes_even_when_offline() {
+        let (s, _) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("first.gguf");
+        let part = dir.path().join("first.gguf.part");
+        let url = "https://huggingface.co/name/repo/resolve/4506910f25535c114bb2139213518677e6c1335e/first.gguf";
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        s.with(|p| {
+            for host in ["huggingface.co", "hf-mirror.com"] {
+                p.down_hosts.insert(host.to_owned(), 2);
+            }
+        });
+        let retry = || s.fetch_checked(KEY, url, &dest, Some(3), Some(hash), dir.path());
+        assert!(retry().await.is_err());
+        let info = &s.status()["items"][0]["manual"];
+        assert_eq!(info["url"], url);
+        assert_eq!(info["path"], part.to_string_lossy().as_ref());
+        std::fs::write(&part, b"bad").unwrap();
+        let err = retry().await.unwrap_err();
+        assert!(err.contains(hash) && err.contains("實際") && !dest.exists() && !part.exists());
+        std::fs::write(&part, b"abc").unwrap();
+        retry().await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"abc");
+        assert!(!part.exists());
+        assert_eq!(s.status()["overall"]["speed"], 0);
+        assert_eq!(s.with(|p| p.recv), 0);
+    }
+
+    #[tokio::test]
+    async fn changed_size_and_same_size_existing_are_not_trusted() {
+        let base=server().await;
+        let dir=tempfile::tempdir().unwrap();
+        let dest=dir.path().join("fixed.safetensors");
+        let (s,_)=setup();
+        let hash="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let url=format!("{base}/full");
+        // 來源回六位元組而核准的版本只有三位元組，不能重新採納上游大小。
+        let fetch=||s.fetch_checked(KEY,&url,&dest,Some(3),Some(hash),dir.path());
+        let e=fetch().await.unwrap_err();
+        assert!(e.contains("6 位元組")&&e.contains("3 位元組"),"{e}");
+        assert!(!dest.exists());
+        std::fs::write(&dest,b"bad").unwrap();
+        assert!(fetch().await.unwrap_err().contains("SHA-256"));
+        assert_eq!(std::fs::read(&dest).unwrap(),b"bad");
+        assert!(s.fetch_checked(KEY,&url,&dest,Some(3),None,dir.path()).await.is_err());
+    }
+
+    #[tokio::test]
     async fn measures_speed_and_rechecks_without_flapping() {
         let base = server().await;
         let (s, _) = setup();
@@ -381,7 +429,7 @@ mod tests {
         match result {
             Ok(None) => (),
             Ok(Some(_)) => panic!("unexpected source change"),
-            Err(FetchErr::Retry(e)|FetchErr::Fatal(e)|FetchErr::NoFile(e)|FetchErr::Down(e)|FetchErr::Changed(_,e))=>panic!("{e}"),
+            Err(FetchErr::Retry(e)|FetchErr::Fatal(e)|FetchErr::NoFile(e)|FetchErr::Down(e))=>panic!("{e}"),
         }
         assert_eq!(digest, hash);
     }

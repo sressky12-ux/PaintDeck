@@ -1,3 +1,4 @@
+import {fillCheckpoints, missingLabel, requirements, modelSummary, selectedModel} from "../tela-catalog.js";
 import {normalizeLoras,settings} from "./recipe.js";
 import {mountShelf} from "./shelf.js";
 const $=id=>document.getElementById(id);
@@ -20,19 +21,13 @@ function metricKey(cap,request,device){
 function history(key){
  try{return JSON.parse(localStorage.getItem(key)||"[]")}catch{return []}
 }
-/** 還缺哪些檔案。清單是照預設底模列的，這一鏡自己指定了別顆就不算它。 */
-export function lacking(cap,checkpoint){
- if(cap.fast?.error&&!checkpoint)throw Error(cap.fast.error);
- const items=(Array.isArray(cap.fast)?cap.fast:[]).filter(x=>!(checkpoint&&checkpoint!==cap.default&&x.name===cap.default));
- return {names:[...(cap.ffmpeg?[]:["FFmpeg"]),...(cap.engine_size?["Tela"]:[]),...items.map(x=>x.name)],
-  bytes:items.reduce((n,x)=>n+x.size,(cap.engine_size||0)+(cap.ffmpeg?0:114768076))};
-}
 export function board({api,shot,apply,go,notify}){
  const mode=$("boardMode"),model=$("boardModel"),card=$("boardGPU"),install=$("boardInstall");
- let cap=null,h3=[],rev=0,current,selected,selectedH3;
+ let cap=null,h3=[],rev=0,fetchId=0,previewId=0,current,selected,selectedH3,installing=false;
  const main=()=>cap?.default||cap?.builtin||"內建底模";
  async function capabilities(){
-  const c=await api("/api/film/capabilities");
+  const seq=++fetchId, c=await api("/api/film/capabilities");
+  if(seq!==fetchId)return c;
   cap=c;
   for(const list of [card,$("telaDevice")]){
    const keep=list.value;
@@ -44,6 +39,7 @@ export function board({api,shot,apply,go,notify}){
  }
  function fill(){
   const comfy=mode.value==="comfy",list=comfy?h3:cap?.choices||[],picked=comfy?selectedH3:selected;
+  if(!comfy){fillCheckpoints(model,cap,picked);return}
   model.replaceChildren(option(comfy?"依已安裝的 H3 自動選擇":"跟著預設 · "+main(),""));
   for(const n of new Set([...list,...(picked?[picked]:[])]))model.add(option(n+(list.includes(n)?"":" · 待核對"),n));
   model.value=picked||"";
@@ -51,24 +47,45 @@ export function board({api,shot,apply,go,notify}){
  function draw(){
   const tela=mode.value==="tela",g=cap?.vram?.find(x=>String(x.index)===card.value)||cap?.vram?.[0];
   $("boardOptions").hidden=$("boardOnly").hidden=!tela;
-  $("boardHelp").textContent=tela?"底模放進 Tela 的 diffusion_models 就會出現，INT4、INT8 依檔名自動載入。尺寸、片長、加速和其他參數在右側「拍攝設定」改。":"可指定已安裝 H3 模型。原圖工作流另在匯入頁儲存。";
+  $("boardHelp").textContent=tela?(cap?modelSummary(selectedModel(cap,model.value)):"讀取底模中…"):"可指定已安裝 H3 模型。原圖工作流另在匯入頁儲存。";
   $("boardTitle").textContent=g?.name||cap?.devices?.[0]?.name||"可手動設定 · 偵測未完成";
   $("boardStats").textContent=cap?[g?"目前顯存餘量 "+((g.total-g.used)/1073741824).toFixed(1)+" GiB":"顯存未知",cap.ram?"RAM "+Math.round(cap.ram/1073741824)+" GiB":"",cap.ram_free?"RAM 可用 "+(cap.ram_free/1073741824).toFixed(1)+" GiB":"",cap.model_free?"模型磁碟剩餘 "+sizeText(cap.model_free):"",cap.engine_size?"將安裝 Tela "+cap.engine+" · "+cap.cuda:""].filter(Boolean).join(" · "):"讀取裝置中，仍可編輯";
   const c=settings(current),times=history(current.job?.metric).map(x=>x.seconds);
   $("boardResult").textContent=tela?[c.size.replace("x"," × "),(current.length/24).toFixed(2)+" 秒",suggest(g).warning,times.length?"上次同設定 "+times.at(-1)+" 秒":""].filter(Boolean).join(" ／ "):"依原引擎拍攝設定";
-  let need={names:[],bytes:0},why="";
-  if(cap)try{need=lacking(cap,model.value)}catch(e){why=e.message}
-  $("boardMissing").textContent=!cap?"將在送出前核對缺件":why||(need.names.length?"需要補齊約 "+sizeText(need.bytes)+" · "+need.names.join("、"):"已找到必要套件");
-  $("boardGo").textContent=tela&&need.names.length&&install.value!=="offline"?"安裝並開拍":"套用並開拍";
+  const seq=++previewId, status=$("boardMissing");
+  const buttons=(apply,go,only)=>{
+   $("boardUse").disabled=!apply;
+   $("boardGo").disabled=!go;
+   $("boardOnly").disabled=!only||installing;
+  };
+  $("boardGo").textContent="套用並開拍";
+  status.hidden=!tela;
+  if(!tela) {
+   const ok=!model.value||h3.includes(model.value);
+   buttons(ok,ok,false);
+   return;
+  }
+  status.textContent="核對這一鏡的檔案…";
+  buttons(false,false,false);
+  if(!cap)return;
+  requirements(api,model.value,c.tune.text_encoder).then(need=>{
+   if(seq!==previewId)return;
+   const more=need.names.length>0, offline=install.value==="offline";
+   status.textContent=missingLabel(need)+(more&&offline?"。目前只用本機檔案。":"");
+   if(more&&!offline)$("boardGo").textContent="安裝並開拍";
+   buttons(true,!more||!offline,more&&!offline);
+  }).catch(e=>{
+   if(seq===previewId)status.textContent=e.message;
+  });
  }
  async function probe(){
-  const v=++rev;
+  const v=++rev; cap=null; draw();
   try{await capabilities();if(v===rev){fill();draw()}}
-  catch(e){if(v===rev)say("無法自動偵測，保留手動設定。"+e.message)}
+  catch(e){if(v===rev){$("boardMissing").textContent="無法檢查必要套件。";say("請重新偵測。"+e.message)}}
  }
  async function refreshComfy(){
   if(mode.value!=="comfy")return;
-  try{const info=await api("/api/h3/info");h3=(info.local?.models||[]).filter(x=>typeof x==="string");fill()}catch(e){say(e.message)}
+  try{const info=await api("/api/h3/info");h3=(info.local?.models||[]).filter(x=>typeof x==="string");if(mode.value==="comfy"){fill();draw()}}catch(e){say(e.message)}
  }
  function tab(id){
   for(const b of document.querySelectorAll("#labNav button")){
@@ -104,10 +121,10 @@ export function board({api,shot,apply,go,notify}){
  }
  /** 把鏡頭請求包成拍攝單。每次都重新核對缺件，補過或刪過檔案才看得準。使用者不同意下載就回傳 null。 */
  async function order(request,{device=null,warm=true}={},only=false){
-  const policy=localStorage.getItem("film.install")||"ask",need=lacking(await capabilities(),request.checkpoint);
+  const policy=localStorage.getItem("film.install")||"ask",need=await requirements(api,request.checkpoint,request.tune?.text_encoder);
   if(need.names.length&&policy==="offline")throw Error("缺少 "+need.names.join("、")+"。目前設為只用本機檔案，可在「本機影片」改");
   if(need.names.length&&policy==="ask"&&!confirm("同意 Tela 與 H3 授權，下載缺少的必要元件？約 "+sizeText(need.bytes)+"："+need.names.join("、")+(only?"":"。安裝後會接著拍攝。")))return null;
-  const shot={...request};let spectral=false;
+  const shot={...request,checkpoint:need.checkpoint};let spectral=false;
   // 常駐服務只收沒有進階設定的鏡頭，所以 Spectral 改放在拍攝單上，連拍才不用每次重載模型。
   if(shot.tune?.spectral==="on"&&!shot.pins){
    const {spectral:_,...tune}=shot.tune;spectral=true;
@@ -120,18 +137,30 @@ export function board({api,shot,apply,go,notify}){
   localStorage.setItem("film.install",install.value);
   const device=card.value===""?null:+card.value;
   if(only){
-   const entry=await order({ticket:crypto.randomUUID(),prompt:"install",seed:0,frames:22,size:"704x1280",budget:0,steps:8,first:null,last:null,refs:[],motion:[],spark:true,...(model.value?{checkpoint:model.value}:{})},{device},true);
-   if(!entry)return;
+   const owner=current,key=model.value,encoder=settings(current).tune.text_encoder;
+   if(installing)return;
+   installing=true; $("boardOnly").disabled=true;
+   try{
+   const entry=await order({ticket:crypto.randomUUID(),prompt:"install",seed:0,frames:22,size:"704x1280",budget:0,steps:8,first:null,last:null,refs:[],motion:[],spark:true,...(key?{checkpoint:key}:{}),...(encoder?{tune:{text_encoder:encoder}}:{})},{device},true);
+   if(!entry||owner!==shot()||model.value!==key||mode.value!=="tela"||!$("lab").open)return;
+   if(!entry.install){say("已找到必要套件");return;}
    const {ticket}=await api("/api/film/jobs",{json:entry});say("已安排安裝，可繼續操作");
-   const poll=async()=>{const s=await api(jobs+ticket);say(s.error||s.phase);if(s.running)setTimeout(()=>poll().catch(e=>say(e.message)),1000);else probe()};
-   await poll();return;
+   for(;;){
+    const s=await api(jobs+ticket);
+    if(owner===shot()&&$("lab").open)say(s.error||s.phase);
+    if(!s.running)break;
+    await new Promise(resolve=>setTimeout(resolve,1000));
+   }
+   $("modelRefresh").click();
+   }finally{installing=false;if($("lab").open)probe()}
+   return;
   }
   apply(current,mode.value==="comfy"?{mode:"comfy",h3Model:model.value}:{mode:"tela",checkpoint:model.value,device});
   $("lab").close();if(run)go()
  }
  $("openLab").onclick=open;
  $("closeLab").onclick=()=>$("lab").close();
- $("lab").addEventListener("close",()=>shelf.pause());
+ $("lab").addEventListener("close",()=>{rev++;previewId++;shelf.pause()});
  $("probeAgain").onclick=()=>{probe();refreshComfy()};
  model.onchange=()=>{if(mode.value==="comfy")selectedH3=model.value;else selected=model.value;draw()};
  mode.onchange=()=>{fill();draw();refreshComfy()};

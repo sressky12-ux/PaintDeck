@@ -12,6 +12,12 @@ fn standalone_upscale() {
 }
 #[test]
 fn feature_coverage() {
+    let (auto,nodes) = feature_needs(&json!({"family":"moss","reference":true}));
+    assert!(auto.is_empty() && nodes.contains(&"SnapRefMoss"));
+    let (v4,_) = feature_needs(&json!({"family":"moss","reference":true,"moss_v4":true}));
+    assert_eq!(v4[0].3,"snapref_moss_v4_fp8.safetensors");
+    let (custom, _) = feature_needs(&json!({"family":"moss","moss_control":true,"moss_adapter":"mine\\depth.safetensors"}));
+    assert_eq!(custom, [("LoraLoaderModelOnly", "lora_name", "loras", "mine/depth.safetensors".to_owned())]);
     let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
     for (q, count) in [
         (
@@ -23,7 +29,7 @@ fn feature_coverage() {
             2,
         ),
         (
-            json!({"family":"moss","reference":true,"edit":true,"moss_control":true,"estimate_depth":true}),
+            json!({"family":"moss","reference":true,"moss_v4":true,"edit":true,"moss_control":true,"estimate_depth":true}),
             4,
         ),
         (json!({"family":"qwen21","pose":true}), 1),

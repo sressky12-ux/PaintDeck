@@ -469,12 +469,12 @@ async fn snapref_capabilities(comfy: &crate::comfy::Comfy, fam: &str) -> Result<
     if fam == MOSS {
         options["family"] = json!(MOSS);
         options["moss_v4"]=json!(graphs::moss_v4_available(&node));
-        for key in ["adapters","style_adapters"] {
+        for key in ["adapters","style_adapters","duo_adapters"] {
             if let Some(arr)=options[key].as_array_mut() {
                 arr.retain(|a|a.as_str().is_some_and(|n|n.to_ascii_lowercase().ends_with(".safetensors")));
             }
         }
-        if let Some(arr)=options["adapters"].as_array_mut(){arr.sort_by_key(|a|!a.as_str().unwrap_or("").contains("_pre1"));}
+        if let Some(arr)=options["adapters"].as_array_mut(){arr.sort_by_key(|a|!a.as_str().unwrap_or("").contains("snapref_moss_v4"));}
         if let Ok(status)=comfy.get("/snapref_moss/status").await {
             let m=&status["matting"];
             options["matting"]=json!({"ready":m["ready"],"model":m["model"],"onnxruntime":m["onnxruntime"]});

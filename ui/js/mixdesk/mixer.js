@@ -200,8 +200,15 @@ export class Mixer {
       s.append(add);
     }
     if (o.sidechain) {
-      const sc = el("div", "mx-fx sc", `側鏈←${o.sidechain.trigger}`);
-      sc.title = `每個 ${o.sidechain.trigger} 的音符把這軌壓低 ${o.sidechain.depth_db ?? -9} dB（在譜檔的 sidechain 改）`;
+      const sc = el("button", "mx-fx sc", `側鏈←${o.sidechain.trigger}`);
+      sc.type = "button";
+      sc.title = "點開查看觸發來源、壓低幅度與譜檔參數";
+      sc.onclick = () => ask("側鏈 · " + o.name, [], {
+        note: `當「${o.sidechain.trigger}」發聲，這一軌的音量調整 ${o.sidechain.depth_db ?? -9} dB。\n\n譜檔參數（唯讀）\n` +
+          Object.entries(o.sidechain).map(([k, v]) => k + "：" + (typeof v === "object" ? JSON.stringify(v) : v)).join("\n") +
+          "\n\n要調整時，請在譜檔這一軌的 sidechain 區塊修改，重新載入後渲染。",
+        buttons: [{ label: "關閉", value: null }],
+      });
       s.append(sc);
     }
     const fm = this._meters(o.meter);

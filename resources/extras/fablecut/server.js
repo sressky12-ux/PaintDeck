@@ -1053,7 +1053,10 @@ const server = http.createServer(async (req, res) => {
   if (p === "/api/analyze" && req.method === "GET") {
     const src = decodeURIComponent(url.searchParams.get("src") || "");
     const f = path.join(ANALYSIS_DIR, path.basename(src, path.extname(src)) + ".json");
-    if (!src || !fs.existsSync(f)) { sendJSON(res, 404, { error: "no cached analysis for that src — POST /api/analyze first" }); return; }
+    if (!src || !fs.existsSync(f)) {
+      if (url.searchParams.get("optional") === "1") { sendJSON(res, 200, { cached: false }); return; }
+      sendJSON(res, 404, { error: "no cached analysis for that src — POST /api/analyze first" }); return;
+    }
     try { sendJSON(res, 200, JSON.parse(fs.readFileSync(f, "utf8"))); }
     catch (e) { sendJSON(res, 500, { error: String(e) }); }
     return;

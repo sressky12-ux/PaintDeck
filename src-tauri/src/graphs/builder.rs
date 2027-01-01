@@ -1,7 +1,7 @@
 //! ComfyUI 節點圖建置器（Graph）、UNet／CLIP／VAE／LoRA 接線。
 
 use super::*;
-use super::edits::moss_control_adapter;
+use super::edits::{moss_control_adapter, pose_image};
 
 // ---------------------------------------------------------------- 節點圖
 pub type Ref = Value; // ["節點編號", 輸出序號]
@@ -235,12 +235,11 @@ pub(super) fn mask_blur_respects_node_limits() {
 /// LLLite：(patch 檔名, 控制圖, 遮罩, 強度, 開始, 結束)
 pub(super) type Lllite = (&'static str, Ref, Option<Ref>, f64, f64, f64);
 
-/// MOSS 角色參考轉接器 SnapRef-Moss PRE1（社群 Apache-2.0，繪匣附帶節點 resources\extras\ComfyUI-SnapRef-Moss；
-/// 2026-12-08 實測 MOSS Base int8 也能用）。走多圖參考模式，跟 Anima 的 SnapRefSimple 共用 refs／snapref 欄位
-pub const SNAPREF_MOSS_ADAPTER: &str = "snapref_moss_v1_pre1_fp8.safetensors";
+/// 精靈提供 Base ＋ SnapRef-Moss v4；舊作的本機權重由 resolve_moss_snapref 依底模先配對。
+pub const SNAPREF_MOSS_ADAPTER: &str = "snapref_moss_v4_fp8.safetensors";
 pub const SNAPREF_MOSS_MAX: usize = 8;
 
-/// 多圖參考＋MOSS：refs 前 4 張（strength＝各張權重 0～2）、snapref.fidelity（0～1）、snapref.adapter；
+/// 多圖參考＋MOSS：v4 最多 8 張（strength＝各張權重 0～2）、snapref.fidelity（0～1）、snapref.adapter；
 /// 不是這種情況或沒圖＝None
 pub(super) fn moss_snapref(p: &Value) -> Option<Value> {
     if s(p.get("mode"), "") != "multiref" {
@@ -254,7 +253,8 @@ pub(super) fn moss_snapref(p: &Value) -> Option<Value> {
         return None;
     }
     let cfg = &p["snapref"];
-    let mut kw = json!({"adapter": s(cfg.get("adapter"), SNAPREF_MOSS_ADAPTER), "strength": f(cfg.get("strength"), 1.0).clamp(0.0, 2.0),
+    let adapter = cfg["adapter"].as_str().filter(|x| !x.is_empty()).unwrap_or(SNAPREF_MOSS_ADAPTER);
+    let mut kw = json!({"adapter": adapter, "strength": f(cfg.get("strength"), 1.0).clamp(0.0, 2.0),
                         "fidelity": f(cfg.get("fidelity"), 1.0).clamp(0.0, 1.0)});
     if kw["adapter"].as_str().unwrap_or("").to_lowercase().contains("snapref_moss_v4") {
         let mode=cfg["mode"].as_str().unwrap_or("cs");
@@ -357,12 +357,13 @@ pub(super) fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
         }
     }
     // 姿勢參考圖（Qwen 2.1）：3D 人偶的深度圖＋骨架，各接一個 Fun ControlNet。
-    // 2026-10-10 實測：強度各 0.55、只管前 80% 步數，第一人稱和身體貼合明顯變好（報告\Qwen-Image-2.1-Turbo資料_20261010.md）
+    // 2026-10-10 實測：強度各 0.55、只管前 80% 步數，第一人稱和身體貼合明顯變好（報告\Qwen-Image-2.1-Turbo資料_20261010.md）；
+    // 有給 depth_strength／depth_end、pose_strength／pose_end 就各層用自己的
     if g.family == "qwen21" {
         if let Some(pc) = p.get("pose_control").filter(|v| v.is_object()) {
             let st = f(pc.get("strength"), 0.55);
             let mut patch: Option<Ref> = None;
-            for k in ["depth", "pose"] {
+            for (k, sk, ek) in [("depth", "depth_strength", "depth_end"), ("pose", "pose_strength", "pose_end")] {
                 let Some(file) = pc.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()) else {
                     continue;
                 };
@@ -373,12 +374,12 @@ pub(super) fn model_chain(g: &mut Graph, p: &Value, lll: Vec<Lllite>) -> Ref {
                     .clone();
                 let img = g.add(
                     "LoadImage",
-                    json!({"image": format!("{POSE_INPUT}/{file}")}),
+                    json!({"image": pose_image(pc, file)}),
                 );
                 let vae = g.vae();
                 m = g.add(
                     "ZImageFunControlnet",
-                    json!({"model": m, "model_patch": pl, "vae": vae, "strength": st, "image": img, "end_percent": 0.8}),
+                    json!({"model": m, "model_patch": pl, "vae": vae, "strength": f(pc.get(sk), st), "image": img, "end_percent": f(pc.get(ek), 0.8)}),
                 );
             }
         }

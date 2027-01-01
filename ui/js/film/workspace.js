@@ -1,3 +1,5 @@
+import { mountPair, comparisonSource } from "./pair-view.js";
+import { generationDesk } from "./generation.js";
 import { duration } from "./tracks.js";
 import { mentionNames, roles, resolveMentions, enabledRefs } from "./continuity.js";
 const $ = (k) => document.getElementById(k);
@@ -102,11 +104,11 @@ function panels() {
 }
 export function workspace({ project, shot, current, stop, videos, change, flushPrompt, adopt, notify, time }) {
   panels();
-  const dock = promptDock(shot, stop);
+  const dock = promptDock(shot, stop, flushPrompt);
+  const generate = generationDesk(stop, shot);
   let history = false,
     activeMode = "",
-    keys = "",
-    pairFrame = 0;
+    keys = "";
   const active = () => shot().assets || [];
   function setTab(h) {
     history = h;
@@ -142,8 +144,10 @@ export function workspace({ project, shot, current, stop, videos, change, flushP
     $("layout").classList.toggle("on", !history && document.body.classList.contains("board"));
     if (keys === key) return;
     keys = key;
-    $("compare").disabled = list.length < 2;
-    $("compare").title = list.length < 2 ? "匯入或生成第二版後即可比較" : "並排同步比較";
+    const original = list.length === 1 && comparisonSource(s);
+    $("compare").textContent = original ? "對照原片" : "比較";
+    $("compare").disabled = list.length < 2 && !original;
+    $("compare").title = original ? "同步比較原片與成品" : list.length < 2 ? "匯入或生成第二版後即可比較" : "並排同步比較";
     $("takeRow").replaceChildren();
     $("historyList").replaceChildren();
     if (!list.length) {
@@ -263,96 +267,7 @@ export function workspace({ project, shot, current, stop, videos, change, flushP
       }
     };
   }
-  const compare = $("compareDialog"),
-    slider = $("pairSeek");
-  const players = () => [...$("pair").querySelectorAll("video")];
-  function pause() {
-    cancelAnimationFrame(pairFrame);
-    pairFrame = 0;
-    players().forEach((v) => v.pause());
-    $("syncPlay").textContent = "同步播放";
-  }
-  function align(n) {
-    const frame = Math.min(+slider.max, Math.max(0, n));
-    slider.value = frame;
-    $("pairTime").textContent = frame + " / " + slider.max + " 格";
-    for (const v of players()) v.currentTime = (frame + 0.5) / 24;
-  }
-  function drawPair() {
-    pause();
-    const options = [...$("pair").querySelectorAll("select")];
-    const selected = options.map((o) => active().find((a) => a.id === o.value));
-    slider.max = Math.min(...selected.map((a) => a.length)) - 1;
-    players().forEach((v, i) => {
-      v.src = videos.get(selected[i].id);
-      v.onloadedmetadata = () => (v.currentTime = (+slider.value + 0.5) / 24);
-    });
-    align(+slider.value);
-  }
-  $("compare").onclick = () => {
-    stop();
-    slider.value = 0;
-    const list = active(),
-      chosen = list.find((a) => a.id === shot().asset) || list[0];
-    $("pair").replaceChildren(
-      ...[chosen, list.find((a) => a !== chosen)].map((a, i) => {
-        const col = document.createElement("div"),
-          select = document.createElement("select"),
-          v = document.createElement("video");
-        select.setAttribute("aria-label", i ? "右側版本" : "左側版本");
-        list.forEach((x, j) => select.add(new Option("V" + (j + 1) + " · " + x.name, x.id)));
-        select.value = a.id;
-        select.onchange = drawPair;
-        v.muted = true;
-        v.playsInline = true;
-        col.append(
-          select,
-          v,
-          button("採用此版", () => {
-            compare.close();
-            use(list.find((x) => x.id === select.value));
-          }),
-        );
-        return col;
-      }),
-    );
-    compare.showModal();
-    drawPair();
-  };
-  $("closeCompare").onclick = () => compare.close();
-  compare.onclose = () => {
-    pause();
-    $("pair").replaceChildren();
-  };
-  slider.oninput = () => {
-    pause();
-    align(+slider.value);
-  };
-  $("syncPlay").onclick = async () => {
-    if (pairFrame) return pause();
-    if (+slider.value >= +slider.max) align(0);
-    const [a, b] = players();
-    try {
-      await Promise.all([a.play(), b.play()]);
-    } catch {
-      pause();
-      notify("比較影片無法播放");
-      return;
-    }
-    function tick() {
-      if (!compare.open || a.ended || b.ended || a.currentTime * 24 >= +slider.max) {
-        pause();
-        align(+slider.max);
-        return;
-      }
-      if (Math.abs(b.currentTime - a.currentTime) > 0.065) b.currentTime = a.currentTime;
-      slider.value = Math.floor(a.currentTime * 24);
-      $("pairTime").textContent = slider.value + " / " + slider.max + " 格";
-      pairFrame = requestAnimationFrame(tick);
-    }
-    $("syncPlay").textContent = "暫停";
-    tick();
-  };
+  mountPair({ active, shot, videos, stop, use });
   const host = $("trackView");
   function viewport() {
     const span = $("viewPort");
@@ -404,10 +319,11 @@ export function workspace({ project, shot, current, stop, videos, change, flushP
   new ResizeObserver(overview).observe($("overview"));
   function render(mode) {
     document.body.dataset.mode = mode;
+    const generating = generate(mode);
     dock.render(mode);
     for (const k of ["direct", "edit", "fx", "color", "mix"]) {
-      $(k).classList.toggle("on", mode === k);
-      $(k).setAttribute("aria-pressed", String(k === mode));
+      $(k).classList.toggle("on", !generating && mode === k);
+      $(k).setAttribute("aria-pressed", String(!generating && k === mode));
     }
     if (mode !== activeMode) {
       $("inspector").scrollTop = 0;
@@ -535,7 +451,7 @@ export function graphPanel(data, api, edit) {
 }
 
 // 左右位置共用同一個 textarea，避免移動時丟掉輸入法組字、選取範圍或草稿。
-function promptDock(shot, stop) {
+function promptDock(shot, stop, flushPrompt) {
   const dock = $("promptDock"),
     text = $("prompt"),
     grip = $("promptGrip"),
@@ -572,7 +488,7 @@ function promptDock(shot, stop) {
     grip.setAttribute("aria-valuenow", String(text.offsetHeight));
   }
   function place() {
-    const dest = right ? $("promptSide") : $("promptBelow");
+    const dest = document.body.classList.contains("generating") ? $("genPrompt") : right ? $("promptSide") : $("promptBelow");
     const holder = document.body.dataset.mode === "direct" && !right ? $("inspectorVersions") : $("monitorVersions");
     if ($("versionDock").parentElement !== holder) holder.append($("versionDock"));
     const top = text.scrollTop,
@@ -665,27 +581,39 @@ function promptDock(shot, stop) {
   function references() {
     const s = shot(),
       buttons = [];
+    const insert = label => button(label, () => {
+      const start = text.selectionStart;
+      text.setRangeText(label + " ", start > 0 && text.value[start - 1] === "@" ? start - 1 : start, text.selectionEnd, "end");
+      picks.hidden = true;
+      text.focus();
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      flushPrompt();
+    });
     for (const [role, label] of Object.entries(mentionNames(s))) {
       if (!s[role] || s[role + "Off"]) continue;
-      const pick = button(label, () => {
-        const start = text.selectionStart,
-          end = text.selectionEnd;
-        text.setRangeText(label + " ", start > 0 && text.value[start - 1] === "@" ? start - 1 : start, end, "end");
-        picks.hidden = true;
-        text.focus();
-        text.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      const pick = insert(label);
       const img = new Image();
       img.alt = roles[role];
       img.src = "/input/" + encodeURIComponent(s[role]);
       pick.prepend(img);
       buttons.push(pick);
     }
+    if (!$("telaBoard").hidden) {
+      for (const item of $("telaBoard").querySelectorAll("code")) buttons.push(insert(item.textContent));
+    }
+    if (!$("h3Board").hidden) {
+      for (const item of $("h3Rows").querySelectorAll("code")) {
+        for (const tag of item.textContent.match(/<(?:Picture|Audio|Video) [0-9]+>/g) || []) {
+          buttons.push(insert(tag));
+        }
+      }
+    }
     buttons.push(
       button("管理參考圖", () => {
         picks.hidden = true;
-        $("continuity").open = true;
-        $("continuity").scrollIntoView({ block: "nearest" });
+        const manager = document.body.classList.contains("generating") ? $("genRoles") : $("continuity");
+        manager.open = true;
+        manager.scrollIntoView({ block: "nearest" });
       }),
     );
     picks.replaceChildren(...buttons);

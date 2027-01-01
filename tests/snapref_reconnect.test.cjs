@@ -38,14 +38,15 @@ for (const family of ["anima", "moss"]) for (const count of [1, 2]) {
     assert.equal(requests.length, 2);
     assert.equal(requests[1].url, "/api/snapref?family=" + family);
     assert.equal(F("snapRetry").hidden, true);
-    requests[1].resolve(caps);
+    const adapter=family==="moss"?"snapref_moss_v1_pre1_fp8.safetensors":"v3";
+    requests[1].resolve({...caps,adapters:[adapter]});
     await tick();
     if (family === "moss") {
       assert.match(F("snapStatus").textContent, /新版 SnapRef v4/);
       assert.equal(F("snapInstall").href, "/setup#models/moss_v4");
       assert.equal(F("snapRetry").hidden, true);
     } else assert.equal(F("snapStatus").hidden, true);
-    assert.match(F("snapAdapter").items[0], /v3/);
+    assert.ok(F("snapAdapter").items[0].includes(adapter));
     assert.equal(F("steps").value, "27");
     ctx.S.mode = "txt2img";
     ctx.syncSnapPanel();
@@ -97,4 +98,19 @@ test("缺節點或缺權重只提供手動重查", async () => {
     assert.equal(F("snapRetry").hidden, false);
     assert.match(F("snapStatus").textContent, installed ? /權重/ : /節點/);
   }
+});
+
+test("MOSS SFT 不因為 v4 排在第一個就自動錯配，Base 也不退回 PRE1", async()=>{
+  const {ctx,F,requests}=panel("moss");
+  const base="moss_image_base_int8_convrot.safetensors",sft="moss_image_sft_int8_convrot.safetensors";
+  const v4="snapref_moss_v4_fp8.safetensors",legacy="snapref_moss_v1_pre1_fp8.safetensors";
+  F("model").options=[{value:sft},{value:base}];
+  F("model").value=sft;
+  requests[0].resolve({...caps,adapters:[v4],moss_v4:true});
+  await tick();
+  assert.equal(ctx.autoAdapter(),"");assert.equal(F("snapUseBase").hidden,false);
+  F("model").value=base;assert.equal(ctx.autoAdapter(),v4);
+  vm.runInContext('snapCaps.adapters=["'+legacy+'"]',ctx);
+  assert.equal(ctx.autoAdapter(),"");
+  F("model").value=sft;assert.equal(ctx.autoAdapter(),legacy);
 });

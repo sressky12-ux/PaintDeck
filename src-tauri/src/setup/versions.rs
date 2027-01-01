@@ -19,15 +19,7 @@ fn slots(l: &ComfyLayout) -> PathBuf {
     l.cwd.join("PaintDeck-versions")
 }
 fn version(l: &ComfyLayout) -> String {
-    fs::read_to_string(l.main.with_file_name("comfyui_version.py"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|x| x.trim_start().starts_with("__version__"))
-                .and_then(|x| x.split(['\'', '"']).nth(1))
-                .map(String::from)
-        })
-        .unwrap_or_default()
+    l.main.parent().and_then(super::comfy::version_in).unwrap_or_default()
 }
 pub(crate) fn pinned(l: &ComfyLayout) -> bool {
     l.portable && slots(l).join("selection.json").is_file()
@@ -84,6 +76,9 @@ impl Release {
         })
     }
     pub fn latest(&self, j: &Value) -> Result<Self> {
+        if j["draft"] == true || j["prerelease"] == true {
+            return Err("只接受官方正式發行的 ComfyUI 版本。".into());
+        }
         let v = j["tag_name"]
             .as_str()
             .and_then(|x| x.strip_prefix('v'))
@@ -171,9 +166,9 @@ pub(crate) fn install(l: &ComfyLayout, r: &Release, archive: &Path) -> Result<()
     }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stage = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
-    let out = stage.path().join("package");
-    super::install::un7z(archive, &out, |_| {}, || false)?;
-    let x = fs::read_dir(&out)
+    // un7z 只接受已建立的獨立空目錄；直接使用本次的暫存目錄，不要求解壓器另建子目錄。
+    super::install::un7z(archive, stage.path(), |_| {}, || false)?;
+    let x = fs::read_dir(stage.path())
         .map_err(|e| e.to_string())?
         .flatten()
         .find_map(|e| {
@@ -212,18 +207,62 @@ mod tests {
     #[test]
     fn fixed_source() {
         let r = Release {
-            version: "0.46.0".into(),
+            version: COMFY_VERSION.into(),
             url: super::super::COMFY_URL.into(),
             bytes: 1,
             sha: "a".repeat(64),
         };
-        let mut j = json!({"tag_name":"v0.49.0","assets":[{"name":"ComfyUI_windows_portable_nvidia.7z","size":33,"browser_download_url":r.url.replace("0.46.0","0.49.0"),"digest":format!("sha256:{}","1".repeat(64))}]});
-        assert_eq!(r.latest(&j).unwrap().version, "0.49.0");
+        let mut j = json!({"tag_name":"v99.1.0","assets":[{"name":"ComfyUI_windows_portable_nvidia.7z","size":33,"browser_download_url":r.url.replace(COMFY_VERSION,"99.1.0"),"digest":format!("sha256:{}","1".repeat(64))}]});
+        assert_eq!(r.latest(&j).unwrap().version, "99.1.0");
+        for flag in ["draft", "prerelease"] {
+            j[flag] = json!(true);
+            assert!(r.latest(&j).is_err());
+            j[flag] = json!(false);
+        }
         j["assets"][0]["browser_download_url"] = json!("https://example.com/fake");
         assert!(r.latest(&j).is_err());
         for id in ["../something", "0.4", "0.4.1/test", "1.2.3.exe"] {
             assert!(!valid(id))
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wizard_checks_selected_engine_without_replacing_shared_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make = |dir:&Path, id:&str| {
+            let code = dir.join("ComfyUI");
+            fs::create_dir_all(code.join(".git")).unwrap();
+            fs::create_dir_all(dir.join("python_embeded")).unwrap();
+            fs::write(dir.join("python_embeded/python.exe"), "").unwrap();
+            fs::write(code.join("main.py"), "").unwrap();
+            fs::write(code.join("nodes.py"), "").unwrap();
+            fs::write(code.join("comfyui_version.py"), format!("__version__ = \"{id}\"\n")).unwrap();
+        };
+        let port = tmp.path().join("ComfyUI_windows_portable");
+        make(&port, "0.46.0");
+        let managed = PyOpt::default();
+        let base = comfy_layout_with(&port, &managed).unwrap();
+        let slot_dir = slots(&base).join(COMFY_VERSION);
+        make(&slot_dir, COMFY_VERSION);
+        fs::write(slot_dir.join("ComfyUI/nodes.py"), "types = [\"moss_image\"]").unwrap();
+        let comfy = super::super::comfy::effective_layout;
+        select(&base, COMFY_VERSION).unwrap();
+        let selected = comfy(&port, &managed).unwrap();
+        assert_eq!(version(&selected), COMFY_VERSION);
+        assert_eq!(selected.root,base.root);
+        assert!(selected.python.starts_with(&slot_dir));
+        assert_eq!(version(&base), "0.46.0");
+        assert_eq!(super::super::comfy_version(&port).as_deref(),Some(COMFY_VERSION));
+        assert_eq!(super::super::moss_support(&port), super::super::MossSupport::Ready);
+        assert!(!super::super::comfy_upgradable(&port));
+        let external = PyOpt {external:true, python:String::new()};
+        assert_eq!(version(&comfy(&port, &external).unwrap()), "0.46.0");
+        select(&base,"base").unwrap();
+        assert_eq!(version(&comfy(&port,&managed).unwrap()),"0.46.0");
+        assert!(!super::super::comfy_upgradable(&port), "rollback is pinned");
+        fs::write(slots(&base).join("selection.json"), r#"{"selected":"../invalid"}"#).unwrap();
+        assert_eq!(version(&comfy(&port,&managed).unwrap()), "0.46.0");
     }
     #[test]
     #[ignore = "限隔離的官方免安裝版驗收環境"]
@@ -234,7 +273,8 @@ mod tests {
             comfy_layout_with(&dir.join("ComfyUI_windows_portable"), &PyOpt::default()).unwrap();
         let j: Value = serde_json::from_slice(&fs::read(dir.join("latest.json")).unwrap()).unwrap();
         let r = Release::stable(&base).unwrap().latest(&j).unwrap();
-        assert_eq!(version(&base), COMFY_VERSION);
+        assert_eq!(version(&base), "0.46.0");
+        assert_ne!(r.version, version(&base));
         let keep = base.root.join("user/pd-test.keep");
         fs::create_dir_all(keep.parent().unwrap()).unwrap();
         if !keep.exists() {

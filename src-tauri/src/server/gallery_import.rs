@@ -193,11 +193,20 @@ fn collect_paths(options: &Options) -> Result<Batch, ApiError> {
     Ok(batch)
 }
 
-async fn read_upload(mut form: Multipart) -> Result<Batch, ApiError> {
+async fn read_upload(mut form: Multipart) -> Result<(Batch, Options), ApiError> {
     let mut batch = Batch::default();
+    let mut options = Options::default();
     let mut index = 0;
     while let Some(field) = form.next_field().await.map_err(multipart_error)? {
         let Some(name) = field.file_name().map(str::to_owned) else {
+            if field.name() == Some("tag") {
+                let text = field.text().await.map_err(multipart_error)?;
+                let tag = text.trim();
+                if tag.chars().count() > 80 {
+                    return Err(bad("匯入標籤最多 80 個字"));
+                }
+                options.tag = (!tag.is_empty()).then(|| tag.to_owned());
+            }
             continue;
         };
         batch.count_image()?;
@@ -219,7 +228,7 @@ async fn read_upload(mut form: Multipart) -> Result<Batch, ApiError> {
             });
         }
     }
-    Ok(batch)
+    Ok((batch, options))
 }
 
 fn multipart_error(e: axum::extract::multipart::MultipartError) -> ApiError {
@@ -681,8 +690,8 @@ pub(crate) async fn import_scan(State(app): State<Shared>, request: Request) -> 
         let form = Multipart::from_request(request, &app)
             .await
             .map_err(|e| bad(e.body_text()))?;
-        let batch = read_upload(form).await?;
-        return blocking(move || process(&app, batch, &Options::default(), true)).await;
+        let (batch, options) = read_upload(form).await?;
+        return blocking(move || process(&app, batch, &options, true)).await;
     }
     let Body(body) = Body::from_request(request, &app).await?;
     path_request(
@@ -703,6 +712,6 @@ pub(crate) async fn import_paths(State(app): State<Shared>, Body(body): Body) ->
 }
 
 pub(crate) async fn import_upload(State(app): State<Shared>, form: Multipart) -> ApiResult {
-    let batch = read_upload(form).await?;
-    blocking(move || process(&app, batch, &Options::default(), false)).await
+    let (batch, options) = read_upload(form).await?;
+    blocking(move || process(&app, batch, &options, false)).await
 }

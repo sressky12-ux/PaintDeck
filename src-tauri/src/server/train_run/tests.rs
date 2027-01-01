@@ -176,12 +176,15 @@ fn ssh_probe_records_check_paths_and_versions() {
 
 #[test]
 fn runpod_body_keeps_secrets_out_of_command() {
-    let b = runpod_body(&["NVIDIA A40".to_string()], "secret-token-xyz", b"print('agent')");
-    let cmd = b["dockerStartCmd"][2].as_str().unwrap();
+    let b = runpod_body("NVIDIA A40", "secret-token-xyz", b"print('agent')");
+    assert_eq!(b["entrypoint"],json!(["bash","-c"]));
+    assert_eq!(b["gpu"]["id"],"NVIDIA A40");
+    assert!(b["queue"].is_null() && b["dockerStartCmd"].is_null());
+    let cmd = b["cmd"][0].as_str().unwrap();
     assert!(!cmd.contains("secret-token-xyz"), "口令不能寫在開機指令裡");
     assert!(cmd.contains("--toolkit /app/ai-toolkit") && cmd.contains("--port 8000") && !cmd.contains("install"));
-    assert_eq!(b["imageName"], format!("ostris/aitoolkit:{}", train::TOOLKIT_VERSION));
-    assert_eq!(b["allowedCudaVersions"], json!(["13.0","13.1","13.2","13.4","13.5"]));
+    assert_eq!(b["image"], format!("ostris/aitoolkit:{}", train::TOOLKIT_VERSION));
+    assert_eq!(b["gpu"]["allowedCudaVersions"], json!(["13.0","13.1","13.2","13.4","13.5"]));
     assert_eq!(b["env"]["TRAIN_TOKEN"], "secret-token-xyz");
     assert_eq!(b["ports"], json!(["8000/http"]));
     assert_eq!(b["name"], "anima-train");
@@ -243,13 +246,8 @@ fn collect_errors_keep_the_pod() {
     assert!(!keep_pod(&Ok("stopped"), true));
 }
 
-#[test]
-fn runpod_404_counts_as_deleted() {
-    assert!(super::super::api_cloud::runpod_gone("RunPod 回應 404：{\"error\":\"pod not found\"}"));
-    assert!(!super::super::api_cloud::runpod_gone("RunPod 回應 500：internal"));
-    assert!(!super::super::api_cloud::runpod_gone("連不到 RunPod：timeout"));
-}
-
+// The v2 delete contract (including ambiguous 404) is covered by
+// api_cloud::runpod::tests::runpod_only_retires_confirmed_deletion.
 #[test]
 fn sample_names_are_whitelisted() {
     assert_eq!(sample_base("lora/samples/1700000000__000000250_0.jpg"), Some("1700000000__000000250_0.jpg"));

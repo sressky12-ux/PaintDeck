@@ -30,7 +30,7 @@ export function capsSpec() {
     sampler: { label: "取樣", summary: () => fmtSampler($("#steps").value, $("#cfg").value, $("#count").value) },
     extra: { label: "附加", summary: () => fmtCount($$("#addons details:not([hidden]) > summary input:checked").length) },
     layout: { label: "版面框", summary: () => fmtCount(Number($("#layCount").textContent)), visible: () => !$("#layBox").hidden },
-    pe: { label: "AI 改寫", summary: () => "" },
+    pe: { label: "AI 改寫", summary: () => ($("#peAuto")?.checked ? "自動開" : "") },
   } };
 }
 

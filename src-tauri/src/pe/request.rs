@@ -28,18 +28,18 @@ pub(super) fn general_kind(kind: &str) -> &str {
     }
 }
 
-/// 官方 PE 改寫模型（pe_t2i_heretic*、pe_i2i_heretic*，含看圖檔、下載到一半的檔）：升級後真刪除
+/// 官方 PE 改寫模型（pe_t2i_heretic*、pe_i2i_heretic*，含看圖檔、下載到一半的檔）：只供辨識
 pub(super) fn is_official_pe(name: &str) -> bool {
     let n = name.to_lowercase();
     n.starts_with("pe_t2i_heretic") || n.starts_with("pe_i2i_heretic")
 }
 
-/// 程式以前發的 9B（Huihui abliterated，模型＋看圖檔）：換上 Defiant Fable 之後真刪除
+/// 程式以前發的 9B（Huihui abliterated，模型＋看圖檔）：只供辨識
 pub(super) fn is_old_huihui(name: &str) -> bool {
     name.to_lowercase().starts_with("huihui-qwen3.5-9b-abliterated")
 }
 
-/// 現在預設的 9B（Qwen3.5 Defiant Fable）
+/// 舊版的 9B（Qwen3.5 Defiant Fable）
 pub(super) fn is_fable(name: &str) -> bool {
     let n = name.to_lowercase();
     n.contains("qwen3.5") && n.contains("defiant-fable") && !n.contains("mmproj")
@@ -48,9 +48,9 @@ pub(super) fn is_fable(name: &str) -> bool {
 /// 升級換模型要做的事（Core::retire_plan）
 #[derive(Debug, Default)]
 pub struct RetirePlan {
-    /// 要真刪除的官方 PE
+    /// 舊版官方 PE
     pub pe: Vec<PathBuf>,
-    /// 已經有 Defiant Fable 9B 才刪的舊 Huihui 9B
+    /// 舊 Huihui 9B
     pub old: Vec<PathBuf>,
     /// 已經有 Defiant Fable 9B
     pub has_fable: bool,

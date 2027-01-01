@@ -93,6 +93,7 @@
  {
   "path": "upscale_models/RealESRGAN_x4plus_anime_6B.pth",
   "size": 17938799,
+  "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
   "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
   "note": null
  },
@@ -153,13 +154,6 @@
   "note": "Anima SnapRef v3 FP8，雙角色與角色／畫風混合。授權見 https://huggingface.co/0ppxnhximxr/snapref-v3"
  },
  {
-  "path": "snapref_moss/snapref_moss_v1_pre1_fp8.safetensors",
-  "size": 188261888,
-  "sha256": "b16bf3e9b7770bcb98caa2cfc5b565465b92d30857f518d9071ed923803baf80",
-  "url": "https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1/resolve/563b3cce68fe53d17fb869cfb37ce471a77cb044/snapref_moss_v1_pre1_fp8.safetensors",
-  "note": "MOSS 角色參考（SnapRef-Moss PRE1 fp8，Apache-2.0；多圖參考選 MOSS 時用）"
- },
- {
   "path": "loras/moss/moss_edit_chinoll.safetensors",
   "size": 297382216,
   "sha256": "17a48b8c605dcffdedb92a2b887d18cf316505be90802717669fb6556098dcdf",
@@ -200,5 +194,19 @@
   "sha256": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
   "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/25511f8787e51912e1480706b4e47b8f467fbf72/background_removal/birefnet.safetensors",
   "note": "一鍵去背（BiRefNet）"
+ },
+ {
+  "path": "snapref_moss/snapref_moss_v4_fp8.safetensors",
+  "size": 740043664,
+  "sha256": "b8ab715273184e04524ac20be11fde44883d8a54acb3a330a5953fae3584eae9",
+  "url": "https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4/resolve/05ca53f158e86d431da232d251ebda0e8f11b16b/snapref_moss_v4_fp8.safetensors",
+  "note": "MOSS Base · SnapRef v4 FP8（角色／畫風／混合）"
+ },
+ {
+  "path": "diffusion_models/moss_image_base_int8_convrot.safetensors",
+  "size": 5413698958,
+  "sha256": "f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f",
+  "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/2929efe3cdd506c0a430bcfca70a9a8d805cc095/diffusion_models/moss_image_base_int8_convrot.safetensors",
+  "note": "MOSS Image Base INT8 · v4 建議底模"
  }
 ]

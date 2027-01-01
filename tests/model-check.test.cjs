@@ -10,6 +10,13 @@ function fixture(allow=true){
  vm.runInContext(source,ctx);
  return {ctx,downloaded,log};
 }
+test("已停供的 PRE1 不再參與補件，v4 仍走 MOSS 檢查",()=>{
+ const {ctx}=fixture();
+ const checks=ctx.installedChecks(["moss_legacy","moss_v4"]);
+ assert.equal(checks.length,1);
+ assert.equal(checks[0].family,"moss");
+ assert.equal(checks[0].pack,"moss_v4");
+});
 test("新手包和自訂工作流",async()=>{
  const {ctx}=fixture();
  assert.equal(ctx.installedChecks(["lite_anima","lite_moss4","lite_moss9","lite_qwen","lite_krea","lite_h3image","lite_h3","joy"]).length,7);
@@ -27,7 +34,7 @@ test("取消不下載；清單讀不到、路徑和損壞分開",async()=>{
  await ctx.repairModels([{family:"anima"}],()=>assert.fail());
  assert.equal(downloaded.length,0);
  const message=ctx.describe(await ctx.inspectModels([{family:"anima"}]));
- for(const re of [/已在磁碟/,/大小不符/,/無法讀取/])assert.match(message,re);
+ for(const re of [/已在磁碟/,/大小或內容不符/,/無法讀取/])assert.match(message,re);
 });test("生成前只描述需要的工具，不上傳控制圖或提示詞",()=>{
  const {ctx}=fixture();
  const q=ctx.featureRequest({family:"anima",control:[{image:"secret.png",type:"pose",enabled:true,preprocess:"pose"},{enabled:false,type:"depth",image:"ignored.png"}],snapref:{},prompt:"secret",loras:[{name:"sample.safetensors"}]});

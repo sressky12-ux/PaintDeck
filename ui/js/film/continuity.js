@@ -1,10 +1,22 @@
+import { checkTelaMedia } from "./tela-media.js";
+import { checkBoard } from "./h3-board.js";
 export const imageFields = ["first", "last", "character", "scene", "prop"];
 export const roles = { character: "人物與服裝", scene: "場景與畫風", prop: "道具與細節" };
 
+export function roleImages(s, role) {
+  return s[role] ? [s[role], ...(s.moreRefs?.[role] || [])] : [];
+}
+export function setRoleImages(s, role, list) {
+  const names = [...new Set(list)];
+  if (names.length > 9) throw Error("同一用途最多 9 張參考圖");
+  s[role] = names[0] || null;
+  if (names.length > 1) (s.moreRefs ??= {})[role] = names.slice(1);
+  else if (s.moreRefs) delete s.moreRefs[role];
+}
 export function enabledRefs(s) {
   const list = [];
   for (const role of Object.keys(roles)) {
-    if (s[role] && !s[role + "Off"] && !list.includes(s[role])) list.push(s[role]);
+    if (!s[role + "Off"]) for (const name of roleImages(s, role)) if (!list.includes(name)) list.push(name);
   }
   if (!s.legacyOff) for(const name of s.legacyRefs||[]) if(!list.includes(name)) list.push(name);
   return list;
@@ -19,6 +31,8 @@ export function inheritRefs(s) {
     }
   }
   if(s.aliases)copy.aliases={...s.aliases};
+  if (s.moreRefs) copy.moreRefs = structuredClone(s.moreRefs);
+  if (s.h3Board?.cast?.length) copy.h3Board = { cast: structuredClone(s.h3Board.cast), refmod: !!s.h3Board.refmod, off: !!s.h3Board.off };
   if (s.legacyRefs) Object.assign(copy,{legacyRefs:[...s.legacyRefs],legacyOff:!!s.legacyOff});
   return copy;
 }
@@ -55,10 +69,13 @@ export function referencePrompt(s, items) {
   const hints = [];
   for (const role of Object.keys(roles)) {
     if (!s[role] || s[role + "Off"]) continue;
-    let index = items.findIndex((x) => x.name === s[role]);
-    if (index < 0) index = items.push({ kind: "image", name: s[role], use: "ref" }) - 1;
+    const pictures = roleImages(s, role).map(name => {
+      let index = items.findIndex((x) => x.name === name);
+      if (index < 0) index = items.push({ kind: "image", name, use: "ref" }) - 1;
+      return "<Picture " + (index + 1) + ">";
+    });
     hints.push("Keep the " + (role === "character" ? "character identity, hair and outfit" : role === "prop" ? "prop design, material and markings" : "setting, architecture and color palette") +
-      " of <Picture " + (index + 1) + ">.");
+      " of " + pictures.join(" and ") + ".");
   }
   if (!s.legacyOff) for(const name of s.legacyRefs||[]) {
     if(!items.some(x=>x.name===name)) items.push({kind:"image",name,use:"ref"});
@@ -83,6 +100,16 @@ export function motionRange(s, prev, caps) {
 
 export function checkRefs(s) {
   mentionNames(s);
+  checkBoard(s.h3Board);
+  checkTelaMedia(s.telaMedia);
+  if (s.moreRefs != null) {
+    if (typeof s.moreRefs !== "object" || Array.isArray(s.moreRefs)) throw Error("參考圖分組無效");
+    for (const [role, list] of Object.entries(s.moreRefs)) {
+      if (!Object.hasOwn(roles, role) || !s[role] || !Array.isArray(list) || list.length > 8 ||
+          list.some(n => typeof n !== "string" || !/^h3_[0-9a-f]+\.(png|jpe?g|webp)$/i.test(n)) ||
+          new Set([s[role], ...list]).size !== list.length + 1) throw Error("同用途參考圖重複或格式無效");
+    }
+  }
   if(s.legacyRefs!=null && (!Array.isArray(s.legacyRefs)||s.legacyRefs.some(x=>typeof x!=="string"||!/^h3_[a-f0-9]+\.(png|jpe?g|webp)$/i.test(x)))) throw Error("舊案參考圖檔名無效");
   if (s.motionNative != null && typeof s.motionNative !== "boolean") throw Error("原片尺寸設定無效");
   if (s.motion != null && typeof s.motion !== "boolean") throw Error("動作接續設定無效");

@@ -255,7 +255,8 @@ impl Tagger {
     }
 
     pub fn available(&self) -> bool {
-        self.model_dir.join("model.onnx").exists()
+        ["model.onnx", "selected_tags.csv"].iter().all(|name|
+            self.model_dir.join(name).metadata().is_ok_and(|md|md.is_file() && md.len()>0))
     }
 
     fn load(&self) -> Result<Loaded, String> {

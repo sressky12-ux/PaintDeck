@@ -331,3 +331,19 @@ test('apply_long_writes_segment_refs_only_where_picked', async () => {
   assert.deepEqual(plain(segs[1].refs), ['r2.png']);
   assert.deepEqual(plain(segs[2].refs), []);
 });
+
+test("影音工作台拍攝單：逐段保留參考次序，關閉全圖不退回整片預設", async () => {
+  const { fromTimeline, sheetChain } = await import("../ui/js/film/script-sheet.js");
+  const shots = [
+    { id: 0, prompt: "首段", length: 144, character: "h3_ab.png", prop: "h3_ef.png" },
+    { id: 1, prompt: "第二段", length: 144, prop: "h3_ef.png" },
+    { id: 2, prompt: "空景", length: 144 },
+  ];
+  const sheet = fromTimeline({ title: "測試", shots, clips: shots.map(({ id }) => ({ id })) });
+  const chain = sheetChain(sheet, { where: "local", ref_dit: true, review: false });
+  assert.deepEqual(chain.refs, ["h3_ab.png", "h3_ef.png"]);
+  assert.equal("refs" in chain.segments[0], false);
+  assert.deepEqual(chain.segments[1].refs, ["h3_ef.png"]);
+  assert.deepEqual(chain.segments[2].refs, []);
+  assert.equal(chain.segments[2].secs, 6);
+});

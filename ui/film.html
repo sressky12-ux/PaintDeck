@@ -10,6 +10,8 @@
   <link rel="stylesheet" href="css/film-guide.css" />
   <link rel="stylesheet" href="css/pose-desk.css" />
   <link rel="stylesheet" href="css/film-check.css" />
+  <link rel="stylesheet" href="css/film-script.css" />
+  <link rel="stylesheet" href="css/film-generate.css" />
   <body inert>
     <header>
       <div class="deskGroup">
@@ -37,7 +39,7 @@
         <input id="cutFiles" type="file" accept=".json,video/*" multiple hidden />
         <input id="file" type="file" accept="video/*" hidden />
       </div>
-      <nav aria-label="工作模式"><button id="direct">導演</button><button id="edit">剪輯</button><button id="fx">特效</button><button id="color">調色</button><button id="mix">音訊</button></nav>
+      <nav aria-label="工作模式"><button id="generateView">生成</button><button id="direct">導演</button><button id="edit">剪輯</button><button id="fx">特效</button><button id="color">調色</button><button id="mix">音訊</button></nav>
       <div class="deskGroup">
         <select id="filmTools" aria-label="更多工具" hidden>
           <option value="">工具</option><option value="frames">拆幀台</option>
@@ -58,6 +60,51 @@
       </div>
     </dialog>
     <main id="desk">
+      <div id="genDesk" hidden>
+        <nav aria-label="影片生成工具" id="genNav">
+          <button data-go="genInput">創作</button>
+          <button data-go="genFrames">首尾幀</button>
+          <button data-tool="library">資產</button>
+          <button data-tool="layout">分鏡</button>
+          <button data-tool="preview">預覽</button>
+          <hr>
+          <button data-go="genSettings">參數</button>
+          <button data-go="loraBox">LoRA</button>
+          <button data-go="genMore">進階</button>
+          <button data-tool="openLab">模型</button>
+        </nav>
+        <div id="genScroll">
+          <div id="genInput">
+            <div id="genBar"><h1 id="genShot"></h1><span id="genTime"></span><span class="space"></span></div>
+            <div id="genPrompt"></div>
+            <div id="genMedia">
+              <div class="gen-title"><b>參考素材</b><span id="genHint"></span></div>
+              <div id="genLanes"></div>
+              <div id="telaBoard" hidden></div>
+              <details id="genRoles"><summary>人物、場景與道具 <span id="genRoleCount"></span></summary></details>
+            </div>
+            <div id="genFrames">
+              <div class="gen-title" id="genLink"><b>關鍵幀</b><span class="space"></span></div>
+              <div id="telaAnchors" hidden></div>
+            </div>
+          </div>
+        </div>
+        <div id="genRack">
+          <div id="genTabs" aria-label="拍攝面板">
+            <button data-page="genSettings">拍攝設定</button>
+            <button data-page="loraBox">LoRA</button>
+            <button data-page="genMore">進階</button>
+          </div>
+          <div id="genOptions">
+            <div id="genSettings">
+              <div id="genEngine"><label for="engine">生成引擎</label></div>
+              <button type="button" id="genShotModel" title="更換這一鏡的底模"><span>本鏡底模</span><strong id="genModelName" translate="no"></strong><small id="genModelState"></small></button>
+              <div id="genCore"><div id="genLength"></div><div id="genSteps"></div><div id="genSeed"></div></div>
+            </div>
+            <div id="genMore" hidden></div>
+          </div>
+        </div>
+      </div>
       <aside id="bin">
         <div id="binTabs"><button id="assetsTab">素材</button><button id="layout">分鏡</button><button id="historyTab">版本</button></div>
         <button id="story">＋ 劇情拆鏡</button>
@@ -112,21 +159,36 @@
             <summary>拍攝設定 · <span id="recipeLabel"></span></summary>
             <select id="engine" aria-label="生成引擎"><option value="comfy">ComfyUI · H3</option><option value="tela">Tela · 本機</option></select>
             <div id="telaFields" hidden>
+              <details class="opt" id="flowBox"><summary>動作工作流</summary>
+                <div class="row"><select id="shotFlow" aria-label="動作工作流"><option value="">選拍法…</option></select><button id="applyFlow" type="button" disabled>套用</button></div>
+                <label>出片方式<select id="flowPass">
+                  <option value="">保留目前尺寸與放大設定</option>
+                  <option value="draft">預演 · 約 0.23 MP</option>
+                  <option value="base">動作定稿 · 約 0.52 MP</option>
+                  <option value="native">原生細節 · 約 0.90 MP</option>
+                  <option value="double" hidden>預演後精修 · 潛空間 ×2</option>
+                </select></label>
+                <button type="button" id="tmInstallLatent" hidden>安裝選配精修放大器 · 691 MB</button>
+                <small id="flowHelp" role="status"></small>
+                <label><input id="flowSampling" type="checkbox" />一併套用 8 步 LCM、Shift 12/2、CFG 1、Spark 開、Spectral 關</label>
+                <small>只套用本鏡。長鏡另設分窗，底模、種子、提示詞、素材和個人預設不變。</small>
+              </details>
               <small id="telaStatus"></small><div id="telaEngine" class="tela-engine"></div>
               <div class="opt-size"><label>寬<input id="sizeW" type="number" min="128" max="8192" step="32" /></label><button id="sizeSwap" type="button" title="寬高對調">⇄</button><label>高<input id="sizeH" type="number" min="128" max="8192" step="32" /></label></div>
               <label>常用尺寸<select id="nativeSize"></select></label>
               <div class="opt-pair"><label>成片秒數<input id="telaSecs" type="number" min="0.05" step="any" /></label><label>成片格數<input id="totalFrames" type="number" min="1" step="1" /></label></div><small id="netFrames"></small>
               <label>底模<select id="telaModel"></select></label>
-              <div class="row"><button id="modelDefault" type="button">設為我的預設</button><button id="modelRefresh" type="button">重新掃描</button></div><small id="telaModelHint"></small>
+              <div class="row"><button id="modelDefault" type="button">設為我的預設</button><button id="modelRefresh" type="button">重新掃描</button><button id="modelNeeds" type="button" hidden>查看缺件</button></div><small id="telaModelHint" aria-live="polite"></small>
               <label>加速（Spectral）<select id="tuneSpectral"><option value="">關閉</option><option value="on">開啟 · 約省三分之一時間</option><option value="speed">再快一點 · 參考圖也縮小</option></select></label>
               <div id="spectralHint" hidden><small id="spectralWhy"></small><label><input id="spectralPins" type="checkbox" />仍要開啟</label></div>
               <label><input id="telaSilent" type="checkbox" />不生成聲音</label>
               <button id="poseOpen" type="button">姿勢時間軸 · 未使用</button>
               <details class="opt"><summary>速度與顯存</summary>
+                <div class="row"><button id="tmRelease" type="button">釋放閒置顯存</button><button id="tmMemory" type="button">檢查餘量</button></div><small id="tmFree" role="status"></small>
                 <label>顯存預算（MB）<input id="vram" type="number" min="0" step="100" placeholder="自動，依目前顯卡餘量" /></label>
                 <label><input id="spark" type="checkbox" />Spark 稀疏注意力（較快）</label>
                 <label>使用的顯卡<select id="telaDevice"><option value="">系統預設</option></select></label>
-                <label><input id="telaWarm" type="checkbox" />連拍時保留模型 90 秒（只有文字的鏡頭）</label>
+                <label><input id="telaWarm" type="checkbox" />連拍時保留常駐服務（含參考圖／首尾幀／接續）</label>
               </details>
               <details class="opt"><summary>取樣</summary>
                 <label>取樣器<input id="tuneSampler" list="telaSamplers" /></label><datalist id="telaSamplers"><option value="lcm"></option><option value="euler"></option><option value="piflow"></option><option value="res_2s"></option><option value="euler_ancestral"></option><option value="res_multistep"></option><option value="dpmpp_2m"></option><option value="dpmpp_2m_sde"></option><option value="dpmpp_3m_sde"></option><option value="er_sde"></option></datalist>
@@ -145,6 +207,7 @@
                 <label>文字編碼器<select id="tuneText"></select></label>
                 <label>輸出品質 CRF（越小越清楚）<input id="tuneCrf" type="number" min="0" max="51" step="1" /></label>
               </details>
+              <details class="opt" id="telaAssist"><summary>引導、快取與輸出</summary><div id="telaKnobs"></div></details>
               <details class="opt"><summary>自訂 Tela 參數 · <span id="extraCount"></span></summary>
                 <small>Tela 有的旗標都能加，關掉勾選就暫時不送。繪匣已經有欄位的（尺寸、格數、LoRA…）請用上面的欄位。</small>
                 <div id="extraList"></div><datalist id="telaFlags"></datalist>
@@ -164,6 +227,13 @@
               <label><input id="speedup" type="checkbox" />INT8 與稀疏注意力</label>
               <label><input id="h3Silent" type="checkbox" />不生成聲音</label>
               <details class="opt"><summary>H3 進階</summary>
+                <div class="opt-pair">
+                  <label>本機單鏡支數<input id="h3Count" type="number" min="1" max="100" step="1" value="1" /></label>
+                  <label>兩段式編碼<select id="h3Split"><option value="">優先省記憶體</option><option value="auto">依底模自動</option><option value="on">強制開啟</option><option value="off">關閉</option></select></label>
+                </div>
+                <label>前饋切塊 · 分批運算省顯存<select id="h3Chunks"><option value="0">預設 · 支援時切 8 塊</option><option value="1">不切塊</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option></select></label>
+                <label>文字編碼器<select id="h3Text"></select></label>
+                <small id="h3MemoryNote"></small><button id="h3Reload" type="button">重新讀取本機節點</button>
                 <div class="opt-pair"><label>排程器<input id="h3Scheduler" list="h3Schedulers" /></label><datalist id="h3Schedulers"></datalist><label>CFG<input id="h3Cfg" type="number" min="0" max="100" step="0.1" /></label></div>
                 <div class="opt-pair"><label>影像 Shift<input id="h3ShiftV" type="number" min="0.01" max="100" step="any" placeholder="自動" /></label><label>聲音 Shift<input id="h3ShiftA" type="number" min="0.01" max="100" step="any" placeholder="自動" /></label></div>
                 <label>負向提示詞（CFG 大於 1 才有用）<textarea id="h3Negative" rows="2"></textarea></label>
@@ -221,6 +291,28 @@
             <summary>接續參考 · <span id="refCount"></span></summary>
             <small>首尾幀決定剪接畫面。另選原圖，延伸或新增下一鏡會沿用。關閉可保留素材。</small>
             <div id="refSlots"></div>
+            <details id="tmActor" class="opt" hidden>
+              <summary>存成本機角色 · RefMod</summary>
+              <small id="tmActorCount"></small>
+              <div class="tm-tools"><input id="tmActorLabel" aria-label="角色名稱" maxlength="32" placeholder="角色名稱" autocomplete="off" /><button type="button" id="tmActorBuild">建立角色檔</button></div>
+              <small id="tmActorState" role="status"></small>
+              <button type="button" id="tmActorUse" hidden>本鏡套用</button>
+            </details>
+            <details class="opt" id="h3Board">
+              <summary>H3 素材板與固定角色 · <span id="h3BoardCount"></span></summary>
+              <label><input type="checkbox" id="h3BoardOn" />啟用本鏡素材板與角色</label>
+              <small>本機單鏡可用。先算首尾幀和上方參考圖，再照下列順序編號。釘圖填 -1 代表尾幀。參考圖含首尾最多 9 張，參考影片和聲音各 3 段。</small>
+              <button type="button" id="h3AddMedia">＋ 圖片、影片或聲音</button>
+              <input type="file" hidden multiple id="h3Files" accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.mkv,.m4v,.gif,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus" />
+              <div id="h3Rows"></div>
+              <label><input type="checkbox" id="h3Live" />動態桌布 · 需要參考圖</label>
+              <small id="h3BoardNote" role="status"></small>
+              <label>固定角色 · 取自資產庫<select id="h3CastPick"></select></label>
+              <div class="row"><button type="button" id="h3CastAdd">加入角色</button><button type="button" id="h3CastReload">重新整理</button></div>
+              <div id="h3CastRows"></div>
+              <label><input type="checkbox" id="h3Lock" />用 RefMod 固定臉部特徵</label>
+              <small id="h3LockNote" role="status"></small>
+            </details>
             <label for="slate">場記 · 只供對照，保留在專案</label>
             <textarea id="slate" maxlength="1600" placeholder="左手拿書、右側一支紅髮夾，轉身後核對"></textarea>
             <button id="slatePrev">帶入前鏡場記與參考圖</button>
@@ -253,6 +345,19 @@
             id="gain"
             style="color: inherit"
           ></output>
+          <div class="row"><button id="peakScan" type="button">掃描聲峰</button>
+            <select id="peakLimit" aria-label="片段峰值上限"><option value="-1">−1 dBFS</option><option value="-3" selected>−3 dBFS</option><option value="-6">−6 dBFS</option><option value="-9">−9 dBFS</option></select>
+            <button id="peakLower" type="button" hidden>降低音量</button>
+          </div>
+          <small id="peakRead" role="status"></small>
+          <label id="seamRow" hidden>主片剪點淡化
+            <select id="seamMs" aria-label="主片剪點淡化">
+              <option value="0">關閉</option><option value="3">3 ms</option><option value="5">5 ms</option>
+              <option value="10">10 ms</option><option value="20">20 ms</option>
+            </select>
+            <small>匯出 MP4 時，在每個不連續剪點兩側短暫收音，減少喀聲。不縮片長，預覽仍是原音。</small>
+          </label>
+          <small>只分析本片段剪取範圍，按匯出前的 48 kHz 立體聲測樣本峰值。只降不增；不含其他音軌、淡化或編碼。</small>
         </div>
         <div id="musicPanel">
           <button id="chooseMusic">＋ 加入配樂</button><input type="file" id="musicFile" accept="audio/*" hidden />
@@ -302,6 +407,7 @@
         <div id="takes"><select id="versions" aria-label="拍攝版本"></select></div>
         <div id="draftActions" hidden><button id="draftWatch" hidden>播放初稿</button><button id="resumeJob" hidden>繼續這一鏡</button></div>
         <div id="telaProgress" role="status" hidden></div>
+        <img id="telaPreview" alt="取樣預覽" hidden style="display:block;max-width:100%;max-height:180px;margin-top:6px;border-radius:6px;object-fit:contain" />
         <div id="warn" role="status"></div>
       </aside>
     </main>
@@ -377,10 +483,15 @@
       <div id="musicTrack" hidden></div>
     </section>
     <footer>
+      <button id="genPreview">預覽與版本</button><button id="genNext">＋ 接著拍</button>
+      <span id="genInfo"></span><span id="genSpecs"></span>
       <button id="still">取出此幀</button><button id="extend">延伸</button><button id="bridge">補拍過場</button>
-      <button id="retake">重拍片段</button><button id="repair">送拆幀台</button><button id="returnRepair">取回修幀</button>
+      <button id="retake">重拍片段</button><button id="repair">送拆幀台</button><button id="returnRepair">取回修幀</button><button id="voicesOpen" type="button">聲音庫</button>
       <div class="space"></div><button popovertarget="shootMenu">拍攝稿 ▴</button>
-      <div popover id="shootMenu"><button id="single">儲存單鏡</button><button id="chain">儲存長片</button><button id="runChain" hidden>本機拍長片</button></div>
+      <div popover id="shootMenu">
+        <button id="single">儲存單鏡</button><button id="chain">儲存長片</button><button id="runChain" hidden>本機拍長片</button>
+        <button id="scriptSheet">拍攝單 · 組稿與檢查</button><button id="scriptRuns">續拍 · 選版與合片</button>
+      </div>
       <button id="stopShoot">停止拍攝</button><button id="fetchTake">取回成品</button><button id="shoot" class="hot">本機拍此鏡</button>
     </footer>
     <dialog id="retakeDialog" aria-labelledby="retakeHeading">
@@ -405,11 +516,26 @@
         <button id="guideUse" class="hot"></button>
       </div>
     </dialog>
-    <dialog id="compareDialog">
-      <div class="row"><h3>版本對照</h3><div class="space"></div><button id="closeCompare">關閉</button></div>
+    <dialog id="compareDialog" aria-labelledby="pairTitle">
+      <div class="row">
+        <h3 id="pairTitle">版本對照</h3><div class="space"></div>
+        <select id="pairListen" aria-label="試聽版本"><option value="">靜音</option><option value="0">聽 A</option><option value="1">聽 B</option></select>
+        <select id="pairRate" aria-label="比較速度"><option value="1">原速</option><option value="0.5">0.5×</option><option value="0.25">0.25×</option></select>
+        <button id="closeCompare">關閉</button>
+      </div>
       <div id="pair"></div>
-      <div class="row"><button id="syncPlay">同步播放</button><input type="range" id="pairSeek" min="0" step="1" aria-label="對照格" /><output id="pairTime"></output></div>
-      <small>從原片開頭同步至較短版本結尾。採用時保留既有剪點。</small>
+      <div class="row pair-controls">
+        <button id="syncPlay">同步播放</button>
+        <button id="pairPrev" aria-label="前一格" title="前一格（←）">−1</button><button id="pairNext" aria-label="後一格" title="後一格（→）">+1</button>
+        <input type="range" id="pairSeek" min="0" step="1" aria-label="對照格" /><span id="pairTime"></span>
+      </div>
+      <div class="row pair-marks">
+        <label>A 格 <input id="markA" type="number" min="0" step="1" required /></label>
+        <label>B 格 <input id="markB" type="number" min="0" step="1" required /></label>
+        <button id="pairAlign">對齊這兩格</button><button id="pairPin" hidden>對齊中間幀</button><button id="pairReset">回到片頭</button>
+        <span id="pairMessage" role="status"></span>
+      </div>
+      <small>首格為 0。輸入同一動作在兩版的格號，只播放重疊範圍。對齊不改剪點。</small>
     </dialog>
     <dialog id="runList">
       <div class="row"><h3>全片拍攝檢查</h3><div class="space"></div><button id="runClose">關閉</button></div>
@@ -458,7 +584,13 @@
       </dialog>
       <dialog id="planDialog">
         <div class="row"><h3>拍攝單</h3><div class="space"></div><button id="graphLoad">預覽 H3 節點</button></div>
-        <div id="flowNodes"></div><div id="graphResult" translate="no"></div>
+        <div id="flowNodes"></div><p id="telaReceipt" hidden></p><div id="graphResult" translate="no"></div>
+        <details id="telaGraphBox" hidden>
+          <summary>匯出 ComfyUI 工作流</summary>
+          <p id="telaGraphNote"></p>
+          <label><input type="checkbox" id="releaseNode" checked />單鏡拍完釋放本機服務與記憶體（需新版繪匣節點；連拍可關）</label>
+          <button type="button" id="telaGraphSave">下載節點 JSON</button>
+        </details>
         <details id="rawRecipe"><summary>完整參數與提示詞</summary><pre id="planText" translate="no"></pre></details>
         <form method="dialog"><button>關閉</button></form>
       </dialog>
@@ -511,7 +643,7 @@
           <small id="boardHelp"></small>
           <div id="boardOptions">
             <label>缺件處理<select id="boardInstall"><option value="ask">有缺件時確認一次</option><option value="auto">自動補齊已同意的套件</option><option value="offline">只用本機檔案</option></select></label>
-            <p id="boardMissing"></p><small>放大模型只有按「放大這支」時才需要。<a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">H3 授權</a> · <a href="https://github.com/sfumato-ai/tela" target="_blank" rel="noopener">Tela 授權</a></small>
+            <p id="boardMissing" aria-live="polite"></p><small>放大模型只有按「放大這支」時才需要。<a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">H3 授權</a> · <a href="https://github.com/sfumato-ai/tela" target="_blank" rel="noopener">Tela 授權</a></small>
           </div>
           <div id="boardResult"></div>
           <div class="labRow"><button id="boardOnly">只安裝</button><button id="boardUse">套用到這一鏡</button><button id="boardGo" class="labHot">套用並開拍</button></div>
@@ -530,6 +662,10 @@
       </div>
     </dialog>
     <dialog id="draftModal"><button id="draftClose">關閉</button><video id="draftPlayer" controls playsinline></video><a id="draftDownload" download="draft.mp4">下載初稿</a></dialog>
+    <dialog id="voicesDialog" aria-labelledby="voicesDialogTitle" style="max-width:min(680px,96vw);width:100%">
+      <div class="row" style="margin-bottom:8px"><h3 id="voicesDialogTitle" style="margin:0">聲音庫與文字轉語音（TTS）</h3><div class="space"></div><button id="voicesClose" type="button">關閉</button></div>
+      <div id="voicesMount"></div>
+    </dialog>
     <script type="module" src="js/film/main.js"></script>
   </body>
 </html>

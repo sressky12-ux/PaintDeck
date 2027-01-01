@@ -91,7 +91,7 @@ test('加速開關：MOSS 開＝掛 DMD 加速 LoRA 0.35、10 步，關＝拿掉
   const { speedToggle } = load();
   const t = (b, o) => JSON.parse(JSON.stringify(speedToggle(b, o)));
   const dmd = 'moss\\moss_speed_dmd_lodestones.safetensors';
-  const mine = { name: 'moss\\xiaokechr_moss.safetensors', strength: 0.8 };
+  const mine = { name: 'moss\\examplechr_moss.safetensors', strength: 0.8 };
   const off = { family: 'moss', model: 'moss_image_sft.safetensors', steps: 25, loras: [mine] };
   assert.deepEqual(t(off, { loras: [{ name: dmd }, { name: mine.name }] }), { loras: [mine, { name: dmd, strength: 0.35 }], steps: 10 });
   assert.deepEqual(t({ ...off, steps: 10, loras: [mine, { name: dmd, strength: 0.35 }] }, {}), { loras: [mine], steps: 25 });

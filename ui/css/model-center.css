@@ -49,3 +49,76 @@ dialog.mc-confirm {width:min(540px,94vw);max-height:88dvh;overflow:auto;border:1
  .mc-bar {font-size:.78rem}
  .mc-bar>span {flex-basis:52%}
 }
+
+/* 模型工作台：沿用機殼與 LCD 色票。檔案操作不與模型選擇共用工具列。 */
+#modelCenter [hidden] {display:none!important}
+.ms-browser,.ms-rack,.mc-files {flex:1;display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0}
+.ms-browser {width:100%;max-width:1480px;margin-inline:auto}
+.ms-header,.ms-nav,.ms-query,.ms-tray,.ms-actions {display:flex;align-items:center;gap:8px;min-width:0}
+.ms-header {gap:clamp(12px,2vw,32px);padding-block:2px 12px;border-bottom:1px solid var(--groove);box-shadow:0 1px #fff2}
+.ms-header h2,.mc-head h3 {font-size:1.16rem;margin:0}
+.mc-head h3 {margin-right:auto}
+.ms-nav {background:var(--case-3);border-radius:8px;box-shadow:inset 0 2px 5px #0005;padding:5px;gap:5px}
+.ms-nav .akey {min-width:clamp(68px,6.8vw,108px)}
+.ms-nav .akey[aria-pressed=true] {background:var(--acc);color:var(--a-screen,#181a1d);font-weight:800;box-shadow:inset 0 2px 4px #0004;border-color:var(--groove);text-shadow:none}
+.ms-header>.akey,.ms-tray>.akey:last-child {margin-left:auto}
+.ms-info {font-size:.86rem;color:var(--label-dim);line-height:1.5;overflow-wrap:anywhere;max-height:4.5em;overflow:auto;flex-shrink:0}
+.ms-body {flex:1;min-height:260px;display:grid;grid-template-columns:minmax(0,1.28fr) minmax(320px,1fr);gap:clamp(14px,2vw,30px)}
+.ms-rail {display:flex;flex-direction:column;min-height:0;min-width:0;gap:10px}
+.ms-query input {width:0;min-width:0;flex:1}
+.ms-query select {width:auto;min-width:100px;max-width:44%}
+.ms-count {font:600 .8rem var(--f-data);color:var(--label-dim);white-space:nowrap;text-align:right}
+.ms-list {min-height:120px;position:relative;flex:1;overflow:auto;background:color-mix(in srgb,var(--case-3) 50%,var(--case));border:1px solid var(--groove);border-radius:8px;box-shadow:inset 0 1px 6px #0003;scrollbar-gutter:stable}
+.ms-item {display:grid;grid-template-columns:9px minmax(0,1fr) auto;align-items:center;text-align:left;width:100%;gap:12px;padding:14px 15px;background:none;border:none;border-radius:0;border-bottom:1px solid var(--groove);color:var(--label);font:inherit;cursor:pointer}
+.ms-item:hover {background:var(--case-hi)}
+.ms-item[aria-pressed=true] {box-shadow:inset 4px 0 var(--acc);background:color-mix(in srgb,var(--acc) 14%,var(--case-hi))}
+#modelCenter :is(button,input,select,a):focus-visible {outline:2px solid var(--acc);outline-offset:-2px}
+.ms-dot {width:9px;height:9px;border-radius:50%;background:var(--ph-green);box-shadow:0 0 0 2px var(--bezel), inset 0 1px 3px #0006}
+.ms-item:not([data-state=ready]) .ms-dot {background:var(--ph-amber)}
+.ms-item[data-state=download] .ms-dot {background:var(--case-3)}
+.ms-name {display:grid;gap:5px;min-width:0}
+.ms-name strong {overflow-wrap:anywhere;font-size:.93rem;line-height:1.34}
+.ms-name small,.ms-marker {font-size:.79rem;color:var(--label-dim)}
+.ms-marker {text-align:right;max-width:9em}
+.ms-item[aria-pressed=true] .ms-marker {color:var(--label);font-weight:700}
+.ms-detail {min-width:0;overflow:auto;padding:0 6px 8px 0;scrollbar-gutter:stable;overflow-wrap:anywhere}
+.ms-screen {border:2px solid var(--bezel);background:var(--screen);color:var(--ph-green);padding:clamp(14px,2vw,24px);border-radius:10px;box-shadow:inset 0 3px 9px #0009,0 1px #fff5}
+.ms-screen>div {display:flex;justify-content:space-between;gap:10px;font:600 .86rem var(--f-data)}
+.ms-screen>div span:first-child {color:var(--ph-dim)}
+.ms-screen:not([data-state=ready])>div span:last-child {color:var(--ph-amber)}
+.ms-screen h3 {color:inherit;font:600 clamp(1rem,1.55vw,1.43rem)/1.35 var(--f-data);margin:clamp(16px,2.4vh,28px) 0 0}
+.ms-facts {display:grid;grid-template-columns:max-content minmax(0,1fr);margin:12px 0;font-size:.87rem}
+.ms-facts>* {margin:0;padding:10px 4px;border-bottom:1px solid var(--groove)}
+.ms-facts dt {color:var(--label-dim);padding-right:clamp(12px,2vw,24px)}
+.ms-facts dd {font-weight:600}
+.ms-notes,.ms-empty {font-size:.87rem;line-height:1.65}
+.ms-notes p {margin:6px 0}
+.ms-warning {border-left:3px solid var(--acc);padding-left:10px}
+.ms-tray,.ms-actions {flex-wrap:wrap}
+.ms-tray {border-top:1px solid var(--groove);padding-top:12px}
+.ms-actions {margin-top:18px}
+.ms-blank {display:grid;gap:14px;justify-items:center;padding:26px 8px;color:var(--label-dim)}
+.ms-empty {padding:0 10px}
+@media(max-width:740px) {
+ .ms-header {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding-bottom:8px}
+ .ms-nav {grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:1fr 1fr 1fr 1.42fr;padding:4px}
+ .ms-nav .akey {min-width:0;padding:7px 1px;white-space:normal}
+ .ms-body {display:flex;flex-direction:column;flex:none;gap:14px}
+ .ms-rail,.ms-detail {flex:none;min-height:0}
+ .ms-detail {overflow:visible;padding:0}
+ .ms-browser,.ms-rack,.mc-files {gap:9px;flex:none}
+ .ms-query {gap:5px}
+ .ms-query select {min-width:0;max-width:39%}
+ .ms-list {max-height:33dvh;flex:auto}
+ .ms-item {gap:8px;padding:10px}
+ .ms-name strong {font-size:.85rem}
+ .ms-marker,.ms-name small {font-size:.74rem}
+ .ms-marker {max-width:5em}
+ .ms-tray>.akey:last-child {margin-left:0}
+ .ms-tray,.ms-actions {gap:6px}
+ .ms-actions .akey,.ms-tray .akey {white-space:normal}
+ .mc-files .mc-list {max-height:70dvh}
+}
+@media(min-width:741px) and (max-height:540px) {
+ .ms-browser {min-height:414px}
+}

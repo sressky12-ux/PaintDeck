@@ -26,6 +26,8 @@ fn needs(q: &Value) -> Vec<Need> {
             Some((node, field, dir, file.to_owned()))
         }).collect();
     }
+    // 單獨補權重不要多要求底模的預設編碼器與 VAE。
+    if matches!(q["pack"].as_str(),Some("moss_cut"|"h3_hq")) {return vec![];}
     let mut needs = Vec::new();
     if let Some(name) = q["upscaler"].as_str().filter(|s| !s.is_empty()) {
         if let Some(kind) = name.strip_prefix("steppe:") {
@@ -64,7 +66,7 @@ fn needs(q: &Value) -> Vec<Need> {
                 "moss_encoder_adapters",
                 MOSS_4B_ADAPTER.to_owned(),
             ));
-            ("", MOSS_VAE)
+            ("", if q["pack"]=="moss_4b" {""} else {MOSS_VAE})
         }
         "moss" => (MOSS_TE, MOSS_VAE),
         "mmimage" => {
@@ -117,7 +119,7 @@ fn resolve(name: &str, list: &[String]) -> Option<String> {
 }
 fn disk_status(models: &Path, rel: &str, size: u64, visible: bool, external: bool) -> &'static str {
     if let Ok(md) = models.join(rel).metadata() {
-        if md.len() != size && !setup::installed_version(models, rel, md.len()) {
+        if md.len() != size {
             return "partial";
         }
         return if visible { "ready" } else { "unloaded" };
@@ -176,7 +178,8 @@ fn feature_needs(q: &Value) -> (Vec<Need>, Vec<&'static str>) {
     if q["reference"] == true {
         match family {
             "anima" => add("loras/snapref_v3_fp8.safetensors".into()),
-            "moss" => add(format!("snapref_moss/{SNAPREF_MOSS_ADAPTER}")),
+            "moss" if q["moss_v4"]==true || q["pack"]=="moss_v4" => add(format!("snapref_moss/{SNAPREF_MOSS_ADAPTER}")),
+            "moss" => nodes.push("SnapRefMoss"),
             _ => {}
         }
     }
@@ -211,7 +214,8 @@ fn feature_needs(q: &Value) -> (Vec<Need>, Vec<&'static str>) {
     }
     if family == "moss" && q["moss_control"] == true {
         nodes.push("MOSSImageControl");
-        add(format!("loras/{}", MOSS_CONTROL_LORA.replace('\\', "/")));
+        let adapter = q["moss_adapter"].as_str().filter(|s| !s.is_empty()).unwrap_or(MOSS_CONTROL_LORA);
+        add(format!("loras/{}", adapter.replace('\\', "/")));
         if q["estimate_depth"] == true {
             add(format!("geometry_estimation/{DEPTH_MODEL}"));
             nodes.extend(["DA3Inference", "DA3Render"])
@@ -338,7 +342,7 @@ pub async fn check(State(app): State<Shared>, Body(q): Body) -> ApiResult {
             if found.as_ref().is_some_and(|n| n != &name) {
                 continue;
             }
-            let Some((size, _, _)) = setup::listed_file(&res, &rel) else {
+            let Some((size, _, sha)) = setup::listed_file(&res, &rel) else {
                 if found.is_none() {
                     problems.push(json!({"rel":rel,"status":"custom"}))
                 }
@@ -346,7 +350,10 @@ pub async fn check(State(app): State<Shared>, Body(q): Body) -> ApiResult {
             };
             let external =
                 found.is_none() && setup::dependency_elsewhere(&models, &data, &rel, size);
-            let status = disk_status(&models, &rel, size, found.is_some(), external);
+            let path=models.join(&rel);
+            let status = if path.is_file() && !setup::integrity::candidate(&path,size,sha.as_deref()) {
+                "partial"
+            }else{ disk_status(&models, &rel, size, found.is_some(), external) };
             if status != "ready" {
                 problems.push(json!({"rel":rel,"status":status,"size":size}))
             }

@@ -39,20 +39,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-/// 0.43 缺 H3 Image。2026-12-23 依官方 v0.46.0 的 Windows 發行檔固定大小和摘要。
-pub const COMFY_VERSION: &str = "0.46.0";
-pub const COMFY_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia.7z";
-pub const COMFY_SIZE: u64 = 2_085_169_944;
-const COMFY_SHA: &str = "6a5255c7ec01fdc54bdbd8e4507073cf6acda2fbeea74ae1829a50681af5fac6";
-pub const COMFY_AMD_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_amd.7z";
-pub const COMFY_AMD_SIZE: u64 = 1_702_415_528;
-const COMFY_AMD_SHA: &str = "00f42ed58381e194892b74e9085d4d5666fac1aab8f021094c3a745e9b52ad97";
-pub const COMFY_INTEL_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_intel.7z";
-pub const COMFY_INTEL_SIZE: u64 = 1_517_732_941;
-const COMFY_INTEL_SHA: &str = "db902d46c7ccf9627e4e0b7a45d52a2fc2b0b4d5dccb7052acfbc3d6124dc4d8";
-pub const COMFY_CU126_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.46.0/ComfyUI_windows_portable_nvidia_cu126.7z";
-pub const COMFY_CU126_SIZE: u64 = 1_976_423_950;
-const COMFY_CU126_SHA: &str = "06ef2069702a7d7db7262e29a70ec524207f86c7bc4212f9dfcb7c977bf3e9ed";
+/// 0.43 缺 H3 Image。2027-01-01 核對官方 v0.50.0 的 Windows 發行檔固定大小和摘要。
+pub const COMFY_VERSION: &str = "0.50.0";
+pub const COMFY_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_nvidia.7z";
+pub const COMFY_SIZE: u64 = 1_970_315_900;
+const COMFY_SHA: &str = "ee186ed7678eba4ce4afde6c1d4c0ff8eff708043fa7bf926c2bdb28e7b59f1d";
+pub const COMFY_AMD_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_amd.7z";
+pub const COMFY_AMD_SIZE: u64 = 1_587_621_825;
+const COMFY_AMD_SHA: &str = "e225d57f159956f0625d7118ce92f6a370e01d71751b7440c55cb3ed8baf7563";
+pub const COMFY_INTEL_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_intel.7z";
+pub const COMFY_INTEL_SIZE: u64 = 1_403_003_776;
+const COMFY_INTEL_SHA: &str = "85404bb9242ed73f56c0eef7eb67f766433632744ecd93bfbb4789f6a146bbc7";
+pub const COMFY_CU126_URL: &str = "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.50.0/ComfyUI_windows_portable_nvidia_cu126.7z";
+pub const COMFY_CU126_SIZE: u64 = 1_861_634_192;
+const COMFY_CU126_SHA: &str = "13708eed38230bd4da56f689d46dea0e9308dcf487381baff997553f46b5d309";
 /// 生圖站是對這一版測的：掃到比它舊的 ComfyUI 會提醒（缺的功能要到畫圖時才出錯）
 pub const COMFY_MIN_VERSION: &str = "0.38.0";
 /// 精靈裝的 llama.cpp 版本（2026-12-12 從 b11505 升上來：Qwen4 要 b12969 以後，舊版報 unknown pre-tokenizer type: 'qwen4'）。
@@ -101,7 +101,7 @@ const LINUX_PYTHON: (&str, u64, &str) = (
     "6a79e922e50006b601f29e688407659da1c2b86ebcd4e9c7254cf234be8b89de",
 );
 /// ComfyUI 原始碼（跟 Windows 免安裝版同一版）。GitHub 的 tag 壓縮檔是現場打包的，大小不固定：解開後看 main.py 在不在
-const COMFY_SRC_URL: &str = "https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v0.46.0.tar.gz";
+const COMFY_SRC_URL: &str = "https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/v0.50.0.tar.gz";
 
 /// Linux 版 ComfyUI 要裝的 PyTorch（PyTorch 官方的 pip 套件庫）：N 卡照雲端那支一樣看驅動支援的 CUDA 版本（13.0 以上用 cu130，不然 cu128），
 /// 舊卡（GTX 10 以前）cu126；A 卡 ROCm、Intel XPU、沒有顯示卡用 CPU 版
@@ -169,45 +169,123 @@ pub(crate) fn unpack_tela(archive: &Path, dir: &Path) -> Result<(), String> {
     }
 }
 
-/// bin 裡的 llama.cpp 是第幾版：精靈解開時寫的 llama-build.txt；沒有（b11505 時代裝的、自己放的）就問一次 llama-server --version，
-/// 問到夠新的就補寫 llama-build.txt，下次不用再問。問不到＝0（當成舊版）
+/// 讀取精靈寫入的版本號。檔案變更、讀不到或版本太舊時重新啟動檢查。
+/// Only trust a positive cache written after the executable. Old/b0 caches must
+/// not permanently turn a transient startup failure into a reinstall loop.
 fn llama_build(bin: &Path) -> u32 {
-    if let Some(b) = std::fs::read_to_string(bin.join(LLAMA_BUILD_FILE)).ok().and_then(|s| s.trim().parse().ok()) {
-        return b;
+    let exe = bin.join(crate::paths::exe("llama-server"));
+    let cache = bin.join(LLAMA_BUILD_FILE);
+    let modified = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    if let (Some(stamp), Some(binary)) = (modified(&cache), modified(&exe)) {
+        if stamp >= binary {
+            if let Some(build) = std::fs::read_to_string(&cache)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .filter(|&b| b >= LLAMA_MIN_BUILD)
+            {
+                return build;
+            }
+        }
     }
     probe_llama(bin)
 }
 
 fn probe_llama(bin: &Path) -> u32 {
+    probe_build(bin).unwrap_or(0)
+}
+
+fn probe_build(bin: &Path) -> Result<u32, String> {
     let exe = bin.join(crate::paths::exe("llama-server"));
     if !exe.is_file() {
-        return 0;
+        return Err("找不到 llama-server，請檢查防毒隔離區，或重新執行安裝與修復。".into());
     }
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("--version").stdin(std::process::Stdio::null());
+    let end = Instant::now() + std::time::Duration::from_secs(12);
+    let build = probe_retries(|| probe_once(&exe, end), end)?;
+    if build >= LLAMA_MIN_BUILD {
+        let _ = std::fs::write(bin.join(LLAMA_BUILD_FILE), build.to_string());
+    }
+    Ok(build)
+}
+enum ProbeError {
+    Busy(String),
+    Stop(String),
+}
+fn probe_retries(mut attempt: impl FnMut() -> Result<u32, ProbeError>, end: Instant) -> Result<u32, String> {
+    for wait in [120, 360, 900, 0] {
+        let delay = std::time::Duration::from_millis(wait);
+        match attempt() {
+            Ok(n) => return Ok(n),
+            Err(ProbeError::Stop(msg)) => return Err(msg),
+            Err(ProbeError::Busy(why)) if wait == 0 || Instant::now() + delay >= end => {
+                return Err(format!(
+                    "llama-server 無法通過啟動檢查：{why}。請關閉正在使用的助手、檢查防毒隔離區，再按重試。已驗證的安裝包可重用。"
+                ))
+            }
+            Err(ProbeError::Busy(_)) => std::thread::sleep(delay),
+        }
+    }
+    unreachable!()
+}
+fn probe_once(exe: &Path, deadline: Instant) -> Result<u32, ProbeError> {
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(parent) = exe.parent() {
+        cmd.current_dir(parent);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    use std::process::Stdio;
-    let Ok(mut child) = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() else { return 0 };
-    let deadline = Instant::now() + std::time::Duration::from_secs(12);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(40)),
-            _ => { let _ = child.kill(); let _ = child.wait(); return 0; }
+    let mut child = cmd.spawn().map_err(|e| {
+        let why = format!("無法執行（{e}）");
+        if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) {
+            ProbeError::Busy(why)
+        } else {
+            ProbeError::Stop(format!("llama-server {why}，請確認檔案權限及相依元件。"))
         }
+    })?;
+    // Drain both pipes before waiting. GPU diagnostics can exceed the Windows pipe buffer.
+    fn reader(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = stream.by_ref().take(1024 * 1024).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+            String::from_utf8_lossy(&buf).into_owned()
+        })
     }
-    let Ok(out) = child.wait_with_output() else { return 0 };
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let b = parse_llama_build(&text);
-    // 只記夠新的：舊版每次都重問，使用者自己換了新的 llama-server 進來也認得到
-    if b >= LLAMA_MIN_BUILD {
-        let _ = std::fs::write(bin.join(LLAMA_BUILD_FILE), b.to_string());
+    let out = reader(child.stdout.take().unwrap());
+    let err = reader(child.stderr.take().unwrap());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(40)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let text = format!("{}\n{}", out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    let status = status.ok_or_else(|| ProbeError::Stop("llama-server 啟動逾時。請關閉正在使用的助手，再執行安裝與修復。".into()))?;
+    if !status.success() {
+        return Err(match status.code().map(|n| n as u32) {
+            Some(0xc0000135 | 0xc000007b | 0xc0000139) => {
+                ProbeError::Stop("llama-server 載入相依 DLL 失敗。請檢查 Visual C++ 執行階段與顯示卡驅動，再執行安裝與修復。".into())
+            }
+            _ => ProbeError::Busy(format!("程序提早結束（{status}）")),
+        });
     }
-    b
+    match parse_llama_build(&text) {
+        0 => Err(ProbeError::Busy("無法辨識版本".into())),
+        n => Ok(n),
+    }
 }
 
 /// 「version: 1.1.1-dev (build 13171, commit 88405c1af)」→ 13171；認不出來＝0
@@ -228,18 +306,13 @@ fn llama_files(variant: &str) -> &'static [(&'static str, u64)] {
 }
 /// 固定在 2026-10-21 查過大小的 commit（resolve/main 會跟著上游換檔，換了就大小對不上）
 const TAGGER: &str = "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/b25b82a03f7282e41aa2f257a52c7583b710bd1c/";
-const TAGGER_FILES: &[(&str, u64)] = &[
-    ("model.onnx", 1_260_435_999),
-    ("selected_tags.csv", 308_468),
+const TAGGER_FILES: &[(&str, u64, &str)] = &[
+    ("model.onnx", 1_260_435_999, "9e768793060c7939b277ccb382783e8670e8a042d29d77aa736be0c8cc898bfc"),
+    ("selected_tags.csv", 308_468, "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"),
 ];
 
-/// 反推模型齊全（大小對：下載到一半或下載成網頁都不算）
 fn tagger_ok(dir: &Path) -> bool {
-    TAGGER_FILES.iter().all(|(f, n)| {
-        std::fs::metadata(dir.join(f))
-            .map(|m| m.len() == *n)
-            .unwrap_or(false)
-    })
+    TAGGER_FILES.iter().all(|(f, n, sha)| integrity::candidate(&dir.join(f), *n, Some(sha)))
 }
 /// 影音工作台的工具（剪輯台 FableCut 要 Node.js；拆幀、接回影片、FableCut 快速匯出要 ffmpeg）。
 /// 大小是 2026-10-19 用 HEAD 查到的；解壓到 <資料>\data\tools\node、tools\ffmpeg（studio::find_node_in／find_ffmpeg_in 會找）
@@ -308,9 +381,9 @@ pub(crate) mod setup_sources;
 /// （代號, 名字, 說明, 要先有哪一包）。模型檔照路徑歸包（pack_of）；基本版＝BASIC_PACKS，完整版＝全部
 pub const PACKS: &[(&str, &str, &str, &str)] = &[
     ("anima", "Anima 動漫", "動漫生圖、圖生圖、局部重繪、構圖控制、放大，含 SnapRef v3 FP8 雙角色與畫風參考", ""),
-    ("qwen", "Qwen 2.1 編輯", "改圖、多圖參考、四視圖，也能畫寫實照片（官方 Qwen Image 2.1 Turbo）", ""),
+    ("qwen", "Qwen 2.1 編輯", "改圖、多圖參考、一鍵脫衣、四視圖，也能畫寫實照片（官方 Qwen Image 2.1 Turbo）", ""),
     ("qwen_pose", "Qwen 2.1 姿勢參考", "照人偶的姿勢畫（Fun ControlNet）", "qwen"),
-    ("moss", "MOSS 全能創作", "角色、場景、插畫與照片風格。支援指令改圖、多圖參考、構圖控制、精準排版與中英文文字", ""),
+    ("moss", "MOSS 改圖與排版 · SFT", "含 9B 編碼器、改圖、加速與構圖工具。需要指定多個人物或畫風請選「多人參考」。", ""),
     // 2026-11-06 使用者：「把模型默認支援 krea2」。ComfyUI 0.43 內建；VAE 跟 Anima 共用 qwen_image_vae
     ("krea2", "Krea 2 文生圖", "Krea 2 Turbo：寫實照片、插畫、各種畫風，8 步出圖，提示詞用完整句子（主模型 13.5GB＋文字編碼器 4.9GB，約 18.4GB；8GB 顯卡能跑）", ""),
     ("face", "修臉／修手", "生成後自動找出臉和手再重畫（SAM3.1）", ""),
@@ -329,21 +402,23 @@ pub const PACKS: &[(&str, &str, &str, &str)] = &[
     // 執行檔從官方 GitHub 下載（tela.rs）；模型放 models/tela/（ComfyUI 不會掃到），VAE 跟 H3 包共用（in_pack）
     ("tela", "Tela 高速影片引擎（選配）", "導演台「Tela · 本機 INT4」用：官方 Tela 引擎約 0.6GB＋10Eros v1 INT4 主模型 11.8GB＋INT4 文字編碼器 14.7GB＋VAE 3.4GB（裝過 H3 影片就共用），約 30GB；要 32GB 記憶體以上，8GB 顯卡能跑。下載即表示同意 MiniMax H3 社群授權與使用限制；Tela 是 BUSL-1.1，個人或年營收 100 萬美元以下免費", "studio"),
     // 2026-10-31 使用者：「把那幾個 LoRa 就我們剛剛下載的那個組合包…加進去新的安裝包裡面 讓人們可以用」
-    ("moss_v4", "MOSS Base · SnapRef v4", "Base INT8＋v4 FP8，含共用 9B 編碼器與 VAE。選 Base 模型就會自動使用；去背另選。", ""),
+    ("moss_v4", "多人與畫風參考 · MOSS v4", "MOSS Base INT8 ＋ SnapRef v4 FP8，最多 4 人、8 張參考卡。共用 9B 編碼器與 VAE。", ""),
+    ("tagger", "圖片轉標籤 · WD", "離線辨識圖片的英文標籤。與一般繪圖、多人參考無關。", ""),
     ("moss_cut", "MOSS 自動去背景", "isnetis 176 MB；受管 Python 補 onnxruntime，外部環境請自行安裝。透明圖不依賴自動去背。", ""),
     ("h3_hq", "H3 二次取樣放大權重", "與 SelfLift 共用約 691 MB；節點請在環境健檢的影片選配補裝。", ""),
     ("moss_4b", "MOSS 省記憶體文字編碼器（選配）", "Qwen3.5-4B＋投影轉接器（約 4.8GB）：生成頁「MOSS 文字編碼器」切 4B，比 9B 省記憶體，畫面會有點不一樣", ""),
     ("moss_loras", "MOSS LoRA 合集（選配）", "gordonz 整理的 MOSS-Image LoRA 合集（約 14GB）：畫風、照片風、臉模、滑桿、加速、去色帶、動漫轉寫實。每顆在 LoRA 選單都有中文備註", "moss"),
-    ("anima_loras", "Anima 常用 LoRA", "畫風、細節、光影、身材滑桿…（有些來自 Civitai，要 API key；連不上 Civitai 時大部分會改從繪匣的魔搭備份下載）", "anima"),
-    ("qwen_loras", "Qwen 2.1 常用 LoRA", "寫實風、加速、滑桿…（有些來自 Civitai，要 API key；連不上 Civitai 時大部分會改從繪匣的魔搭備份下載）", "qwen"),
+    ("anima_loras", "Anima 常用 LoRA", "畫風、細節、光影、身材滑桿…（部分檔案需 Civitai 登入或授權，沒有魔搭備援；可稍後再裝）", "anima"),
+    ("qwen_turbo_lora", "Qwen 2.1 加速 LoRA", "單獨安裝 Turbo LoRA，不需要 Civitai。", "qwen"),
+    ("qwen_loras", "Qwen 2.1 常用 LoRA", "寫實風、加速、滑桿…（部分檔案需 Civitai 登入或授權，沒有魔搭備援；可稍後再裝）", "qwen"),
     // 2026-11-22 MiniMax H3 Image：文字編碼器跟 H3 影片共用同一個檔（in_pack 也算進這包），裝過 H3 就只要再下約 13.7GB
     ("mmimage", "MiniMax H3 Image 圖片（選配）", "MiniMax H3 Image w4a8：文生圖、最多 16 張參考圖改圖，4～20 百萬畫素。主模型 12.5GB＋VAE 1.2GB＋文字編碼器 15.7GB（跟 H3 影片共用），約 29GB；要 32GB 記憶體以上，8GB 顯卡能跑", ""),
     ("mmimage_hq", "MiniMax H3 Image 高精度（選配）", "大顯卡用的 int8／bf16 主模型、int8 文字編碼器、官方 27B 提示詞擴寫器（約 106GB）。8GB 顯卡不用裝：生成頁選到哪個缺的檔會再問要不要單獨下載", "mmimage"),
 ];
 /// 「完整版」也不會自動勾的選配包（要自己勾）
-pub const OPTIONAL_PACKS: &[&str] = &["moss_v4", "moss_cut", "h3_hq", "pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
+pub const OPTIONAL_PACKS: &[&str] = &["tagger", "anima_loras", "qwen_loras", "qwen_turbo_lora", "moss_cut", "h3_hq", "pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"];
 /// 基本版：三種畫風的生圖功能都能用（models_basic.json 要跟這個一致，測試會檢查）
-pub const BASIC_PACKS: &[&str] = &["anima", "qwen", "qwen_pose", "moss", "face", "bg"];
+pub const BASIC_PACKS: &[&str] = &["anima", "qwen", "qwen_pose", "moss", "moss_v4", "face", "bg"];
 
 /// 模型檔（清單裡的相對路徑）屬於哪一包
 pub fn pack_of(rel: &str) -> &'static str {
@@ -355,6 +430,7 @@ pub fn pack_of(rel: &str) -> &'static str {
         "llm" if name.contains("35b") && !name.contains("qwen4") => "pe_35b",
         "llm" => "pe",
         "loras" if name == "snapref_v3_fp8.safetensors" => "anima",
+        "loras" if name == "qwen21/qwen_image_2.1_turbo_lora_avg_rank_178_bf16.safetensors" => "qwen_turbo_lora",
         "loras" if name.starts_with("qwen21/") => "qwen_loras",
         "loras" if name.starts_with("anima-turbo-lora") => "anima", // Anima 的官方加速 LoRA：Turbo 選單要用
         "loras" if name.starts_with("moss/moss_speed_dmd") => "moss", // MOSS 快速（gen.js MOSS_FAST）要的加速 LoRA
@@ -363,7 +439,6 @@ pub fn pack_of(rel: &str) -> &'static str {
         "diffusion_models" if name.starts_with("moss_image_base_") => "moss_v4",
         "onnx" if name == "isnetis.onnx" => "moss_cut",
         "latent_upscale_models" if name == crate::h3::UPSCALER => "h3_hq",
-        "snapref_moss" => "moss", // MOSS 多圖參考的 SnapRef-Moss 權重（graphs.rs SNAPREF_MOSS_ADAPTER）
         "loras" if name.starts_with("moss/moss-color-depth-control") => "moss", // MOSS 構圖控制（graphs.rs MOSS_CONTROL_LORA）
         "loras" if name.starts_with("moss/excellent-loras/") => "moss_loras",
         "moss_encoder_adapters" => "moss_4b",
@@ -406,8 +481,8 @@ const STARTERS: &[(&str, &str, &str, &str)] = &[
     ("lite_anima", "動漫插畫", "Anima Turbo · 角色、插畫與同人創作", ""),
     ("lite_krea", "寫實攝影", "Krea 2 Turbo · 人像、商品與風景", ""),
     ("lite_qwen", "改圖與多圖參考", "Qwen Image 2.1 Turbo · 依照指令編輯圖片", ""),
-    ("lite_moss4", "MOSS 全能創作 · 4B", "角色與場景創作、改圖、多圖參考、圖文排版，含加速與構圖工具", ""),
-    ("lite_moss9", "MOSS 全能創作 · 9B", "角色與場景創作、改圖、多圖參考、圖文排版，含加速與構圖工具", ""),
+    ("lite_moss4", "MOSS 改圖與排版 · SFT 4B", "依指令修改圖片、排入中英文，含加速與構圖工具", ""),
+    ("lite_moss9", "MOSS 改圖與排版 · SFT 9B", "依指令修改圖片、排入中英文，含加速與構圖工具", ""),
     ("lite_h3", "有聲短片", "H3 影片 · 含聲音，不含姿勢控制", ""),
     ("lite_h3image", "高解析度改圖", "H3 Image · 多圖合成與大尺寸圖片", ""),
 ];
@@ -421,11 +496,7 @@ fn starter_file(rel: &str, pack: &str) -> bool {
                 | "loras/anima-turbo-lora-v0.2.safetensors" | "loras/snapref_v3_fp8.safetensors"),
         "krea2" => vae || owner == "krea2",
         "lite_qwen" => matches!(owner,"qwen"|"qwen_pose"),
-        "lite_moss4" | "moss_4b" => {
-            owner == "moss_4b" || (owner == "moss" &&
-                (rel.starts_with("diffusion_models/") || rel.starts_with("vae/") ||
-                 rel.starts_with("loras/moss/moss_speed_dmd") || (pack != "moss_4b" && (rel.starts_with("snapref_moss/") || rel.starts_with("loras/moss/")))))
-        }
+        "lite_moss4" => owner == "moss_4b" || (owner == "moss" && !rel.starts_with("text_encoders/")),
         "lite_h3" => owner == "h3" && !rel.starts_with("model_patches/"),
         _ => false,
     }
@@ -490,7 +561,52 @@ fn leftovers(list: &[(&str, &str)], models: &Path, extra: &[crate::model_dirs::D
     out
 }
 
-/// 刪掉舊 LTX 檔 → (空出幾 bytes, 刪不掉的說明)
+/// 確認畫面與執行時都從已知舊檔清單建立同一份摘要；沿用連結的模型庫也核對實際位置。
+fn leftovers_view(which: &str, files: &[(PathBuf, u64)]) -> Value {
+    use sha2::{Digest, Sha256};
+    let snapshot = (|| -> Option<String> {
+        if files.is_empty() {
+            return None;
+        }
+        let mut h = Sha256::new();
+        h.update(which);
+        for (f, size) in files {
+            let meta = std::fs::symlink_metadata(f).ok()?;
+            if !meta.is_file() || meta.len() != *size {
+                return None;
+            }
+            for path in [f, &std::fs::canonicalize(f).ok()?] {
+                let raw = path.as_os_str().as_encoded_bytes();
+                h.update((raw.len() as u64).to_le_bytes());
+                h.update(raw);
+            }
+            h.update(size.to_le_bytes());
+            h.update(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_le_bytes());
+        }
+        Some(format!("{:x}", h.finalize()))
+    })();
+    json!({
+        "files": files.iter().map(|f| f.0.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "bytes": files.iter().map(|f| f.1).sum::<u64>(),
+        "snapshot": snapshot,
+    })
+}
+
+fn confirmed_cleanup(body: &Value, models: &Path, extra: &[crate::model_dirs::Dir]) -> Result<(u64, Vec<String>), String> {
+    let which = body["which"].as_str().unwrap_or_default();
+    let files = match which {
+        "9b" => leftovers(NINE_B_LEFTOVERS, models, extra),
+        "ltx" => ltx_leftovers(models, extra),
+        _ => return Err("請先選擇要清理的舊版檔案。".into()),
+    };
+    let current = leftovers_view(which, &files);
+    if body["confirmed"] != true || !current["snapshot"].is_string() || current["snapshot"] != body["snapshot"] {
+        return Err("檔案清單已變更或尚未確認，未刪除任何檔案。請重新檢查。".into());
+    }
+    Ok(remove_ltx(&files))
+}
+
+/// 使用者已確認的舊 LTX 或 9B 檔案 → (空出幾 bytes, 刪不掉的說明)
 fn remove_ltx(files: &[(PathBuf, u64)]) -> (u64, Vec<String>) {
     let (mut freed, mut fails) = (0, vec![]);
     for (f, size) in files {
@@ -547,11 +663,8 @@ pub(crate) fn dependency_elsewhere(models:&Path,data:&Path,rel:&str,size:u64)->b
     if let Some(root)=models.parent(){
         dirs.extend(crate::model_dirs::comfy_extra(root).into_iter().map(|d|crate::model_dirs::Dir{kind:d.kind,path:d.path,source:"comfy_yaml".into(),added:String::new()}));
     }
-    detect::aliases(models).get(rel).is_some_and(|p|p.is_file()) ||
+    detect::aliases(models).get(rel).is_some_and(|p|integrity::candidate(p, size, None)) ||
         crate::model_dirs::find(&dirs,kind,sub,Some(size)).is_some()
-}
-pub(crate) fn installed_version(models:&Path,rel:&str,size:u64)->bool{
-    detect::adopted_sizes(models).get(rel)==Some(&size)
 }
 pub(crate) fn startup_files(res:&Path,pack:&str)->Vec<String>{
     manifest(res,"full").into_iter().filter(|m|in_pack(&m.rel,pack)).map(|m|m.rel).collect()
@@ -573,28 +686,32 @@ pub(crate) fn feature_missing(res: &Path, models: &Path, data: &Path, id: &str) 
 fn pack_view(res: &Path, p: &Plan, extra: &[crate::model_dirs::Dir], variant: &str) -> Vec<Value> {
     let all = manifest(res, "full");
     let miss = missing_models(res, &p.models(), "full", extra);
-    let tools_ok = studio_tools(p).iter().all(|t| t.4);
     let llama_ok = p.llama_ok(variant);
-    let tela_ok = crate::tela::exe(&crate::tela::root(&p.data_root.join("data"))).is_file();
+    let alternative = choices::tela_default(p);
     PACKS
         .iter().chain(STARTERS)
         .map(|(id, label, desc, req)| {
             let mine: Vec<&ModelFile> = all.iter().filter(|m| in_pack(&m.rel, id)).collect();
             let gone: Vec<ModelFile> = miss.iter().filter(|m| in_pack(&m.rel, id)).cloned().collect();
-            // 工具（llama.cpp 約 1.3GB 解開後、Vulkan 版約 0.1GB；Node.js＋ffmpeg 約 0.6GB）也算進大小
-            let (tool_ok, tool_bytes) = match *id {
-                "pe" | "joy" | "pe_35b" => (llama_ok, if variant == "nvidia" { 1_300_000_000u64 } else { 130_000_000u64 }),
-                "studio" => (tools_ok, 600_000_000u64),
-                "tela" => (tela_ok, crate::tela::pinned().size),
-                _ => (true, 0),
-            };
+            let tools = choices::tools(p,variant,llama_ok,id);
+            let tool_total = |only_missing:bool| tools.iter().filter(|t|!only_missing||t["ready"]!=true)
+                .filter_map(|t|t["bytes"].as_u64()).sum::<u64>();
             let mut s = model_summary(&gone);
             s["parts"] = json!(gone.iter().filter(|m| m.url.is_some()).map(|m| (&m.rel, m.size)).collect::<Vec<_>>());
-            s["tool_bytes"] = json!(if tool_ok { 0 } else { tool_bytes });
-            s["bytes"] = json!(s["bytes"].as_u64().unwrap_or(0) + if tool_ok { 0 } else { tool_bytes });
+            s["tool_bytes"] = json!(tool_total(true));
+            s["bytes"] = json!(s["bytes"].as_u64().unwrap_or(0) + tool_total(true));
+            let nodes:Vec<_> = BUNDLED_NODES.iter().filter(|(key,_,_)|choices::required(key,id))
+                .filter(|(_,_,folder)|!p.comfyui().join("custom_nodes").join(folder).join("__init__.py").is_file())
+                .map(|(_,name,_)|name).collect();
             let mut row = json!({"id": id, "label": label, "desc": desc, "requires": req, "files": mine.len(),
-                   "total": mine.iter().map(|m| m.size).sum::<u64>() + tool_bytes,
-                   "tool": !matches!(*id, "pe" | "pe_35b" | "joy" | "studio" | "tela") || tool_ok, "optional": OPTIONAL_PACKS.contains(id), "missing": s});
+                   "assets":mine.iter().map(|m|(&m.rel,m.size)).collect::<Vec<_>>(),"nodes":nodes,
+                   "total": mine.iter().map(|m| m.size).sum::<u64>() + tool_total(false),
+                   "tool":tool_total(true)==0,"tools":tools,"optional": OPTIONAL_PACKS.contains(id), "missing": s});
+            if *id == "tela" {
+                if let Some(file)=gone.iter().find(|m| choices::standard_tela(&m.rel)) {
+                    row["alternative"]=json!(alternative.as_ref().map(|name|json!({"name":name,"rel":file.rel,"bytes":file.size})));
+                }
+            }
             if *id == "mmimage" { row["recipes"] = json!(capability::choices(&all, &miss)); }
             row
         })
@@ -636,7 +753,7 @@ fn check(res: &Path, p: &Plan, g: &gpu::GpuPlan) -> Value {
     let extra = crate::model_dirs::load(&p.data_root.join("data"));
     let ltx_left = ltx_leftovers(&p.models(), &extra);
     let nine_left = leftovers(NINE_B_LEFTOVERS, &p.models(), &extra);
-    let layout = comfy_layout_with(&p.comfy_dir, &p.opt);
+    let layout = comfy::effective_layout(&p.comfy_dir, &p.opt);
     let comfy = layout.is_some();
     let wf_src = res.join("extras").join("workflows");
     let wf_dst = p.comfyui().join("user").join("default").join("workflows");
@@ -670,7 +787,10 @@ fn check(res: &Path, p: &Plan, g: &gpu::GpuPlan) -> Value {
     )
     .map(|d| d.0);
     let variant = g.variant;
-    let version = comfy.then(|| comfy_version(&p.comfy_dir)).flatten();
+    let code = layout.as_ref().and_then(|l| l.main.parent());
+    let version = code.and_then(comfy::version_in);
+    let moss = code.map(|dir| comfy::moss_support_in(dir, layout.as_ref().is_some_and(|l| l.desktop)));
+    let can_upgrade = !p.opt.external && p.opt.python.is_empty() && comfy_upgradable(&p.comfy_dir);
     let has_python = layout.as_ref().is_some_and(|l| !l.python.as_os_str().is_empty());
     // PyTorch 的版本（cu130、cu126、rocm7.2.1…）。N 卡舊卡（GTX 10 系列以前）配到 CUDA 13 的 PyTorch：這份 ComfyUI 不支援這張卡
     let torch_build = layout.as_ref().and_then(|l| gpu::torch_build(&l.python));
@@ -687,19 +807,22 @@ fn check(res: &Path, p: &Plan, g: &gpu::GpuPlan) -> Value {
         "comfy": {"path": p.comfy_dir.to_string_lossy(), "ok": comfy, "version": version,
                   "old": comfy_too_old(version.as_deref()), "min_version": COMFY_MIN_VERSION,
                   "has_python": has_python, "external": p.opt.external, "legacy_conflict": legacy_conflict,
-                  "portable": layout.as_ref().map(|l| l.portable), "problem": comfy_problem_with(&p.comfy_dir, &p.opt),
+                  "desktop":layout.as_ref().is_some_and(|l|l.desktop), "portable": layout.as_ref().map(|l| l.portable), "problem": comfy_problem_with(&p.comfy_dir, &p.opt),
                   "torch": layout.as_ref().and_then(|l| gpu::torch_kind(&l.python)),
                   "backend": layout.as_ref().and_then(gpu::comfy_backend),
                   "zluda_exe": layout.as_ref().and_then(gpu::zluda_exe).is_some(),
                   "rocm10_have": layout.as_ref().map(|l| gpu::rocm10_devices(&l.python)).unwrap_or_default(),
                   "inner": (!comfy).then(|| inner_install(&p.comfy_dir)).flatten().map(|d| d.to_string_lossy().to_string()),
-                  // 這份 ComfyUI 跑不了 MOSS 的原因（能跑、安裝時會補好、或會下載新的 0.38.0＝null）：精靈的 MOSS 卡照這個警告
-                  "moss_problem": comfy.then(|| moss_support(&p.comfy_dir).problem()).flatten().filter(|_| !comfy_upgradable(&p.comfy_dir)),
-                  // 官方免安裝版比 COMFY_VERSION 舊：安裝與修復會升級（精靈 ComfyUI 卡顯示）
-                  "upgrade_to": comfy_upgradable(&p.comfy_dir).then_some(COMFY_VERSION),
+                  // 這份 ComfyUI 跑不了 MOSS 的原因（能跑、安裝時會補好、或會下載推薦版＝null）：精靈的 MOSS 卡照這個警告
+                  "moss_problem": moss.as_ref().and_then(MossSupport::problem),
+                  "moss_patch": moss == Some(MossSupport::Patchable),
+                  // 官方免安裝版比 COMFY_VERSION 舊：明選維護環境才升級（精靈 ComfyUI 卡顯示）
+                  "upgrade_to": can_upgrade.then_some(COMFY_VERSION),
                   "exists": p.comfy_dir.exists(), "free": free_comfy,
                   "download_size": if cfg!(windows) { comfy_package(variant, g.legacy).1 } else { LINUX_PYTHON.1 + 3_500_000_000 }},
         "variant": variant,
+        "tela_root": crate::tela::root(&p.data_root.join("data")),
+        "tela_free": crate::tela::root(&p.data_root.join("data")).ancestors().find(|a|a.exists()).and_then(maint::disk_usage).map(|d|d.0),
         "gpu": g.view(),
         "rocm10": {"need": rocm10_need, "devices": g.rocm10, "bytes": if g.rocm10.is_empty() { 0 } else { gpu::rocm10_bytes(&g.rocm10) }},
         "node": p.node().join("__init__.py").is_file(),
@@ -708,14 +831,15 @@ fn check(res: &Path, p: &Plan, g: &gpu::GpuPlan) -> Value {
         "studio_tools": studio_tools(p).iter().all(|t| t.4),
         "vcredist": vcredist_ok(),
         "workflows_missing": wf_missing,
+        "components": managed::preview(p, res),
         "loras_bundled": lora_bundled,
         "loras_missing": lora_missing,
         "models": {"basic": model_summary(&missing_models(res, &p.models(), "basic", &extra)),
                    "full": model_summary(&missing_models(res, &p.models(), "full", &extra))},
         "model_dirs": extra.len(),
         // 以前影片包留下的 LTX-2.3 檔：精靈提醒、使用者按了才刪（/api/setup/ltx_remove）
-        "ltx_leftovers": {"files": ltx_left.iter().map(|f| f.0.to_string_lossy().to_string()).collect::<Vec<_>>(), "bytes": ltx_left.iter().map(|f| f.1).sum::<u64>()},
-        "nine_b_leftovers": {"files": nine_left.iter().map(|f| f.0.to_string_lossy().to_string()).collect::<Vec<_>>(), "bytes": nine_left.iter().map(|f| f.1).sum::<u64>()},
+        "ltx_leftovers": leftovers_view("ltx", &ltx_left),
+        "nine_b_leftovers": leftovers_view("9b", &nine_left),
         "packs": pack_view(res, p, &extra, variant),
         "basic_packs": BASIC_PACKS,
     })
@@ -756,7 +880,7 @@ fn overlay(src: &Path, root: &Path, backup: &Path, backup_old: bool, keep: impl 
 
 mod comfy;
 pub(crate) mod versions;
-pub use comfy::{ComfyLayout, Config, MossSupport, PyOpt, auto_fix_rocm10, auto_upgrade_comfy, comfy_layout, comfy_layout_with, comfy_problem, comfy_too_old, comfy_upgradable, comfyui_dir, moss_support, upgrade_comfy_code};
+pub use comfy::{ComfyLayout, Config, MossSupport, PyOpt, auto_fix_rocm10, auto_upgrade_comfy, auto_upgrade_needed, comfy_layout, comfy_layout_with, comfy_problem, comfy_too_old, comfy_upgradable, comfyui_dir, moss_support, upgrade_comfy_code};
 use comfy::{comfy_install, comfy_problem_with, comfy_version, inner_install, uninstall_locations};
 mod sysenv;
 pub use sysenv::{SleepGuard, ram_total, run_and_wait, vcredist_ok, vcredist_version};
@@ -766,6 +890,10 @@ pub use detect::{merge_lora_notes, scan, set_updated, sync_bundled, updated};
 pub(crate) use detect::{fixed_drives, listed_file, lora_elsewhere, manifest_wants, missing_report, mmproj_source, sha256_file, skip_dir};
 use detect::{ModelFile, Plan, image_count, manifest, missing_models, studio_tools};
 mod download;
+pub(crate) mod integrity;
+mod choices;
+mod managed;
+pub(crate) mod repair;
 pub use download::Setup;
 mod install;
 mod acceleration;
@@ -799,6 +927,8 @@ mod export_anchor_tests {
         assert!(full.len() > 25); // 公開版拿掉收藏 LoRA 後約 33 個，私人版 80 多個
         let other: Vec<&str> = full.iter().map(|m| m.rel.as_str()).filter(|r| pack_of(r) == "other").collect();
         assert!(other.is_empty(), "沒歸包的檔：{other:?}");
+        assert!(!full.iter().any(|m| m.rel.starts_with("snapref_moss/") && m.rel.contains("pre1")));
+        assert!(packs_from(&json!({"packs":["moss_legacy"]})).is_err());
         let mut basic: Vec<String> = manifest(&res, "basic").into_iter().map(|m| m.rel).collect();
         let mut from_packs: Vec<String> = full.iter().filter(|m| BASIC_PACKS.contains(&pack_of(&m.rel))).map(|m| m.rel.clone()).collect();
         basic.sort();
@@ -807,6 +937,10 @@ mod export_anchor_tests {
         assert_eq!(packs_from(&json!({"models": "basic"})).unwrap(), BASIC_PACKS);
         assert!(packs_from(&json!({"models": "none"})).unwrap().is_empty());
         let full_packs = packs_from(&json!({"models": "full"})).unwrap();
+        for preset in [BASIC_PACKS.to_vec(),full_packs.iter().map(String::as_str).collect()] {
+            assert!(preset.contains(&"moss_v4"));
+            assert!(["moss_legacy","tagger","anima_loras","qwen_loras"].iter().all(|id|!preset.contains(id)));
+        }
         assert!(full_packs.len() == PACKS.len() - OPTIONAL_PACKS.len() + 1 && !full_packs.iter().any(|p| OPTIONAL_PACKS.contains(&p.as_str())));
         // 2026-10-30 有人回報「點 moss 快速提示找不到 MOSS 加速 LoRA」：MOSS 包（基本版也有）要帶 gen.js MOSS_FAST 找的那顆
         let speed = "loras/moss/moss_speed_dmd_lodestones.safetensors";
@@ -843,7 +977,7 @@ mod export_anchor_tests {
         assert!(bundle.iter().any(|m| m.rel == "loras/moss/Excellent-Loras/SFT伪影修复/moss_image_sft_banding_fix_L37-41_bf16.safetensors"));
         // 2026-10-30 LTX 退場：影片包（10Eros v1.5、gemma、LTX 放大）整個拿掉，舊網頁送來的 video 安靜略過
         assert_eq!(pack_of("loras/snapref_v3_fp8.safetensors"), "anima");
-        assert_eq!(OPTIONAL_PACKS, ["moss_v4","moss_cut","h3_hq","pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
+        assert_eq!(OPTIONAL_PACKS, ["tagger","anima_loras","qwen_loras","qwen_turbo_lora","moss_cut","h3_hq","pe_35b", "h3", "tela", "moss_4b", "moss_loras", "mmimage", "mmimage_hq", "joy"]);
         // MiniMax H3 Image：w4a8＋VAE 在基本包，共用的 nvfp4 文字編碼器兩包都算；H3 影片的檔不能被搶走
         let mm: Vec<&str> = full.iter().map(|m| m.rel.as_str()).filter(|r| in_pack(r, "mmimage")).collect();
         assert_eq!(mm.len(), 3, "{mm:?}");

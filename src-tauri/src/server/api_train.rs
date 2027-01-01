@@ -884,7 +884,7 @@ pub async fn caption(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Bo
         return Err(bad("影片素材只能用句子描述"));
     }
     if tags && !app.tagger.available() {
-        return Err(bad("反推模型還沒下載：到生成頁按一次「反推」會自動下載，裝好再回來打標"));
+        return Err(bad("反推模型不完整：到「安裝與修復」→「更多工具」選「圖片轉標籤」，裝好再回來打標"));
     }
     let cancel = job_begin(&id, "caption")?;
     let total = todo.len();
@@ -996,6 +996,27 @@ async fn sentence(app: &Shared, id: &str, path: &Path, file: &str, kind: &str, v
     };
     let _ = std::fs::remove_file(app.paths.input.join(&name));
     r.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches('"').to_string())
+}
+
+pub async fn ack_removed(State(app): State<Shared>, UrlPath(id): UrlPath<String>, Body(b): Body) -> ApiResult {
+    let p = load(&app, &id)?;
+    let pod = p["run"]["remote"]["pod"].as_str().ok_or_else(|| bad("這個專案沒有訓練機紀錄。"))?;
+    if job_kind(&id).is_some() {
+        return Err(bad("專案仍在執行，已保留訓練機紀錄。"));
+    }
+    app.agent.cloud.confirm_absent(pod, &b).await.map_err(bad)?;
+    update(&app, &id, |p| {
+        let jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.contains_key(&id) || p["run"]["remote"]["pod"].as_str() != Some(pod) {
+            return Err("專案已變更，未解除訓練機紀錄。".into());
+        }
+        let run = p["run"].as_object_mut().ok_or("讀不到訓練資料")?;
+        run.remove("remote");
+        run.insert("state".into(), json!("stopped"));
+        Ok(())
+    })
+    .await?;
+    ok(json!({"ok":true,"msg":"已解除本機訓練機紀錄。雲端計費狀態以 RunPod 控制台為準。"}))
 }
 
 pub async fn stop(State(app): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult {

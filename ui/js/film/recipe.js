@@ -1,3 +1,5 @@
+import { safeCheckpoint } from "../tela-catalog.js";
+import { addTelaMedia, controlProblem } from "./tela-media.js";
 import { compose } from "./beats.js";
 import { checkRefs, enabledRefs, motionCount, resolveMentions } from "./continuity.js";
 import { activePoses, beatsOf, checkPoses, windowPlan } from "./poses.js";
@@ -65,6 +67,11 @@ export function normalizeH3(raw) {
   if (!/^[a-z0-9_]{1,40}$/i.test(h.scheduler)) bad("排程器名稱無效");
   if (!Number.isFinite(h.cfg) || h.cfg < 0 || h.cfg > 100) bad("CFG 須為 0～100");
   if (typeof h.negative !== "string" || h.negative.length > 8000) bad("負向提示詞過長");
+  if (![undefined, "", "auto", "on", "off"].includes(h.split_encode)) bad("兩段式編碼模式無效");
+  if (![undefined, 0, 1, 2, 4, 8, 16, 32].includes(h.ff_chunks)) bad("切塊數無效");
+  if (h.count !== undefined && (!Number.isInteger(h.count) || h.count < 1 || h.count > 100)) bad("單鏡一次只能拍 1～100 支");
+  if (h.te != null && (typeof h.te !== "string" || h.te && (/[:\x00-\x1f]/.test(h.te) ||
+      h.te.split(/[\\/]/).some(part => !part || part === "." || part === "..")))) bad("文字編碼器檔名無效");
   for (const k of ["shift_video","shift_audio"]) if (h[k] !== null && !(h[k] >= 0.01 && h[k] <= 100)) bad("Shift 須為 0.01～100，留空照預設");
   if (!Array.isArray(h.disable) || !Array.isArray(h.overrides) || h.disable.length + h.overrides.length > 200) bad("節點調整格式無效");
   return h;
@@ -105,7 +112,7 @@ export function settings(s) {
   if (p.device !== null && !(Number.isInteger(p.device) && p.device >= 0 && p.device < 256)) throw Error("顯卡編號無效");
   if (!["fast","standard","high"].includes(p.quality) || !/^[a-z0-9_]{1,40}$/.test(p.sampler) ||
       [p.selflift,p.two_pass,p.speedup,p.spark,p.silent,p.warm].some(x=>typeof x!=="boolean") ||
-      typeof p.model!=="string" || (p.model && !/^[^\\/:*?"<>|]+\.safetensors$/i.test(p.model))) throw Error("鏡頭設定無效，請檢查引擎與底模");
+      typeof p.model!=="string" || (p.model && !safeCheckpoint(p.model))) throw Error("鏡頭設定無效，請檢查引擎與底模");
   return p;
 }
 /** 存檔用。自動預算不寫進去：舊版繪匣不認得 0，留空它會用自己的預設，作品才能兩邊開。 */
@@ -136,15 +143,17 @@ export function spectralBlock(s) {
   const pinned = activePoses(s.poses || []).some((x) => x.at !== null) || (s.last && plan.frames !== s.length);
   return pinned && !t.spectral_pins ? "釘格的圖" : "";
 }
-export function telaPlan(s, ticket, seed, first, motion) {
+export function telaPlan(s, ticket, seed, first, motion, stationModel="", precision="") {
   checkRefs(s);
   const p = settings(s), t = p.tune, poses = activePoses(checkPoses(s.poses || [], s.length));
   // 有釘格的圖排前面，參考圖接在後面，<Picture N> 依這個順序編號。
   const refs = [...poses.map((x) => x.file), ...enabledRefs(s)];
   const frames = telaFrames(s.length, s.motion), lead = s.motion ? motionCount : 0, tail = frames - lead !== s.length;
   const prompt = resolveMentions(compose(s), s, refs);
-  if (p.engine !== "tela" || motion.length !== (s.motion ? motionCount : 0) || (first && s.motion) || !s.prompt.trim())
-    throw Error("請檢查動作接續、首幀及提示詞");
+  if (p.engine !== "tela") throw Error("請先選擇 Tela 引擎");
+  if (!s.prompt.trim()) throw Error("請先填寫提示詞，說明這一鏡的動作和聲音");
+  if (first && s.motion) throw Error("首幀與動作接續請擇一使用");
+  if (motion.length !== (s.motion ? motionCount : 0)) throw Error("動作接續需要上一鏡最後 "+motionCount+" 格，請檢查來源");
   if (new TextEncoder().encode(prompt).length > 200000) throw Error("提示詞過長（最多 200000 位元組）");
   // 時間軸填的是成片格號；接續鏡頭實拍前 22 格是上一鏡的重疊，送出時往後挪。
   const pins = [...poses.map((x) => (x.at === null ? null : x.at + lead)), ...enabledRefs(s).map(() => null)];
@@ -172,10 +181,44 @@ export function telaPlan(s, ticket, seed, first, motion) {
   const extra = t.extra.filter((x) => !x.off).map((x) => [x.flag, x.value]);
   if (extra.length) tune.extra = extra;
   if (Object.keys(tune).length) req.tune = tune;
+  addTelaMedia(s,req);
+  if (!req.media && /<(Video|Audio) [0-9]+>/.test(req.prompt)) throw Error("影片或音訊標籤沒有對應素材");
+  const opts=new Map(extra);
+  const split = telaLayout(s).windows.length > 1;
+  const items = req.media?.items || [], has = role=>items.some(i=>i.role===role);
+  const videos=items.filter(i=>i.role==="video").length;
+  if (req.media?.facefix && (req.first || req.last || req.pins || opts.get("--remake")==="on"))
+    throw Error("集中修臉不能和首尾幀、釘格或 Viggle Remake 同時使用");
+  if (split && has("dub")) throw Error("原片補聲不能分窗，請縮短或調整每窗格數");
+  if (split && has("control")) throw Error("動作控制不能分窗，請縮短或調整每窗格數");
+  if (has("control")) {
+    const why=controlProblem(req.checkpoint||stationModel,t.quant,precision);
+    if (why) throw Error(why);
+    if (loras.some(l=>l.mode==="ref")) throw Error("動作控制不能同時使用參考壓縮 LoRA");
+  }
+  if (opts.get("--remake")==="on") {
+    const file=opts.get("--refmod");
+    if (videos!==1 || (!req.refs.some((_,i)=>req.pins?.[i]==null) && (!file||["off","none"].includes(file))))
+      throw Error("Viggle 改造需要一段原影片，以及一張未釘格的參考圖或角色 RefMod");
+  }
+  if (split && (t.cfg>1 || Number(opts.get("--keyframe-until"))>0)) throw Error("長片分窗不支援高 CFG 或提前退出釘幀引導");
+  if (split && /^(average|warmup)(:|$)/.test(t.window?.blend ?? autoWindow.blend) && /^(res_multistep|er_sde|dpmpp_)/.test(t.sampler))
+    throw Error("這個取樣器不支援平均或暖身接窗，請改用 pin 或 LCM");
+  if (!videos && opts.get("--ref-tokens")?.startsWith("pcrg")) throw Error("PCRG 只精簡參考影片。請加入一段參考影片，或把參考精簡切回預設");
+  if ((videos>1 || (split && videos)) && (has("ref_mask") || opts.get("--ref-tokens")?.startsWith("pcrg")))
+    throw Error("多段參考影片或分窗影片不可搭配參考遮罩與 PCRG 精簡");
+  if (loras.some(l=>l.mode==="fold") && /int4|w4a[48]|nvfp4/i.test(t.quant || precision || req.checkpoint?.split("/").at(-1) || ""))
+    throw Error("4 位元底模不支援合併 LoRA，請改成旁掛或自動");
+  if (opts.has("--guidance") && opts.get("--guidance")!=="off" && t.cfg<=1) throw Error("引導模式需要 CFG 大於 1 和負向提示詞");
+  if (opts.get("--step-cache")==="liteca" && p.steps<10) throw Error("LiteCA 需要至少 10 步的確定性取樣");
+  if (opts.get("--ref-tokens")?.startsWith("codec") && !loras.some(l=>l.mode==="ref")) throw Error("Codec 參考壓縮需要 ref 模式的 CodecOPSD LoRA");
+  if (opts.has("--latent-upscaler") && opts.has("--upscaler")) throw Error("請一次只用一種放大方法");
+  if (opts.has("--step-cache") && t.spectral && t.spectral!=="off") throw Error("步驟快取和 Spectral 請分開使用");
   return req;
 }
 export function snapshotRecipe(s,request,prev) {
   const {prompt,first,last,character,scene,prop,propOff,aliases,slate,characterOff,sceneOff,seed,link,motion,motionNative,length,setup,legacyRefs,legacyOff,beats,poses}=s;
-  return structuredClone({version:1,shot:{prompt,first,last,character,scene,prop,propOff,aliases,slate,characterOff,sceneOff,seed,link,motion,motionNative,length,setup,legacyRefs,legacyOff,beats,poses},
+  return structuredClone({version:1,shot:{prompt,first,last,character,scene,prop,propOff,aliases,slate,characterOff,sceneOff,seed,link,motion,motionNative,length,setup,legacyRefs,legacyOff,beats,poses,
+    ...(s.telaMedia ? {telaMedia:s.telaMedia} : {}), ...(s.moreRefs ? {moreRefs:s.moreRefs} : {}), ...(s.h3Board ? {h3Board:s.h3Board} : {})},
     source:link&&prev?{id:prev.id,in:prev.in,out:prev.out}:null,request});
 }

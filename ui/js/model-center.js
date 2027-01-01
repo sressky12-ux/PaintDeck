@@ -1,6 +1,8 @@
 import { $, api, el, toast } from "./util.js";
 import { app } from "./state.js";
 
+import { mountModelShelf } from "./model-shelf.js";
+let shelf;
 const url = "/api/models/center";
 const btn = (text, fn, css = "") => el("button", { class: "akey sm " + css, type: "button", onclick: fn }, text);
 const sum = rows => rows.reduce((n,r) => n + r.size, 0);
@@ -39,8 +41,8 @@ function annotate() {
   }
 }
 
-function init() {
-  host = $("#modelCenter");
+function init(refreshImages) {
+  host = el("div",{class:"mc-files"});
   search = el("input",{ type:"search", placeholder:"搜尋名稱、路徑、版本…", "aria-label":"搜尋模型", oninput:draw });
   const pick = (name, options) => el("select", {"aria-label":name,onchange:draw},
     options.map(([value,label])=>el("option",{value},label)));
@@ -53,8 +55,9 @@ function init() {
   status = el("div",{role:"status",class:"mc-status"});
   list = el("div",{class:"mc-list"});
   scan = btn("比對重複檔案", scanDuplicates);
-  host.replaceChildren(el("div",{class:"mc-head"},el("h2",{},"模型管理"), scan, btn("重新整理",show)),
+  host.replaceChildren(el("div",{class:"mc-head"},el("h3",{},"檔案管理"), scan, btn("重新整理",readFiles)),
     stats,tabs,el("div",{class:"mc-tools"},search,kind,flags,sort),bar,list,status);
+  shelf = mountModelShelf($("#modelCenter"),host,readFiles,refreshImages);
 }
 
 function setPage(key) {
@@ -137,8 +140,11 @@ async function task(label,fn){
   try {await fn();} catch(e){status.textContent=e.message;toast(e.message,"err");}
   finally{loading=false;host.inert=false;}
 }
-export function show(){
-  if(!host)init();
+export function show(refreshImages,section){
+  if(!host)init(refreshImages);
+  return shelf.show(section);
+}
+function readFiles(){
   return task("正在讀取模型清單…",()=>reload());
 }
 

@@ -13,6 +13,17 @@ python -I -X utf8 tools/test_windows_update.py --scratch "<隔離測試目錄>"
 python -I -X utf8 tools/pack_windows.py --trial --legacy "<前版傳統 NSIS>" --output "<新試玩包目錄>"
 ```
 
+### 公開來源與安裝程式分開驗收
+
+若在開發工作樹，先使用下方指令。目的地必須是工作樹以外、尚未存在的新目錄。只建立候選來源，不會提交、發布或使用簽章金鑰。
+
+```powershell
+python -I -B -X utf8 tools/test_public_export.py
+python -I -B -X utf8 tools/export_public.py "<新目錄>" --with-vendor
+```
+
+切換到匯出的目錄，執行 `python -I -B -X utf8 tools/check_distribution.py`、前端與後端測試。公開來源清單 `tools/public_inventory.json` 會核對檔名、內容及引用；上線前重新檢查。缺檔、額外資源或切分區段有變更時，回開發樹審核，不要在匯出目錄補檔、手改清單或只切換頻道。取得的原始碼若已是公開候選，直接從核對清單開始即可。
+
 私版保留手動安裝。公開版打包必須來自已審核的公開匯出樹，並由發版環境提供 TAURI_SIGNING_PRIVATE_KEY 或 TAURI_SIGNING_PRIVATE_KEY_PATH 及 TAURI_SIGNING_PRIVATE_KEY_PASSWORD。不可輸出金鑰值。舊版用的安裝檔和新版索引分別簽章，均綁定完整版本。
 
 ```powershell

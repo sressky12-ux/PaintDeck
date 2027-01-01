@@ -8,6 +8,8 @@ import { current } from "./i18n.js";
 const dict = new Map();   // 對照表：原字串 → 中文；查過沒有的記 ""，不重查（兩個實例共用）
 const AI_MAX = 400;
 const ai = new Map(store.get("zhAi", []));  // AI 翻過的：英文 → 中文（存 localStorage，留最近 400 筆；兩個實例共用）
+let brainProfiles = null;  // 懶載入 /api/llm 的 profiles（不影響預設與單元測試）
+let brainLoading = null;
 let def = null;  // 預設實例（正向提示詞框），舊的 init／refresh 包著它
 
 const norm = (s) => s.trim().split(/\s+/).join(" ");
@@ -16,7 +18,9 @@ const CJK = /[㐀-鿿]/;
 // 建一個實例：textarea＝提示詞框、panel＝對照面板、toggle＝底列按鈕、storeKey＝開關存 localStorage 的 key
 // 回傳的物件上有 refresh()（提示詞變動時叫）跟內部狀態；面板內容變動自己會聽 textarea 的 input
 export function create(textarea, panel, toggle, storeKey = "promptZh") {
-  const self = { ta: textarea, box: panel, btn: toggle, on: false, preferred: null, units: [], busy: null };
+  const brainKey = storeKey + "Brain";
+  const savedBrain = store.get(brainKey, "");
+  const self = { ta: textarea, box: panel, btn: toggle, on: false, preferred: null, units: [], busy: null, brain: typeof savedBrain === "string" ? savedBrain : "", brainKey };
   const refresh = debounce(() => { if (self.on) update(self); }, 250);
   self.refresh = refresh;
   if (current() === "en") { self.btn.hidden = true; }
@@ -129,16 +133,64 @@ async function update(self) {
   render(self);
 }
 
+async function loadBrainProfiles(sel, self) {
+  if (!brainProfiles && !brainLoading) {
+    brainLoading = api("/api/llm").then((r) => {
+      brainProfiles = Array.isArray(r?.profiles) ? r.profiles : [];
+    }).catch(() => {
+      brainProfiles = [];
+    }).finally(() => { brainLoading = null; });
+  }
+  if (brainLoading) await brainLoading;
+  if (!sel || !brainProfiles?.length) return;
+  fillBrainOptions(sel, self.brain);
+}
+
+function brainOptions(want) {
+  const opts = [
+    ["", "預設模型"],
+    ["35b", "本機 35B"],
+    ["9b", "本機 9B"],
+    ["cloud", "雲端"],
+    ...(brainProfiles || []).map((p) => [`api:${p.id}`, `API：${p.name}${p.ready ? "" : "（沒填好）"}`]),
+  ];
+  if (want && !opts.some(([v]) => v === want)) opts.push([want, want]);
+  return opts.map(([v, label]) => el("option", { value: v, ...(v === (want || "") ? { selected: true } : {}) }, label));
+}
+
+function fillBrainOptions(sel, want) {
+  sel.replaceChildren(...brainOptions(want));
+  sel.value = want || "";
+}
+
+function brainSelect(self) {
+  const sel = el("select", {
+    class: "pzh-brain sm",
+    "aria-label": "AI 翻句子用哪顆模型",
+    title: "指定這次翻句子使用的模型（若 API 頁「中英對照」路由已固定連線，後端會以路由為準）",
+    onfocus: () => loadBrainProfiles(sel, self),
+    onchange: () => {
+      self.brain = sel.value || "";
+      store.set(self.brainKey, self.brain);
+    },
+  }, ...brainOptions(self.brain));
+  sel.value = self.brain || "";
+  return sel;
+}
+
 function render(self) {
   const need = [...new Set(self.units.flatMap((u) => u.need))];
   const done = self.units.filter((u) => u.zh !== null).length;
+  const ctrl = self.busy
+    ? el("span", { class: "pzh-busy" }, "AI 翻譯中…（第一次要等模型載入）", el("button", { type: "button", class: "pzh-btn", onclick: () => stop(self) }, "停止"))
+    : need.length
+      ? el("span", { class: "row gap wrap" },
+          brainSelect(self),
+          el("button", { type: "button", class: "pzh-btn", title: "對照表查不到的句子、片語，交給 AI 翻譯（翻過的會記住）", onclick: () => translate(self) }, `AI 翻句子（${need.length} 段）`))
+      : null;
   const head = el("div", { class: "pzh-head" },
     el("span", {}, self.units.length ? `已對照 ${done}／${self.units.length} 段` : "提示詞是空的"),
-    self.busy
-      ? el("span", { class: "pzh-busy" }, "AI 翻譯中…（第一次要等模型載入）", el("button", { type: "button", class: "pzh-btn", onclick: () => stop(self) }, "停止"))
-      : need.length
-        ? el("button", { type: "button", class: "pzh-btn", title: "對照表查不到的句子、片語，交給 AI 改寫用的本機模型翻（翻過的會記住）", onclick: () => translate(self) }, `AI 翻句子（${need.length} 段）`)
-        : null);
+    ctrl);
   const body = el("div", { class: "pzh-body" }, self.units.map((u) => {
     const zh = u.zh === null ? el("i", { class: "miss" }, u.kind === "sent" ? "（對照表翻不了，按「AI 翻句子」）" : "？") : u.zh ? el("i", {}, u.zh) : null;
     const pick = () => { self.ta.focus(); self.ta.setSelectionRange(u.a, u.b); };
@@ -157,7 +209,9 @@ async function translate(self) {
   render(self);
   try {
     for (const batch of batches(need)) {
-      const r = await api("/api/pe/translate", { json: { texts: batch, rid }, timeout: 0 });
+      const payload = { texts: batch, rid };
+      if (self.brain) payload.brain = self.brain;
+      const r = await api("/api/pe/translate", { json: payload, timeout: 0 });
       if (self.busy !== rid) return;
       batch.forEach((t, i) => { if (r.zh?.[i]) { ai.delete(t); ai.set(t, r.zh[i]); } });
       store.set("zhAi", [...ai].slice(-AI_MAX));

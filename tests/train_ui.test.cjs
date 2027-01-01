@@ -357,3 +357,27 @@ test('AMD 9070 本機訓練：不誤判顯存可以、隱藏安裝器、顯示 W
   assert.equal(storage.trainRemoteUrl, 'http://127.0.0.1:8000');
   assert.equal(rendered, 1);
 });
+
+test('對照表組裝：預設不帶 epochs 與 baseline，自訂時正確過濾與擋超量', () => {
+  const ctx2 = vm.createContext({});
+  vm.runInContext(
+    ['export function parseCompareStrengths(', 'export function buildCompareBody('].map(grab).join('\n') +
+    '\nthis.P = { parseCompareStrengths, buildCompareBody };',
+    ctx2,
+  );
+  const { parseCompareStrengths, buildCompareBody } = ctx2.P;
+  assert.deepEqual(Array.from(parseCompareStrengths('0.6, 0.8 1.0, 0.8, 9, 0.01, 1.2, 1.4, 1.6')), [0.6, 0.8, 1, 1.2, 1.4]);
+  const def = buildCompareBody([1, 2, 3], { excludedEpochs: [], strengthsText: '0.6, 0.8, 1.0', baseline: true }, { seed: 1 });
+  assert.equal(def.error, '');
+  assert.equal(def.total, 10);
+  assert.equal('epochs' in def.body, false);
+  assert.equal('baseline' in def.body, false);
+  const custom = buildCompareBody([1, 2, 3, 4], { excludedEpochs: [1, 3], strengthsText: '0.5, 0.9', baseline: false }, { seed: 1 });
+  assert.equal(custom.error, '');
+  assert.equal(custom.total, 4);
+  assert.deepEqual(Array.from(custom.body.epochs), [2, 4]);
+  assert.deepEqual(Array.from(custom.body.strengths), [0.5, 0.9]);
+  assert.equal(custom.body.baseline, false);
+  const many = buildCompareBody(Array.from({ length: 13 }, (_, i) => i + 1), { excludedEpochs: [], strengthsText: '0.4, 0.6, 0.8, 1.0, 1.2', baseline: true }, {});
+  assert.match(many.error, /超過上限 60 張/);
+});

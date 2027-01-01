@@ -16,6 +16,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import make_update_manifest
+import check_distribution
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src-tauri"
@@ -34,11 +35,16 @@ def check_film_payload(payload):
                  "tela-comfyui/__init__.py", "tela-comfyui/tela_nodes.py", "tela-comfyui/LICENSE"):
         check((payload / "resources/extras" / item).is_file(), "Missing Tela node: " + item)
     ui = payload / "ui"
+    for item in sorted(check_distribution.REQUIRED):
+        if item.startswith(("ui/","resources/")):
+            check((payload/item).is_file(),"Missing packaged feature: "+item)
     for old in ("director", "shotsheet", "h3", "h3chain", "videostage"):
         check(not (ui / "js" / (old + ".js")).exists(), "Obsolete film interface: " + old)
     for name in ("film.html", "css/film.css", "js/film/main.js", "js/film/shoot.js", "js/film/tracks.js", "js/film/finish.js", "js/film/directing.js", "js/film/retakes.js", "js/film/workspace.js", "css/workspace.css", "css/director.css", "js/film/multitrack.js",
                  "js/film/track-view.js", "js/film/track-math.js", "js/film/track-media.js", "css/track-view.css", "js/film/recipe.js",
                  "js/film/beats.js", "js/film/local.js", "js/film/project.js", "js/film/archive.js", "js/film/tela-setup.js",
+                 "js/film/pair-view.js", "js/film/tela-workflow.js", "js/film/tela-media.js", "js/film/tela-media-ui.js",
+                 "js/film/tela-comfy.js", "js/film/film-levels.js", "js/film/generation.js", "css/film-generate.css",
                  "js/film/poses.js", "js/film/pose-desk.js", "js/film/tela-options.js", "js/film/h3-options.js", "js/film/quality.js", "js/film/film-check.js", "js/film/enlarge.js", "css/pose-desk.css", "css/film-check.css",
                  "js/gallery/grid.js", "js/gallery/cull.js", "js/gallery/survey.js", "js/gallery/sidebar.js", "js/gallery/inspector.js",
                  "posewear/canvas.js", "posewear/compare.js", "posewear/board-export.js", "posewear/studio-styles.webp"):
@@ -196,6 +202,8 @@ def main():
     channel="private" if args.trial else "public"
     check(f'pub const CHANNEL: &str = "{channel}";' in (SRC/"src/updater.rs").read_text("utf-8")
           and cfg["bundle"]["createUpdaterArtifacts"] is (not args.trial), "Channel mismatch")
+    if not args.trial:
+        check_distribution.verify_public(ROOT)
     check(args.trial or (not args.built and args.notes_file and args.notes_file.is_file()), "Public builds require fresh binaries and notes")
     app_id="PaintDeckPrivate" if args.trial else "PaintDeck"
     out=args.output.resolve()

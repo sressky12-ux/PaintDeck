@@ -367,8 +367,19 @@ class Models(Case):
     def put(self, folder, name, keys=()):
         path = self.root / folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        head = json.dumps({k: {} for k in keys}).encode()
-        path.write_bytes(struct.pack("<Q", len(head)) + head)
+        data = {}
+        if "diffusion_models" in folder and not keys:
+            keys = ("audio_patch_proj.weight", "video_patch_proj.weight", "condition_proj.weight",
+                    "final_layer.video_out.weight", "blocks.0.attn.qkv_proj.weight")
+        if name == engine.DEFAULT:
+            data["__metadata__"] = {"format": "tela_w4a4_v1"}
+        if name.startswith("relayvsr"):
+            data["__metadata__"] = {"format": "relayvsr-wan-x2-v1"}
+        width = 1 if "int8" in name else 2
+        for i, k in enumerate(keys):
+            data[k] = {"shape": [1], "dtype": "I8" if width == 1 else "BF16", "data_offsets": [width*i,width*(i+1)]}
+        head = json.dumps(data).encode()
+        path.write_bytes(struct.pack("<Q", len(head)) + head + bytes(len(keys)*width))
         return path
 
     def menu(self, node, name):
@@ -379,8 +390,8 @@ class Models(Case):
         self.put("tela/diffusion_models", "other-int8.safetensors")
         self.assertEqual(self.menu("PDTelaLocal4070", "checkpoint")["default"], "other-int8.safetensors")
         self.assertEqual(engine.checkpoints(), ["other-int8.safetensors"])
-        h3 = ("x.audio_patch_proj.weight", "x.video_patch_proj.weight")
-        self.put("diffusion_models/h3", "mine.safetensors", h3)
+        self.put("diffusion_models/h3", "mine.safetensors")
+        self.put("diffusion_models/h3", "partial.safetensors", ("audio_patch_proj.weight","video_patch_proj.weight"))
         self.put("diffusion_models", "picture.safetensors", ("x.weight",))
         self.put("tela/diffusion_models", engine.DEFAULT)
         folder_paths.filename_list_cache.clear()
@@ -398,11 +409,28 @@ class Models(Case):
                                     "--start-free", "--idle-unload-seconds", "30", "--offline"])
         self.assertEqual((env["TELA_MODELS"], env["COMFYUI_MODELS"]), (str(self.root / "tela"), str(self.root)))
 
-    def test_every_server_choice(self):
+    def test_renamed_nested_and_broken_checkpoints(self):
+        file = self.put("tela/diffusion_models/int4", "雨夜.safetensors")
+        rel = "int4/雨夜.safetensors"
+        self.assertIn(rel, engine.checkpoints())
+        args, _ = engine.plan(rel)
+        self.assertIn(str(file), args)
+        self.assertFalse(any(x.startswith("dit=") for x in args))
+        file.write_bytes(file.read_bytes()[:-1])
+        self.assertNotIn(rel, engine.installed())
+        with self.assertRaisesRegex(ValueError, "H3"):
+            engine.plan(rel)
+        for bad in ("a/../ok.safetensors", "/test.safetensors", "D:/x.safetensors", "-flag.safetensors"):
+            self.assertIsNone(engine.find("diffusion_models", bad))
         self.put("tela/diffusion_models", engine.DEFAULT)
+        with self.assertRaisesRegex(ValueError, "4 位元"):
+            engine.plan(engine.DEFAULT, dit="int8")
+
+    def test_every_server_choice(self):
+        self.put("tela/diffusion_models", "raw.safetensors")
         self.put("text_encoders", "mine.safetensors")
         self.put("vae", "video_fp16.safetensors")
-        args, _ = engine.plan(engine.DEFAULT, "9500", "mine.safetensors", "video_fp16.safetensors", "bf16", idle=0,
+        args, _ = engine.plan("raw.safetensors", "9500", "mine.safetensors", "video_fp16.safetensors", "bf16", idle=0,
                               extra="# device=1\nram-budget=24gb\n--quant attn=fp8\nallow-local-paths")
         line = " ".join(args)
         for part in ("--quant dit=bf16", "--quant text=auto", "--quant vae-video-dec=fp16", "--vram-budget 9500mb", "--idle-unload-seconds 0",
@@ -453,6 +481,49 @@ class Universal(unittest.TestCase):
             for _, src, out, dst, slot, _ in graph["links"]:
                 self.assertLess(out, len(byid[src]["outputs"]))
                 self.assertLess(slot, len(byid[dst]["inputs"]))
+
+
+class InputClipTests(unittest.TestCase):
+    def test_name_and_root(self):
+        self.assertEqual(nodes.InputClip.define_schema().node_id, "PDTelaInputClip")
+        with tempfile.TemporaryDirectory() as home, patch.object(nodes.folder_paths, "get_input_directory", return_value=home):
+            src=Path(home)/"h3_abc1_full.mp4"
+            src.write_bytes(b"test")
+            self.assertEqual(Path(nodes.InputClip.execute(src.name).args[0]), src)
+            for bad in ("../"+src.name, str(src), "http://invalid/h3_a.mp4", "file:/h3_a.mp4",
+                        "h3_m.mp4", "h3_aaaaa.png", "h3_abc1_full.mp4:abc", "h3_a_t13.mp4"):
+                with self.assertRaises(ValueError):
+                    nodes.InputClip.execute(bad)
+            src.write_bytes(b"")
+            with self.assertRaises(ValueError):
+                nodes.InputClip.execute(src.name)
+
+
+class ReleaseAfterRender(unittest.TestCase):
+    def test_schema_and_off(self):
+        node=nodes.ReleaseLocal
+        self.assertTrue(node.define_schema().is_output_node)
+        self.assertIn("保留",node.execute({}, "clip.mp4", False).args[0])
+
+    def test_release_only_the_exact_local_child(self):
+        from unittest.mock import Mock
+        child=Mock()
+        child.poll.return_value=None
+        graph={"1":{"class_type":"PDTelaLocal4070","inputs":{}},
+               "3":{"class_type":"TelaVideoRender","inputs":{"server":["1",0]}},
+               "7":{"class_type":"PDTelaReleaseLocal","inputs":{"server":["1",0],"after_video":["3",0]}}}
+        local={"server_url":"http://127.0.0.1:9019"}
+        with patch.dict(nodes.engine._services,{"owned":(child,9019)},clear=True):
+            release=nodes.engine.release_rendered
+            self.assertFalse(release({"server_url":"http://127.0.0.1:9020"},graph,"7"))
+            self.assertFalse(release(local,{**graph,"2":{"class_type":"PDTelaLocal4070"}},"7"))
+            self.assertFalse(release(local,{**graph,"2":{"class_type":"Other","inputs":{"server":["1",0]}}},"7"))
+            self.assertFalse(release(local,graph,"5"))
+            self.assertFalse(release(local,{**graph,"3":{"class_type":"SomethingElse"}},"7"))
+            child.terminate.assert_not_called()
+            self.assertTrue(release(local,graph,"7"))
+            child.terminate.assert_called_once()
+            self.assertFalse(release(local,graph,"7"))
 
 
 if __name__ == "__main__":

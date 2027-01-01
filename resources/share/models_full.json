@@ -555,6 +555,7 @@
   {
     "path": "upscale_models/RealESRGAN_x4plus_anime_6B.pth",
     "size": 17938799,
+    "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
     "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
     "note": null
   },
@@ -606,13 +607,6 @@
     "sha256": "453284ed07ca4ffc3e7f51ab1f141d8f08c8cd5e4341fdc74f65a292c209bec8",
     "url": "https://huggingface.co/0ppxnhximxr/snapref-v3/resolve/b956e7786a0fe55ce3f02178dcb75015c2369932/snapref_v3_fp8.safetensors",
     "note": "Anima SnapRef v3 FP8，雙角色與角色／畫風混合。授權見 https://huggingface.co/0ppxnhximxr/snapref-v3"
-  },
-  {
-    "path": "snapref_moss/snapref_moss_v1_pre1_fp8.safetensors",
-    "size": 188261888,
-    "sha256": "b16bf3e9b7770bcb98caa2cfc5b565465b92d30857f518d9071ed923803baf80",
-    "url": "https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1/resolve/563b3cce68fe53d17fb869cfb37ce471a77cb044/snapref_moss_v1_pre1_fp8.safetensors",
-    "note": "MOSS 角色參考（SnapRef-Moss PRE1 fp8，Apache-2.0；多圖參考選 MOSS 時用）"
   },
   {
     "path": "loras/moss/moss_edit_chinoll.safetensors",
@@ -696,7 +690,7 @@
     "size": 2296635360,
     "sha256": "9c645c0a308c8af361efd43b409710f6f8fec0db297c29503e141a84991fed0c",
     "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/912b6e38b2092ec4d2e86d24183e0d59ea059d48/model_patches/minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
-    "note": "H3 動作控制（深度、骨架、線稿照著拍；預演台送 H3 也用這個）"
+    "note": "H3 動作控制（用深度、骨架或線稿引導動作）"
   },
   {
     "path": "diffusion_models/minimax_h3_image_pruned_w4a8.safetensors",

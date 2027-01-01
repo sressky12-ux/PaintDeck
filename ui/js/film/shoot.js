@@ -6,9 +6,12 @@ import {
   sampleTail,
   sampleChanges,
   roles,
+  roleImages,
+  setRoleImages,
   enabledRefs,
 } from "./continuity.js";
-import { localRequest, filmJob, startShot } from "./local.js";
+import { localRequest, filmJobs, startShot } from "./local.js";
+import { boardItems, castSheet, checkCast } from "./h3-board.js";
 import { fps, id, clipFor, comfyMax, fromLegacy, draft } from "./project.js";
 import { graphPanel } from "./workspace.js";
 import * as db from "./storage.js";
@@ -17,6 +20,10 @@ import { settings, snapshotRecipe, spectralBlock, storedSetup, telaFrames, telaL
 import { fitPoses, spreadPoses } from "./poses.js";
 import { mountPoseDesk } from "./pose-desk.js";
 import { mountH3Options } from "./h3-options.js";
+import { comfyShot } from "./tela-comfy.js";
+import { mountShotTools, receipt } from "./tela-workflow.js";
+import { castWithSound } from "./tela-media.js";
+import { mountTelaMedia } from "./tela-media-ui.js";
 import { mountTelaOptions } from "./tela-options.js";
 import { showTela } from "./tela-setup.js";
 import { convertCut } from "./legacy.js";
@@ -165,6 +172,12 @@ export function createFilmShoot(ctx) {
     const cfg = settings(s),
       tela = cfg.engine === "tela";
     $("labSummary").textContent = (!tela && cfg.h3Model) || "";
+    $("genShotModel").onclick = () => $("openLab").click();
+    if(!tela){
+      $("genModelName").textContent=cfg.h3Model||"自動選擇 H3";
+      $("genModelState").textContent="ComfyUI · 變更底模";
+      $("genShotModel").dataset.alert="false";
+    }
     for (const [name, k] of Object.entries(configFields)) {
       const el = $(name);
       if (el.type === "checkbox") el.checked = cfg[k];
@@ -174,7 +187,7 @@ export function createFilmShoot(ctx) {
     const mounted = cfg.loras.filter((l) => !l.off).length;
     const loraTag = mounted ? " · " + mounted + " LoRA" : "";
     $("recipeLabel").textContent =
-      (tela ? "Tela · " + cfg.size : "H3 · " + { fast: "快速", standard: "標準", high: "細緻" }[cfg.quality]) +
+      (tela ? "Tela · " + cfg.size + " · " + cfg.tune.sampler : "H3 · " + { fast: "快速", standard: "標準", high: "細緻" }[cfg.quality]) +
       loraTag;
     paintLoraList(s, cfg.loras, tela);
     $("runChain").hidden = !s.job?.chainLocal;
@@ -185,8 +198,10 @@ export function createFilmShoot(ctx) {
     $("sampler").title = cfg.selflift ? "SelfLift 缺件時使用的取樣器" : "";
     $("motionSizeLabel").hidden = tela || !s.motion;
     $("motionNote").hidden = tela || !s.motion;
+    mediaDesk.paint(s);
+    shotTools.paint(s);
     if (tela) options.paint(s, cfg);
-    else h3Options.paint(cfg);
+    else {options.hide();h3Options.paint(cfg);}
     options.paintPresets();
     const poses = s.poses?.length || 0;
     $("poseOpen").textContent = "姿勢時間軸 · " + (poses ? poses + " 張" : "未使用");
@@ -223,6 +238,7 @@ export function createFilmShoot(ctx) {
 
   function setSetup(s, k, v) {
     const old = settings(s);
+    if (k === "silent" && old.engine === "tela" && !locked(s)) s.prompt = castWithSound(s, v);
     s.setup = storedSetup({ ...old, [k]: v });
     const cfg = settings(s);
     if (k !== "engine" || cfg.engine === old.engine || s.asset) return;
@@ -246,12 +262,24 @@ export function createFilmShoot(ctx) {
   }
 
   const options = mountTelaOptions({
-    shot, change, notify: tell, setSetup, locked,
+    shot, change, notify: tell, setSetup, locked, assets:()=>mediaDesk.assets(),
     resize: (n) => change(() => { telaFrames(n, shot().motion); resizeShot(shot(), n); }),
   });
 
   const h3Options = mountH3Options({ shot, change, setSetup });
+  const mediaDesk = mountTelaMedia({shot,change,notify,locked,resizeShot});
 
+  async function uploadPoses(files) {
+    const names = [];
+      for (const f of files) {
+        notify("上傳姿勢圖 " + (names.length + 1) + " / " + files.length);
+        const r = await api("/api/h3/media", { json: { file_name: f.name, data_b64: await fileB64(f) }, timeout: 300000 });
+        if (r.kind !== "image" || !r.name) throw Error("未取得姿勢圖");
+        names.push(r.name);
+      }
+      return names;
+    }
+  const shotTools=mountShotTools({shot,change,resizeShot,notify,locked,upload:uploadPoses,assets:mediaDesk.assets});
   const opened = new Set();
   const poseDesk = mountPoseDesk($("poseDesk"), {
     fps, shot, change, notify, locked,
@@ -261,16 +289,7 @@ export function createFilmShoot(ctx) {
       const shift = (n) => Math.max(0, Math.min(s.length, n - lead));
       return { ...p, windows: p.windows.map((w) => ({ start: shift(w.start), end: shift(w.end) })) };
     },
-    async upload(files) {
-      const names = [];
-      for (const f of files) {
-        notify("上傳姿勢圖 " + (names.length + 1) + " / " + files.length);
-        const r = await api("/api/h3/media", { json: { file_name: f.name, data_b64: await fileB64(f) }, timeout: 300000 });
-        if (r.kind !== "image" || !r.name) throw Error("未取得姿勢圖");
-        names.push(r.name);
-      }
-      return names;
-    },
+    upload: uploadPoses,
     clear: () => change(() => { delete shot().poses; }),
   });
   $("poseOpen").onclick = () => {
@@ -331,13 +350,15 @@ export function createFilmShoot(ctx) {
 
   function watchTela(s) {
     const ref = s.job,
-      el = $("telaProgress");
+      el = $("telaProgress"),
+      pv = $("telaPreview");
     if (watching !== ref) $("draftActions").hidden = true;
     const pending = ref?.tela && !s.assets?.some((a) => a.recipe?.request?.ticket === ref.ticket);
     if (!pending) {
       clearTimeout(watchTimer);
       watching = null;
       el.hidden = true;
+      if (pv) pv.hidden = true;
       $("draftActions").hidden = true;
       return;
     }
@@ -352,7 +373,20 @@ export function createFilmShoot(ctx) {
           const url = "/api/film/jobs/" + encodeURIComponent(ref.ticket);
           const r = await api(url, { cache: "no-store" });
           if (watching !== ref) return;
-          el.textContent = r.error || r.phase;
+          el.textContent = r.error || r.phase + (r.preview && r.preview_steps ? ` · 預覽 ${r.preview_step ?? 0}/${r.preview_steps}` : "");
+          if (pv) {
+            if (r.running && r.preview) {
+              const nextSrc = url + "/preview?s=" + encodeURIComponent(r.preview_seq ?? Date.now());
+              if (pv.dataset.src !== nextSrc) {
+                pv.dataset.src = nextSrc;
+                pv.src = nextSrc;
+              }
+              pv.hidden = false;
+            } else {
+              pv.hidden = true;
+              delete pv.dataset.src;
+            }
+          }
           $("stopShoot").hidden = !r.running;
           $("draftActions").hidden = !r.draft && !r.error;
           $("draftWatch").hidden = !r.draft || !!ref.recipe?.upscale;
@@ -372,7 +406,9 @@ export function createFilmShoot(ctx) {
             }
           };
           if (!r.running) {
+            if (pv) pv.hidden = true;
             if (r.done) {
+              if(ref.recipe && r.done && !ref.recipe.upscale)ref.recipe.timing={...r.timing,ms:Number(r.total_ms)||null};
               advisor.record(ref, r);
               collect(s, ref);
             }
@@ -445,6 +481,7 @@ export function createFilmShoot(ctx) {
       recipe = structuredClone(from.recipe || snapshotRecipe(s, {}, null)),
       cfg = settings(s);
     recipe.request.ticket = ticket;
+    delete recipe.timing;
     recipe.upscale = { from: from.id, scale, ...(detail === null ? {} : { detail }) };
     const task = { local: true, tela: true, enhanced: true, ticket, recipe, started: Date.now() };
     change(() => (s.job = task));
@@ -502,7 +539,7 @@ export function createFilmShoot(ctx) {
     }
     check();
     const ticket = id(),
-      request = telaPlan(s, ticket, seed, first, motion);
+      request = telaPlan(s, ticket, seed, first, motion, $("telaModel").dataset.stationModel,$("telaModel").dataset.precision);
     if (request.loras) request.loras = request.loras.filter((l) => l.strength !== 0);
     const order = await advisor.order(request, cfg);
     if (!order) return;
@@ -546,7 +583,7 @@ export function createFilmShoot(ctx) {
       if (s.motion && (!prev || prev.out - prev.in < 22)) throw Error("請確認上一鏡有 22 格");
       if (cfg.engine === "tela") {
         const info = await api(endpoint);
-        data = { ...info, request: telaPlan(s, "預覽", s.seed ?? "隨機", first, motion) };
+        data = { ...info, request: telaPlan(s, "預覽", s.seed ?? "隨機", first, motion, info.default) };
       } else {
         const caps = (await api("/api/h3/info")).local;
         const chain = draft(ctx.getProject(), ctx.getFocusIndex(), true);
@@ -577,7 +614,8 @@ export function createFilmShoot(ctx) {
       poses ? ["姿勢圖", poses + " 張 · 釘格", "poseOpen"] : ["參考素材", enabledRefs(state).length + " 張", "continuity"],
       ["分時提示", (state.beats || []).filter((b) => b.enabled).length + " 段", "cues"],
       ["接續方式", poses ? "姿勢長鏡" : state.motion ? "22 格動作" : state.link ? "尾格" : state.first ? "首幀" : "獨立", "link"],
-      ["引擎", !q.h3_mode ? "Tela · " + q.size + (/int8/i.test(q.checkpoint || "") ? " · INT8" : "") + (q.silent ? " · 無聲" : "") : "ComfyUI · " + (q.size || q.quality || "fast"), "recipeLabel"],
+      ...(q.media ? [["影音素材", q.media.items.map(i=>i.role).join("、")+" · "+q.media.sound, "telaBoard"]] : []),
+      ["引擎", !q.h3_mode ? "Tela · " + q.size + (q.tune?.quant ? " · "+q.tune.quant.toUpperCase() : /int8/i.test(q.checkpoint || "") ? " · INT8" : "") + (q.silent ? " · 無聲" : "") : "ComfyUI · " + (q.size || q.quality || "fast"), "recipeLabel"],
       ["取樣", q.two_pass ? "首段 " + q.steps + " 步 ＋ 高畫質二次取樣" : q.steps + " 步 · " + (!q.h3_mode ? (q.tune?.sampler || "lcm").toUpperCase() : q.selflift ? "SelfLift" : q.sampler), "sampleSteps"],
       ["LoRA", q.loras?.length || 0 ? q.loras.length + " 顆" : "無", "loraPick"],
       ["時間軸", state.length + " 格", "seconds"],
@@ -589,7 +627,12 @@ export function createFilmShoot(ctx) {
         button.disabled = !live;
         button.onclick = () => {
           $("planDialog").close();
-          const el = $(field);
+          const generating = document.body.classList.contains("generating");
+          const el = $(generating && field === "continuity" ? "genRoles" : generating && field === "recipeLabel" ? "engine" : field);
+          if (generating) {
+            const pane = el.closest("#genOptions > div");
+            if (pane) document.querySelector('#genTabs [data-page="' + pane.id + '"]').click();
+          }
           if (el.closest("details")) el.closest("details").open = true;
           if (field === "cues") el.click();
           else if (field === "seconds" && cfg.engine === "tela") $("totalFrames").focus();
@@ -601,6 +644,9 @@ export function createFilmShoot(ctx) {
         return button;
       }),
     );
+    const timing=receipt(stored?.timing);
+    $("telaReceipt").hidden=!timing;
+    $("telaReceipt").textContent=(live?"上次實拍":"本版實拍")+" · "+timing;
     $("planText").textContent = (live ? "拍攝預覽" : "此版送出紀錄") + "\n" + JSON.stringify(data, null, 2) +
       (live && stored ? "\n\n上次送出紀錄\n" + JSON.stringify(stored, null, 2) : "");
     graphPanel(data, api, live && cfg.engine === "comfy" ? {
@@ -609,6 +655,27 @@ export function createFilmShoot(ctx) {
       overrides: cfg.h3.overrides,
       save: (patch) => change(() => setSetup(s, "h3", { ...settings(s).h3, ...patch })),
     } : null);
+    const exportBox=$("telaGraphBox"),exportButton=$("telaGraphSave"),note=$("telaGraphNote");
+    exportBox.hidden=!(live && cfg.engine==="tela");
+    exportButton.onclick=null;
+    exportButton.disabled=true;
+    if(!exportBox.hidden){
+      try{
+        if(cfg.device!=null)throw Error("指定顯卡無法寫進工作流，請使用系統預設");
+        const inventory={...data,loraNames:loraCatalog?.tela?loraCatalog.all:null};
+        const graph=comfyShot(data.request,inventory);
+        note.textContent="使用繪匣本機啟動節點和 Tela 官方拍攝節點。把 JSON 拖入同機 ComfyUI，確認欄位後執行。檔案含提示詞與素材檔名，不含素材和權重；換電腦需另備。影片需新版繪匣節點、單檔至多 64 MiB。由 SaveVideo 再編碼，檔案不會逐位元相同。";
+        exportButton.disabled=false;
+        exportButton.onclick=()=>{
+          const output=$("releaseNode").checked ? comfyShot(data.request,inventory,true) : graph;
+          const file=new Blob([JSON.stringify(output,null,2)],{type:"application/json"});
+          const a=document.createElement("a");
+          a.href=URL.createObjectURL(file);
+          a.download="PaintDeck-Tela-"+data.request.seed+".json";
+          a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+        };
+      }catch(e){note.textContent=e.message}
+    }
     $("planDialog").showModal();
   });
 
@@ -638,21 +705,28 @@ export function createFilmShoot(ctx) {
         throw Error("鏡頭或拍攝設定已變更，請重新開拍");
     };
     const caps = (await api("/api/h3/info")).local;
+    const sheet = castSheet(s);
+    if (sheet?.refmod) {
+      const [status, assets] = await Promise.all([api("/api/refmod/status"), api("/api/lib")]);
+      checkCast(s, status, assets);
+    }
     check();
     if (!caps.online) throw Error("本機 ComfyUI 沒有連線");
-    if (s.motion && caps.split_encode && caps.ref_latents === false && enabledRefs(s).length)
-      throw Error("多圖參考缺少 AnimaH3AddRefLatents，請先安裝或關閉參考");
-    if (!caps.split_encode && !confirm("缺少兩階段節點，繼續可能會用完記憶體。仍要開拍？")) return;
+    const h = settings(s).h3;
+    if (!caps.split_encode && h.split_encode !== "off" && !confirm("缺少兩階段節點，繼續可能會用完記憶體。仍要開拍？")) return;
     const motion = [],
       secs = chain.segments[0].secs;
     const description =
       "使用本機顯卡拍攝 " +
+      (h.count > 1 ? h.count + " 支，每支 " : "") +
       secs +
       " 秒，參考圖 " +
       enabledRefs(s).length +
       " 張，種子 " +
       (s.seed ?? "隨機") +
-      "。完成後會保留在本機圖庫。";
+      "。" + (boardItems(s).length ? "素材板 " + boardItems(s).length + " 件。" : "") +
+      (sheet ? "固定角色：" + sheet.cast.map(c => c.name + (sheet.refmod && c.refmod ? "（鎖臉）" : "")).join("、") + "。" : "") +
+      "完成後會保留在本機圖庫。";
     if (s.link && !s.first) {
       const prev = clips()[ctx.getFocusIndex() - 1];
       if (!prev || key(prev) !== s.link || !source(prev).asset)
@@ -680,7 +754,7 @@ export function createFilmShoot(ctx) {
     check();
     const ticket = id(),
       body = localRequest(chain, caps, ticket, true, s, motion);
-    change(() => (s.job = { local: true, ticket, recipe: snapshotRecipe(s, body.params, clips()[ctx.getFocusIndex() - 1]) }));
+    change(() => (s.job = { local: true, ticket, ...(body.count > 1 ? { count: body.count } : {}), recipe: snapshotRecipe(s, body.params, clips()[ctx.getFocusIndex() - 1]) }));
     await ctx.getQueue();
     if (ctx.getDirty() || s !== shot() || s.job?.ticket !== ticket) throw Error("專案未存妥或鏡頭已變更，未開拍");
     const r = await startShot(api, body, (update) => {
@@ -706,9 +780,11 @@ export function createFilmShoot(ctx) {
     if (job.enhanced) await api("/api/film/jobs/" + job.ticket, { method: "DELETE" });
     else if (job.tela) await api(telaPath(job), { method: "DELETE" });
     else if (job.ticket) {
-      const row = await filmJob(api, job);
-      if (row && ["queued", "running"].includes(row.status)) await api("/api/cancel", { json: { job: row.id } });
-      else if (!row && job.task) await api("/api/h3/stop", { json: { task: job.task } });
+      const rows = await filmJobs(api, job);
+      const active = rows.filter(row => ["queued", "running"].includes(row.status));
+      if (active.length) {
+        for (const row of active) await api("/api/cancel", { json: { job: row.id } });
+      } else if (!rows.length && job.task) await api("/api/h3/stop", { json: { task: job.task } });
       else throw Error("目前沒有可停止的拍攝");
     } else await api("/api/h3/chain/stop", { json: { id: job.id } });
     notify("已送出停止請求");
@@ -851,7 +927,8 @@ export function createFilmShoot(ctx) {
             if (shot() !== s || r.kind !== "image") throw Error("鏡頭已切換或素材無效");
             poster(r.name);
             change(() => {
-              s[role] = r.name;
+              if (Object.hasOwn(roles, role)) setRoleImages(s, role, [r.name, ...roleImages(s, role).slice(1)]);
+              else s[role] = r.name;
               if (role === "first") {
                 s.link = null;
                 s.motion = false;

@@ -186,7 +186,7 @@ pub async fn render(State(app): State<Shared>, mut form: Multipart) -> ApiResult
             ("content-type", "video/mp4"),
             ("x-paintdeck-sharpen", if p.clips.iter().any(|c| c.sharpen != 0) { "on" } else { "off" }),
             ("x-paintdeck-frames", render.total.to_string().as_str()),
-            ("x-paintdeck-film", "tracks,subtitles,grade"),
+            ("x-paintdeck-film", "tracks,subtitles,grade,seam"),
             ("content-length", &size.to_string()),
         ],
         Body::from_stream(stream),

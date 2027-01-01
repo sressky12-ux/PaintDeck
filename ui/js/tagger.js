@@ -99,7 +99,12 @@ async function run() {
     resetOff();
     render();
   } catch (e) {
-    if (my === runSeq) $("#tgResult").textContent = e.message;
+    if (my !== runSeq) return;
+    const result=$("#tgResult");
+    result.textContent=e.message;
+    if(/反推模型|selected_tags|model\.onnx/.test(e.message||""))
+      result.append(" ",el("a",{class:"akey sm go",href:"/setup#models/tagger"},"安裝或檢查 WD 標籤"));
+
   }
 }
 

@@ -56,6 +56,7 @@ export async function manifest(p, height, read) {
     return ids.get(key);
   }
   const plan = { height, clips: [], layers: [] };
+  if (p.seamMs && p.clips.length > 1) plan.seam_ms=p.seamMs;
   for (const c of p.clips) {
     const entry = {
       file: await file(p.shots.find((s) => s.id === c.id).asset),
@@ -109,10 +110,11 @@ export async function renderMP4(project, height, read, signal) {
     throw Error("伺服器未確認套用銳化，請更新繪匣或關閉銳化後再匯出");
   const features = (r.headers.get("x-paintdeck-film") || "").split(",");
   for (const [need, used] of [
+    ["seam", plan.seam_ms],
     ["tracks", plan.tracks],
     ["subtitles", plan.subtitles],
     ["grade", plan.clips.some((c) => c.grade)],
   ])
-    if (used && !features.includes(need)) throw Error("伺服器版本過舊，未套用多軌、字幕或調色，請更新繪匣");
+    if (used && !features.includes(need)) throw Error(need==="seam"?"伺服器尚未支援剪點淡化，請更新或關閉後再匯出":"伺服器版本過舊，未套用多軌、字幕或調色，請更新繪匣");
   return r.blob();
 }

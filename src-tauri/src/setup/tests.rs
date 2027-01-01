@@ -2,13 +2,13 @@ use super::*;
 #[cfg(windows)]
 use super::comfy::{desktop_apps, desktop_main_in, inner_install, layout_with, nested_installs};
 use super::sysenv::{AWAKE, lite_view};
-use super::detect::{LEGACY_NOTES, adopted_sizes, aliases, call_with_timeout, each_until, model_label, rel_path, remember_adopted, remember_alias, same_lora_elsewhere};
+use super::detect::{LEGACY_NOTES, aliases, call_with_timeout, each_until, model_label, rel_path, remember_alias, same_lora_elsewhere};
 #[cfg(windows)]
 use super::detect::{WALKING, find_installs_in};
 use super::download::{bytes_overall, changed_msg, human_bytes, manual_hint, sha_mismatch_msg, speed_push, wrong_size_msg};
 use super::install::pip_error;
 #[cfg(windows)]
-use super::install::{UNPACK_NAME, is_drive_root, unpack_dir_in};
+use super::install::{is_drive_root, unpack_dir_in};
 use super::api::{cpu_after, plan_from};
 
 /// Linux 的擺法（2026-11-07）：精靈自己組的（外層 python/bin/python3＋ComfyUI）、git clone＋venv、
@@ -191,27 +191,31 @@ fn sync_bundled_updates_installed_parts() {
     write(res.join("comfy_moss").join("說明.txt"), "readme");
     write(res.join(COMIC_NODES).join("__init__.py"), "# comic nodes
 ");
-    let done = sync_bundled(&port, &d.join("res"));
-    assert_eq!(done.len(), 6, "{done:?}");
-    assert_eq!(read(code.join("custom_nodes").join(COMIC_NODES).join("__init__.py")), "# comic nodes
-");
-    // MOSS 小節點：沒裝過也放（不像 AI 改寫節點要先裝過）
-    assert_eq!(read(code.join("custom_nodes").join(MOSS_NODES).join("__init__.py")), "# moss nodes
-");
-    assert_eq!(read(node.join("pe_core.py")), "# new node\n");
+    // 舊站自訂內容、未安裝的節點/LoRA/工作流、Comfy 核心不得在開站被更動。
+    assert!(sync_bundled(&port, &d.join("res")).is_empty());
+    assert_eq!(read(node.join("pe_core.py")), "# old node\n");
+    assert_eq!(read(wf.join("a.json")), "{\"old\":1}");
+    assert!(!wf.join("b.json").exists());
+    assert!(!code.join("custom_nodes").join(COMIC_NODES).exists());
+    assert!(!code.join("custom_nodes").join(MOSS_NODES).exists());
+    assert!(!code.join("models/loras/l.safetensors").exists());
+    assert_eq!(moss_support(&port),MossSupport::Patchable);
+    let backup=port.join("backup");
+    let (_,_,protected)=managed::sync(&code,&res.join(NODE),&node,&backup,true,&Default::default()).unwrap();
+    assert_eq!(protected,1);
+    assert_eq!(read(node.join("pe_core.py")), "# old node\n");
     assert_eq!(read(node.join("__init__.py")), "# init\n");
     assert_eq!(read(node.join("bin").join("llama-server.exe")), "exe");
     assert!(!node.join("__pycache__").exists());
-    assert_eq!(read(wf.join("a.json")), "{\"new\":1}");
-    assert_eq!(read(wf.join("b.json")), "{\"b\":1}");
-    assert_eq!(read(code.join("models").join("loras").join("l.safetensors")), "lora");
-    assert!(read(code.join("comfy_extras").join("nodes_moss_image.py")).contains("TextEncodeMOSSImageEdit"));
-    assert!(!code.join("說明.txt").exists());
-    assert_eq!(moss_support(&port), MossSupport::Ready);
-    // 舊檔有備份
-    let bak: Vec<PathBuf> = files_under(&port.join("待刪除"));
-    let has = |s: &str| bak.iter().any(|p| p.to_string_lossy().replace('\\', "/").ends_with(s));
-    assert!(has("custom_nodes/anima_prompt_enhancer/pe_core.py") && has("user/default/workflows/a.json") && has("comfy_extras/nodes_moss_image.py"), "{bak:?}");
+    // 更新經過確認的原版檔，保留修改檔；已備份舊版。
+    write(res.join(NODE).join("__init__.py"), "# new init\n");
+    assert_eq!(sync_bundled(&port, &d.join("res")),["AI 改寫節點"]);
+    assert_eq!(read(node.join("__init__.py")), "# new init\n");
+    assert_eq!(read(node.join("pe_core.py")), "# old node\n");
+    assert!(files_under(&port.join("待刪除")).iter().any(|p|p.ends_with("__init__.py")));
+    write(node.join("__init__.py"), "# local\n");
+    assert!(sync_bundled(&port,&d.join("res")).is_empty());
+    assert_eq!(read(node.join("__init__.py")), "# local\n");
     // 再開一次站：都一樣了，什麼都不做
     assert!(sync_bundled(&port, &d.join("res")).is_empty());
     // 沒裝過 AI 改寫節點：不主動裝
@@ -254,6 +258,8 @@ fn comfy_upgradable_only_old_portable_git() {
     write(code.join("comfyui_version.py"), "__version__ = \"0.43.0\"\n");
     assert!(comfy_upgradable(&port), "舊安裝缺 H3 圖片支援");
     write(code.join("comfyui_version.py"), "__version__ = \"0.46.2\"\n");
+    assert!(comfy_upgradable(&port), "原本 0.46 系列可由精靈更新");
+    write(code.join("comfyui_version.py"), "__version__ = \"99.0.0\"\n");
     assert!(!comfy_upgradable(&port), "比較新的不降版");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -626,7 +632,7 @@ fn bundled_nodes_install_in_empty_root(){
 fn starter_manifests() {
     let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
     let files = manifest(&res, "full");
-    for (id, count) in [("lite_anima",11), ("lite_krea",3), ("lite_qwen",4), ("lite_moss4",9), ("lite_moss9",8), ("moss_v4",4), ("moss_cut",1), ("h3_hq",1), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
+    for (id, count) in [("lite_anima",11), ("lite_krea",3), ("lite_qwen",4), ("lite_moss4",8), ("lite_moss9",7), ("moss_4b",2), ("moss_v4",4), ("moss_cut",1), ("h3_hq",1), ("lite_h3",4), ("lite_h3image",3), ("joy",2)] {
         assert_eq!(packs_from(&json!({"packs":[id]})).unwrap(), [id]);
         let picked: Vec<_> = files.iter().filter(|m| in_pack(&m.rel,id)).collect();
         assert_eq!(picked.len(), count, "{id}");
@@ -635,6 +641,7 @@ fn starter_manifests() {
     for pack in ["moss","lite_moss4","lite_moss9"] {
         assert!(in_pack("geometry_estimation/depth_anything_3_mono_large.safetensors",pack));
         assert!(!in_pack("snapref_moss/snapref_moss_v4_fp8.safetensors",pack));
+        assert!(!in_pack("snapref_moss/snapref_moss_v1_pre1_fp8.safetensors",pack));
     }
     for rel in ["snapref_moss/snapref_moss_v4_fp8.safetensors","diffusion_models/moss_image_base_int8_convrot.safetensors","vae/flux2-vae.safetensors","text_encoders/qwen3.5_9b_w4a8_gptq.safetensors"] {
         assert!(in_pack(rel,"moss_v4"));
@@ -655,9 +662,7 @@ fn manifest_pins_and_hashes() {
             if u.contains("civitai.com") {
                 assert!(civ.is_match(u), "沒指定 fileId：{u}");
             }
-            if !u.contains("github.com") {
-                assert!(m.sha256.is_some(), "沒有 SHA256：{}", m.rel);
-            }
+            assert!(m.sha256.is_some(), "沒有 SHA256：{}", m.rel);
         }
     }
     // 2026-12-12 起預設改 Qwen4 35B（9B 退場、清單沒有它的看圖檔了）；Qwen4 的看圖檔在 HF 上叫 mmproj-F16.gguf，存檔時用清單裡的名字
@@ -679,9 +684,9 @@ fn manifest_pins_and_hashes() {
     assert!(sha_mismatch_msg(Path::new(r"D:\m\x.gguf"), "https://huggingface.co/x").contains("huggingface.co"));
 }
 
-/// 照來源新版下載的模型：記下新版大小後，大小跟清單不同也算「有」（不會每次都被當成缺檔重下）；大小都不對的還是缺
+/// 升級前曾接受過的新大小不能代替新清單的指紋。
 #[test]
-fn adopted_newer_version_counts_as_installed() {
+fn old_adoption_record_cannot_bypass_manifest() {
     let res = crate::paths::default_res();
     // 拿清單裡最小的檔來測（測試要寫一個差不多大的假檔）；公開版沒有收藏 LoRA，不能指定 ZodaPlus
     let zoda = manifest(&res, "full").into_iter().filter(|m| m.size > 10_000).min_by_key(|m| m.size).expect("清單有檔");
@@ -692,11 +697,9 @@ fn adopted_newer_version_counts_as_installed() {
     std::fs::write(&f, vec![0u8; newer as usize]).unwrap();
     let missing = |m: &Path| missing_models(&res, m, "full", &[]).iter().any(|x| x.rel == zoda.rel);
     assert!(missing(&models), "大小跟清單不同、又沒記過新版：缺");
-    remember_adopted(&models, &zoda.rel, newer, "https://civitai.com/api/download/models/3201207?fileId=1").unwrap();
-    remember_adopted(&models, "loras/other.safetensors", 1, "u").unwrap();
-    assert_eq!(adopted_sizes(&models).get(&zoda.rel), Some(&newer));
-    assert_eq!(adopted_sizes(&models).len(), 2, "記第二個檔不能蓋掉第一個");
-    assert!(!missing(&models), "記過新版：算有");
+    std::fs::write(models.join("anima_model_versions.json"),
+        json!({(&zoda.rel):{"size":newer}}).to_string()).unwrap();
+    assert!(missing(&models), "舊紀錄不能放行不同大小的模型");
     std::fs::write(&f, vec![0u8; 10]).unwrap();
     assert!(missing(&models), "兩個大小都不對：缺");
     let _ = std::fs::remove_dir_all(&models);
@@ -922,26 +925,31 @@ fn unpack_dir_is_short() {
     assert!(is_drive_root(Path::new(r"D:\")) && is_drive_root(Path::new("c:/")));
     assert!(!is_drive_root(Path::new(r"D:\a")) && !is_drive_root(Path::new(r"\\srv\share\")));
     assert_eq!(Path::new(r"D:\AnimaStudio\ComfyUI_windows_portable").ancestors().last(), Some(Path::new(r"D:\")));
-    let base = std::env::temp_dir().join(format!("anima_unpack_test_{}", std::process::id()));
-    let (root, parent) = (base.join("root"), base.join("很長很長的資料夾名字").join("再一層"));
+    let base = tempfile::tempdir().unwrap();
+    let (root, parent) = (base.path().join("root"), base.path().join("很長很長的資料夾名字").join("再一層"));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&parent).unwrap();
-    // 有磁碟根目錄：用它底下的短名字
-    let u = unpack_dir_in(Some(&root), &parent);
-    assert_eq!(u, root.join(UNPACK_NAME));
-    assert!(u.is_dir() && u.to_string_lossy().len() < parent.join("ComfyUI_windows_portable").to_string_lossy().len());
-    // 沒有（網路路徑）：放旁邊
-    let u = unpack_dir_in(None, &parent);
-    assert_eq!(u, parent.join(UNPACK_NAME));
-    // 根目錄底下已經有別人的同名資料夾（裡面有別的東西）：不動它，改放旁邊
-    std::fs::write(root.join(UNPACK_NAME).join("別人的檔案.txt"), "x").unwrap();
-    assert_eq!(unpack_dir_in(Some(&root), &parent), parent.join(UNPACK_NAME));
-    assert!(root.join(UNPACK_NAME).join("別人的檔案.txt").is_file());
-    // 上次留下的（只有 ComfyUI_windows_portable）：照用
-    std::fs::remove_file(root.join(UNPACK_NAME).join("別人的檔案.txt")).unwrap();
-    std::fs::create_dir_all(root.join(UNPACK_NAME).join("ComfyUI_windows_portable")).unwrap();
-    assert_eq!(unpack_dir_in(Some(&root), &parent), root.join(UNPACK_NAME));
-    let _ = std::fs::remove_dir_all(&base);
+    // 兩種位置都有舊版同名結構，而且內含別人的檔案。
+    for outer in [&root,&parent]{
+        let old=outer.join("_anima_u/ComfyUI_windows_portable");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("原檔.txt"),"keep").unwrap();
+    }
+    let first=unpack_dir_in(Some(&root),&parent).unwrap();
+    let second=unpack_dir_in(Some(&root),&parent).unwrap();
+    assert_ne!(first.path(),second.path());
+    assert!(first.path().starts_with(&root));
+    assert!(first.path().to_string_lossy().len() < parent.join("ComfyUI_windows_portable").to_string_lossy().len());
+    let path=first.path().to_owned();
+    std::fs::write(path.join("partial"),"temp").unwrap();
+    drop(first);
+    assert!(!path.exists());
+    assert!(second.path().is_dir());
+    let next=unpack_dir_in(None,&parent).unwrap();
+    assert!(next.path().starts_with(&parent));
+    for outer in [&root,&parent]{
+        assert_eq!(std::fs::read(outer.join("_anima_u/ComfyUI_windows_portable/原檔.txt")).unwrap(),b"keep");
+    }
 }
 
 /// 安裝期間擋睡眠：開始就在擋、放掉就恢復（SetThreadExecutionState 只管呼叫的執行緒，所以是專用執行緒）
@@ -966,4 +974,31 @@ fn timeout_helper() {
 fn run_and_wait_missing_exe() {
     let r = run_and_wait(Path::new(r"C:\anima_no_such_dir\nope.exe"), "", &AtomicBool::new(true));
     assert!(r.is_err());
+}
+
+#[test]
+fn cleanup_needs_exact_confirmation_and_unchanged_selection() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path();
+    let target = |n: usize| root.join(LTX_LEFTOVERS[n].0).join(LTX_LEFTOVERS[n].1);
+    let (a, b) = (target(0), target(1));
+    for f in [&a, &b] { std::fs::create_dir_all(f.parent().unwrap()).unwrap(); }
+    std::fs::write(&a, b"one").unwrap();
+    let snap = || leftovers_view("ltx", &ltx_leftovers(root, &[]))["snapshot"].clone();
+    let run = |q: Value| confirmed_cleanup(&q, root, &[]);
+    let mut yes = json!({"which":"ltx","snapshot":snap()});
+    assert!(run(yes.clone()).is_err());
+    assert!(run(json!({"which":"other","confirmed":true,"snapshot":snap()})).is_err());
+    yes["confirmed"] = json!(true);
+    std::fs::write(&b, b"two").unwrap();
+    assert!(run(yes.clone()).is_err());
+    assert!(a.exists() && b.exists());
+    yes["snapshot"] = snap();
+    std::fs::write(&b, b"updated").unwrap();
+    assert!(run(yes.clone()).is_err());
+    assert!(a.exists() && b.exists());
+    yes["snapshot"] = snap();
+    assert_eq!(run(yes.clone()).unwrap(), (10, vec![]));
+    assert!(!a.exists() && !b.exists());
+    assert!(run(yes).is_err());
 }

@@ -523,8 +523,9 @@ async fn start_main(
         anima_app::launcher::set_pci_order(has_local_extras(&data));
         // 官方免安裝版還比 COMFY_VERSION 舊：開 ComfyUI 之前自動升級（2026-10-31 使用者：「要確保他們升級後都能很直接地簡單的，
         // 能享受到跟我一樣」）。ComfyUI 已經開著、「我自己開 ComfyUI」的不動；失敗（例如沒網路）照舊用舊版開
-        if !anima_app::launcher::port_open(comfy_port) && !anima_app::gpu::prefs().external {
-            if anima_app::setup::comfy_upgradable(&dir) {
+        if dir.join(".paintdeck-managed").is_file() && !anima_app::launcher::port_open(comfy_port)
+            && !anima_app::gpu::prefs().external && anima_app::gpu::prefs().python.is_empty() {
+            if anima_app::setup::auto_upgrade_needed(&dir) {
                 anima_app::launcher::set_note(Some(format!("正在把 ComfyUI 升級到 {}（約 1～3 分鐘，只有這一次），好了會自己開", anima_app::setup::COMFY_VERSION)));
             }
             match anima_app::setup::auto_upgrade_comfy(&dir, &res) {
@@ -546,7 +547,9 @@ async fn start_main(
             }
         }
         // 程式附帶、已經裝進 ComfyUI 的東西（AI 改寫節點、工作流程、MOSS 補丁…）先換成這一版的，再開 ComfyUI
-        let updated = anima_app::setup::sync_bundled(&dir, &res);
+        let prefs = anima_app::gpu::prefs();
+        let updated = if prefs.external || !prefs.python.is_empty() { Vec::new() }
+            else { anima_app::setup::sync_bundled(&dir, &res) };
         match ComfyProc::start_if_needed(&dir, &logs, comfy_port) {
             Ok(Some(p)) => {
                 p.attach_diagnostics(diagnostics);

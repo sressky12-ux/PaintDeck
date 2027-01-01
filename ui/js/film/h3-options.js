@@ -20,6 +20,11 @@ export function mountH3Options({ shot, change, setSetup }) {
   $("h3Negative").onchange = (e) => set({ negative: e.target.value });
   $("h3Silent").onchange = (e) => change(() => setSetup(shot(), "silent", e.target.checked));
   $("h3Pick").onchange = (e) => change(() => setSetup(shot(), "h3Model", e.target.value));
+  $("h3Count").onchange = e => set({ count: +e.target.value });
+  $("h3Split").onchange = e => set({ split_encode: e.target.value });
+  $("h3Chunks").onchange = e => set({ ff_chunks: +e.target.value });
+  $("h3Text").onchange = e => set({ te: e.target.value });
+  $("h3Reload").onclick = () => { caps = null; load(); };
   $("h3Nodes").onclick = () => {
     $("inspectRecipe").click();
     // 拍攝單要先讀後端才打得開，開好再幫忙按「組合節點」。
@@ -41,11 +46,26 @@ export function mountH3Options({ shot, change, setSetup }) {
     $("h3Pick").replaceChildren(new Option("自動選擇", ""), ...list.map((x) => new Option(x, x)));
     if (picked && !list.includes(picked)) $("h3Pick").add(new Option(picked + (caps ? " · 這台沒有" : ""), picked));
     $("h3Pick").value = picked || "";
+    const h = settings(shot()).h3;
+    const encoders = [...new Set((caps?.choices?.text_encoders || []).filter(n => typeof n === "string"))];
+    $("h3Text").replaceChildren(new Option("預設編碼器", ""), ...encoders.map(n => new Option(n, n)));
+    if (h.te && !encoders.includes(h.te)) $("h3Text").add(new Option(h.te + (caps ? " · 這台沒有" : ""), h.te));
+    $("h3Text").value = h.te || "";
+    $("h3Count").value = h.count || 1;
+    $("h3Split").value = h.split_encode || "";
+    $("h3Chunks").value = h.ff_chunks || 0;
+    $("h3Split").querySelector('[value="on"]').disabled = !caps?.split_encode;
+    for (const opt of $("h3Chunks").options) opt.disabled = +opt.value > 1 && !caps?.chunk;
+    $("h3MemoryNote").textContent = !caps ? "請連線 ComfyUI 後重新讀取本機節點。" : [
+      caps.split_encode ? "兩段式會先釋放文字編碼器；參考影片或聲音時預設關閉。" : "補裝 SaveConditioning 與 ConditioningLoader 才能強制兩段式。",
+      caps.chunk ? "" : "要切塊請補裝 KJNodes 的 MiniMaxChunkFeedForward。",
+      h.count > 1 ? "多支會分開排隊，可分批取回成為候選版本。" : "",
+    ].join("");
   }
   function load() {
     if (caps || loading) return;
     loading = api("/api/h3/info").then((r) => {
-      if (!r.local?.online) return;
+      if (!r.local?.online) return paintModels(settings(shot()).h3Model);
       caps = r.local;
       fill("h3Samplers", caps.choices?.samplers);
       fill("h3Schedulers", caps.choices?.schedulers);

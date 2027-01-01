@@ -120,6 +120,13 @@ function jumpHub(name, source, kind = "lora", { closeImgModal = true } = {}) {
   }
 }
 
+/** 依後端回傳的 match 物件決定徽章文字（撞名降級為同名候選，避免誤當唯一精確命中） */
+export function matchBadgeText(m) {
+  if (m?.exact) return "✓ 精確命中";
+  if (m?.match_kind === "ambiguous_file") return "同名候選（請確認）";
+  return "相似候選";
+}
+
 async function resolveAssetApi({ name, kind = "lora", model = "", family = "", hash = "", version_id }) {
   return api("/api/hub/resolve_asset", {
     json: {
@@ -130,7 +137,7 @@ async function resolveAssetApi({ name, kind = "lora", model = "", family = "", h
       hash,
       version_id: version_id || undefined,
     },
-    timeout: 60000,
+    timeout: 90000,
   });
 }
 
@@ -313,7 +320,12 @@ function buildResolveBox({ key, name, kind = "lora", entry, onDownload, onJump }
     return box;
   }
 
-  for (const m of matches.slice(0, 3)) {
+  const hasAmbiguous = matches.some((m) => m.match_kind === "ambiguous_file");
+  if (hasAmbiguous) {
+    box.append(el("div", { class: "muted sm" }, "多個模型共用同一個檔名，請依封面與標題確認後點下載（不會自動盲目下載）"));
+  }
+
+  for (const m of matches.slice(0, 5)) {
     const isThisDl = dl && dl.match?.id === m.id && dl.match?.file?.name === m.file?.name;
     const dlBtnText = isThisDl
       ? dl.status === "done"
@@ -338,7 +350,7 @@ function buildResolveBox({ key, name, kind = "lora", entry, onDownload, onJump }
             "div",
             { class: "im-cand-title" },
             el("span", { class: "im-pill src" }, m.source_label || (m.source === "modelscope" ? "魔塔" : "C 站")),
-            el("span", { class: "im-pill " + (m.exact ? "ok" : "warn") }, m.exact ? "✓ 精確命中" : "相似候選"),
+            el("span", { class: "im-pill " + (m.exact ? "ok" : "warn") }, matchBadgeText(m)),
             m.url
               ? el("a", { href: m.url, target: "_blank", rel: "noopener", translate: "no" }, m.title || m.id)
               : el("span", { translate: "no" }, m.title || m.id)

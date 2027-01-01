@@ -173,8 +173,19 @@ impl Core {
         err(format!("不認得的模型種類：{kind}"))
     }
 
-    /// 升級換模型要做的事：站找得到的（LLM 資料夾＋外部模型資料夾）官方 PE、舊 Huihui 9B，有沒有新 9B、有沒有用過改寫
-    /// 要刪的連下載到一半的暫存檔（<檔名>.verify、.verify.part）一起算；有沒有新 9B 只看下載完的 .gguf
+    /// 初次升級只查目前模型目錄，不遞迴、不讀外部來源。
+    pub(crate) fn legacy_models_here(&self) -> bool {
+        std::fs::read_dir(&self.models).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                (is_official_pe(&name) || is_old_huihui(&name))
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            })
+        })
+    }
+
+    /// 手動盤點舊模型，包含所有指定目錄與下載暫存。只讀，不執行清理。
     pub fn retire_plan(&self) -> RetirePlan {
         let all = self.llm_files(&|p| is_official_pe(&file_name(p)) || is_old_huihui(&file_name(p)));
         let names = |f: fn(&str) -> bool| all.iter().filter(|p| f(&file_name(p))).cloned().collect::<Vec<_>>();
@@ -247,7 +258,7 @@ impl Core {
     }
 
     /// 安裝精靈和執行端共用候選檔與視覺投影配對。分片要同目錄、同前綴，不能拼兩份殘包。
-    pub(crate) fn installed_qwen(models: &Path, extra: Vec<PathBuf>, wanted: &[(&str, u64)]) -> Vec<String> {
+    pub(crate) fn installed_qwen(models: &Path, extra: Vec<PathBuf>, wanted: &[(&str, u64)]) -> Vec<(String, PathBuf)> {
         let mut core = Self::with_dirs(models, models, &models.join("LLM"));
         core.model_dirs = extra;
         let (projections, files) = core.general_files();
@@ -277,14 +288,14 @@ impl Core {
                     complete = false;
                     break;
                 }
-                group.push(rel.to_owned());
+                group.push((rel.to_owned(), candidate));
             }
             if !complete || group.is_empty() { continue; }
             found.extend(group);
             if let Some(mm) = pair_mmproj(&model, &projections, &roots) {
                 for &(rel, size) in wanted {
                     if rel.to_lowercase().contains("mmproj") && qwen_family(rel).as_ref() == Some(&family) && matches_size(&mm, size) {
-                        found.push(rel.to_owned());
+                        found.push((rel.to_owned(), mm.clone()));
                     }
                 }
             }

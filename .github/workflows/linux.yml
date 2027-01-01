@@ -25,6 +25,11 @@ jobs:
           df -h /
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: System packages
         run: |
@@ -64,7 +69,7 @@ jobs:
         if: success() || failure()
         run: |
           bad=0
-          for f in ui/js/*.js; do node --check "$f" || bad=$((bad+1)); done
+          while IFS= read -r -d '' f; do node --check "$f" || bad=$((bad+1)); done < <(find ui/js -name '*.js' -print0)
           [ "$bad" = 0 ]
 
       # 私人版才有：匯出公開版到暫存資料夾，在 Linux 再編一次（公開庫沒有 export_public.py，會跳過）
@@ -72,7 +77,9 @@ jobs:
         if: (success() || failure()) && hashFiles('tools/export_public.py') != ''
         run: |
           python3 -I -X utf8 tools/export_public.py "$RUNNER_TEMP/pub"
+          python3 -I -B -X utf8 tools/check_distribution.py "$RUNNER_TEMP/pub"
           cp -r vendor "$RUNNER_TEMP/pub/"
+          (cd "$RUNNER_TEMP/pub" && node --test --test-concurrency=3 tests/*.test.cjs tests/*.test.mjs)
           cd "$RUNNER_TEMP/pub/src-tauri"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/src-tauri/target/pub" cargo clippy --all-targets --locked -- -D warnings
 

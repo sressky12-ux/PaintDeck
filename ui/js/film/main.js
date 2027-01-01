@@ -1,8 +1,11 @@
+import { clipLevels } from "./film-levels.js";
 import { createFilmShoot } from "./shoot.js";
 import { joinPlayer } from "./join-player.js";
 import { portraitPicker, portraitSamples, snapshot, cropPortrait } from "./portrait.js";
-import { resolveMentions, motionCount, inspectJoin, sampleTail, sampleChanges, suggest, roles, inheritRefs, enabledRefs } from "./continuity.js";
-import { filmJob } from "./local.js";
+import { resolveMentions, motionCount, inspectJoin, sampleTail, sampleChanges, suggest, roles, inheritRefs, enabledRefs, roleImages, setRoleImages } from "./continuity.js";
+import { filmJob, filmJobs } from "./local.js";
+import { activeBoard, boardItems, castSheet, castPrompt } from "./h3-board.js";
+import { mountBoard, roleList } from "./h3-board-ui.js";
 import { api, fileB64 } from "../util.js";
 import * as i18n from "../i18n.js";
 import {
@@ -90,7 +93,7 @@ function thumb(s, f) {
   return el;
 }
 const renderFinish=finishPanel({project:()=>project,clip:current,time:()=>before()+frame,duration,change,stop});
-const needsMP4=()=>project.layers?.length||project.tracks?.some(t=>t.clips.length)||project.subtitles?.length||clips().some(c=>c.grade);
+const needsMP4=()=>project.seamMs&&clips().length>1||project.layers?.length||project.tracks?.some(t=>t.clips.length)||project.subtitles?.length||clips().some(c=>c.grade);
 const multi=multitrack({
   project:()=>project,time:()=>before()+frame,seek,stop,change,notify:msg=>notify(msg),videos,
   main:()=>({c:current(),s:shot(),start:before()}),
@@ -154,6 +157,7 @@ function preview() {
 }
 import { mainStrip } from "./track-view.js";
 let stopStrip;
+const paintClipLevels=clipLevels({shot,current,read:k=>pending.get(k)||db.media(k),change});
 function render() {
   const s = shot(),
     c = current(),
@@ -161,7 +165,8 @@ function render() {
     prev = clips()[focusIndex - 1];
   frame = Math.max(0, Math.min(frame, (focusIndex===clips().length-1?duration(project)-before():len(c)) - 1));
   $("name").textContent = pad(focusIndex + 1) + "　" + s.title;
-  $("shot").textContent = "鏡頭 " + pad(s.id + 1);
+  // 分割、重排或從檔案開第一鏡之後，內部資產 ID 不是時間軸鏡號。
+  $("shot").textContent = "鏡頭 " + pad(focusIndex + 1);
   $("duration").textContent = "片段 " + (len(c) / fps).toFixed(2) + " 秒";
   $("seek").max = duration(project) - 1;
   $("director").hidden = editing || mixing;
@@ -203,6 +208,7 @@ function render() {
     const el = document.createElement("label"),
       field = title === "首幀" ? "first" : "last",
       btn = document.createElement("button");
+    el.classList.toggle("has-frame", !!(s[field] || src.asset));
     btn.textContent = s[field] ? "移除" + title : "選" + title;
     btn.onclick = () => {
       if (s[field]) change(() => (s[field] = null));
@@ -248,6 +254,9 @@ function render() {
   $("titles").hidden = !editing;
   $("volume").value = c.volume * 100;
   $("gain").textContent = Math.round(c.volume * 100) + "%";
+  $("seamRow").hidden = clips().length<2;
+  $("seamMs").value = String(project.seamMs||0);
+  paintClipLevels();
   $("caption").value = c.caption;
   $("takes").hidden = false;
   $("versions").replaceChildren(...(s.assets || []).map((a) => new Option(a.name, a.id)));
@@ -255,7 +264,7 @@ function render() {
   $("versions").hidden = !s.assets?.length;
   $("seconds").disabled = external || !!s.retakeWindow;
   $("export").disabled = !!needsMP4();
-  $("export").title = needsMP4() ? "多軌、字幕軌或調色請匯出 MP4" : "即時錄製 WebM";
+  $("export").title = needsMP4() ? "多軌、字幕、調色或剪點淡化請匯出 MP4" : "即時錄製 WebM";
   $("fetchTake").disabled = !s.origin?.file && !s.origin?.gallery && !s.job;
   $("returnRepair").hidden = !c.repair;
   $("stopShoot").hidden = !s.job?.local || !!s.assets?.some((a) => a.recipe?.request?.ticket === s.job.ticket);
@@ -800,7 +809,7 @@ async function addMedia(file, name, candidate, layer = false, repair = null, rec
       !s.asset &&
       !s.assets?.length &&
       !s.first &&
-      !s.last && !s.character && !s.scene && !s.prop && !s.poses?.length && !s.parked?.poses && !s.slate && s.seed == null &&
+      !s.last && !s.character && !s.scene && !s.prop && !s.h3Board && !s.telaMedia && !s.poses?.length && !s.parked?.poses && !s.slate && s.seed == null &&
       !s.origin &&
       !s.job &&
       !current().caption
@@ -840,6 +849,9 @@ $("volume").oninput = (e) => {
   $("gain").textContent = e.target.value + "%";
   $("movie").volume = +e.target.value / 100;
 };
+$("seamMs").onchange = (e) => change(()=>{
+  if(+e.target.value)project.seamMs=+e.target.value;else delete project.seamMs;
+});
 $("volume").onchange = (e) => change(() => (current().volume = +e.target.value / 100));
 $("caption").onchange = (e) => change(() => (current().caption = e.target.value));
 $("remove").onclick = () => {
@@ -864,11 +876,15 @@ action("slatePrev",()=>{
   const prev=source(clips()[focusIndex-1]),s=shot();
   if((s.slate||Object.keys(roles).some(k=>s[k])||s.legacyRefs?.length)&&!confirm("將以前一鏡的場記與參考圖取代本鏡設定，可復原。"))return;
   change(()=>{
-    for(const k of [...Object.keys(roles),"legacyRefs","aliases"])delete s[k];
-    Object.assign(s,inheritRefs(prev),{slate:prev.slate||""});
+    for(const k of [...Object.keys(roles),"legacyRefs","aliases","moreRefs"])delete s[k];
+    const refs = inheritRefs(prev);
+    delete refs.h3Board;
+    Object.assign(s, refs, {slate:prev.slate||""});
   });
 });
+const paintBoard = mountBoard({ shot, change, notify });
 function renderRefs(s) {
+  paintBoard(s);
   if($("retryLimit").dataset.owner!==project.id+":"+s.id){
     $("retryLimit").value="0";$("retryLimit").dataset.owner=project.id+":"+s.id;
   }
@@ -891,7 +907,7 @@ function renderRefs(s) {
   }
   for (const [role, label] of Object.entries(roles)) {
     const row = document.createElement("div"), toggle = document.createElement("input"),
-      choose = document.createElement("button"), remove = document.createElement("button");
+      choose = document.createElement("button");
     toggle.type = "checkbox";
     toggle.checked = !!s[role] && !s[role + "Off"];
     toggle.disabled = !s[role];
@@ -913,7 +929,7 @@ function renderRefs(s) {
           if (current() !== clip || s !== shot() || asset !== s.asset || rev !== generation)
             throw Error("選取已變動，請重新擷取");
           change(() => {
-            s[role] = name;
+            setRoleImages(s, role, [name, ...roleImages(s, role).slice(1)]);
             s[role + "Off"] = false;
           });
         } catch (e) {
@@ -925,11 +941,6 @@ function renderRefs(s) {
       row.append(capture);
     }
     if (s[role]) {
-      const img = new Image();
-      img.src = "/input/" + encodeURIComponent(s[role]);
-      img.alt = label;
-      remove.textContent = "移除";
-      remove.onclick = () => change(() => (s[role] = null));
       const alias=document.createElement("input");
       alias.type="text";alias.maxLength=32;
       alias.placeholder="自訂名稱，例如 "+({character:"小白",scene:"海邊車站",prop:"紅色行李箱"})[role];
@@ -944,7 +955,7 @@ function renderRefs(s) {
         if(next)s.aliases[role]=next;
         else delete s.aliases[role];
       });
-      row.append(img, remove,alias);
+      row.append(roleList(s, role, pickImage, change), alias);
     }
     slots.append(row);
   }
@@ -952,23 +963,32 @@ function renderRefs(s) {
 $("startPrompt").onclick=()=>$("widePrompt").click();
 $("startFrame").onclick=()=>pickImage("first");
 $("startMovie").onclick=()=>$("importBtn").click();
-function pickImage(field) {
+function pickImage(field, index = 0) {
   const owner = shot(),
-    input = $("picture");
+    input = $("picture"), grouped = Object.hasOwn(roles, field), existing = grouped ? roleImages(owner, field) : [];
+  input.multiple = grouped && index === existing.length;
   input.onchange = async () => {
-    const file = input.files[0];
+    const files = Array.from(input.files);
     input.value = "";
-    if (!file) return;
+    if (!files.length) return;
     try {
-      const r = await api("/api/h3/media", {
-        json: { file_name: file.name, data_b64: await fileB64(file) },
-        timeout: 300000,
-      });
-      if (owner !== shot() || r.kind !== "image") throw Error("未套用圖片，請重新選取");
-      poster(r.name);
+      const names = [];
+      for (const file of files) {
+        const r = await api("/api/h3/media", {
+          json: { file_name: file.name, data_b64: await fileB64(file) },
+          timeout: 300000,
+        });
+        if (owner !== shot() || r.kind !== "image") throw Error("未套用圖片，請重新選取");
+        names.push(r.name);
+        poster(r.name);
+      }
+      if (grouped && roleImages(owner, field).join() !== existing.join()) throw Error("參考圖已變更，請重新選取");
       change(() => {
-        owner[field] = r.name;
-        if (Object.hasOwn(roles, field)) owner[field + "Off"] = false;
+        if (grouped) {
+          existing.splice(index, 1, ...names);
+          setRoleImages(owner, field, existing);
+          owner[field + "Off"] = false;
+        } else owner[field] = names[0];
         if (field === "first") { owner.link = null; owner.motion = false; }
       });
     } catch (e) {
@@ -1050,6 +1070,12 @@ for (const mode of ["single", "chain"])
       throw Error("22 幀動作接續只支援本機拍此鏡，另存拍攝稿前請改接尾幀。");
     const single = mode === "single",
       chain = draft(project, focusIndex, single);
+    const targets = single ? [shot()] : clips().map(source);
+    if (targets.some(s => boardItems(s).length || activeBoard(s).live))
+      throw Error("釘圖與混合影音只用於本機單鏡；另存長片前請先關閉素材板或停用這些素材");
+    const sheets = targets.map(castSheet);
+    if (sheets.some(sh => sh?.refmod) && sheets.some(sh => JSON.stringify(sh) !== JSON.stringify(sheets[0])))
+      throw Error("長片鎖臉套用全片，請讓每鏡使用相同角色與鎖臉設定，或改用本機單鏡");
     if (
       !confirm(
         "另存 " +
@@ -1062,7 +1088,6 @@ for (const mode of ["single", "chain"])
       )
     )
       return;
-    const targets = single ? [shot()] : clips().map(source);
     chain.where="local";
     chain.review=false;
     chain.quality=({standard:"std",fast:"fast",high:"high"})[settings(targets[0]).quality];
@@ -1071,6 +1096,8 @@ for (const mode of ["single", "chain"])
       if(text!==seg.text&&(chain.first||seg.last))throw Error("拍攝稿首尾幀與參考編號可能衝突，請直接用本機拍此鏡");
       seg.text=text;
     }
+    if (sheets[0] && sheets.every(sh => JSON.stringify(sh) === JSON.stringify(sheets[0]))) chain.sheet = sheets[0];
+    chain.segments.forEach((seg, i) => { seg.text = castPrompt(seg.text, sheets[i]); });
     const r = await api("/api/h3/chain/save", { json: { chain } });
     if (targets.every((s) => project.shots.includes(s))) {
       change(() => targets.forEach((s, index) => (s.job = { id: r.id, index, chainLocal:true, local:true })));
@@ -1079,11 +1106,18 @@ for (const mode of ["single", "chain"])
     }
     notify("已另存「" + chain.title + "」，按「本機拍長片」可開始。");
   });
+async function scriptDesk(tab) {
+  $("shootMenu").hidePopover();
+  const { openScriptDesk } = await import("./script-desk.js");
+  openScriptDesk({ project, focusIndex, tab });
+}
+action("scriptSheet", () => scriptDesk("sheet"));
+action("scriptRuns", () => scriptDesk("runs"));
 action("runChain",async()=>{
   const ref=shot().job;
   if(!ref?.chainLocal)throw Error("請先儲存本機拍攝稿");
   const saved=await api("/api/h3/chain/"+encodeURIComponent(ref.id));
-  if(saved.where!=="local"||saved.running||saved.segments.some(x=>x.status==="done"))throw Error("只可開拍未啟動的本機長片");
+  if(saved.where!=="local"||saved.running||saved.segments.some(x=>x.status==="done"||x.pending_take))return scriptDesk("runs");
   if(!confirm("使用本機 ComfyUI V14 拍攝已儲存的 "+saved.segments.length+" 鏡？未儲存的改動不會套用。"))return;
   await api("/api/h3/chain/run",{json:{id:ref.id}});
   notify("長片已送出。完成後逐鏡取回成品。");
@@ -1108,6 +1142,26 @@ action("fetchTake", async () => {
       setTimeout(()=>void queue.finally(()=>notify("放大完成，已換上。原片還在版本列，隨時能換回來。")));
     }
     return;
+  }
+  if (ref.ticket && ref.count > 1) {
+    const rows = await filmJobs(api, ref);
+    let added = 0;
+    for (const row of rows.slice().reverse()) {
+      const id = row.images?.find(x => !x.deleted)?.id;
+      if (!id || owner.assets?.some(a => a.recipe?.request?.film_ticket === ref.ticket && a.recipe.gallery === id)) continue;
+      const response = await fetch("/img/" + encodeURIComponent(id));
+      if (!response.ok) throw Error("圖庫影片不存在：" + id);
+      const file = await response.blob();
+      if (owner !== shot() || owner.job !== ref) throw Error("鏡頭或任務已切換，請重新取回");
+      const recipe = structuredClone(ref.recipe);
+      recipe.gallery = id;
+      recipe.request.seed = row.params.seed ?? recipe.request.seed;
+      await addMedia(file, "分鏡-" + id + ".mp4", true, false, null, recipe);
+      added++;
+    }
+    const error = rows.find(r => r.error)?.error;
+    return notify("本批 " + ref.count + " 支，新增 " + added + " 個候選版本。" +
+      (error || (rows.length < ref.count || rows.some(r => ["queued","running"].includes(r.status)) ? "其他版本完成後可再取回。" : "")));
   }
   if (ref.ticket && !ref.gallery) {
     const row = await filmJob(api, ref);
@@ -1143,7 +1197,7 @@ let exportUrl;
 for (const output of ["export", "mp4"])
   action(output, async () => {
     const offline = output === "mp4";
-    if (!offline && needsMP4()) throw Error("多軌、字幕軌或調色請使用匯出 MP4");
+    if (!offline && needsMP4()) throw Error("多軌、字幕、調色或剪點淡化請使用匯出 MP4");
     const abort = new AbortController(),
       cancel = document.createElement("button");
     cancel.textContent = "取消匯出";
@@ -1354,7 +1408,7 @@ async function backup(target, files) {
     (key) => files.get(key) || db.media(key),
     async (name) => {
       const r = await fetch("/input/" + encodeURIComponent(name));
-      if (!r.ok) throw Error("找不到參考圖 " + name);
+      if (!r.ok) throw Error("找不到參考素材 " + name);
       return r.blob();
     },
   );
@@ -1374,12 +1428,14 @@ $("bundle").onchange = async (e) => {
     await queue;
     if (dirty) throw Error("請先另存目前的作品");
     const data = await unpack(file, async (name, blob) => {
+      const media=/\.(mp4|wav)$/i.test(name);
       const r = await api("/api/h3/media", {
-        json: { file_name: name, data_b64: await fileB64(blob) },
+        json: { file_name: name, data_b64: await fileB64(blob), ...(media ? {max_secs:0,restore_film:true} : {}) },
         timeout: 300000,
       });
-      if (r.kind !== "image" || !r.name) throw Error("參考圖讀取失敗");
-      return r.name;
+      if (media && !r.preserved) throw Error("伺服器尚未支援原樣還原參考影音，請更新後再試");
+      if (r.kind !== (/\.mp4$/i.test(name) ? "video" : /\.wav$/i.test(name) ? "audio" : "image") || !r.name) throw Error("參考素材讀取失敗");
+      return r.kind === "video" ? r : r.name;
     });
     const rev = await db.write(data.project, 0, data.blobs);
     await load(data.project, rev);
@@ -1618,7 +1674,8 @@ import { settings, storedSetup } from "./recipe.js";
 import { directing } from "./directing.js";
 import { mountFilmCheck } from "./film-check.js";
 const endpoint = "/api/film/tela";
-const advisor=mountAdvisor({api,shot,notify,go:()=>$("shoot").click(),apply(s,v){
+const advisor=mountAdvisor({api,shot,notify,go:()=>$("shoot").click(),apply:applyShotModel});
+function applyShotModel(s,v){
   flushPrompt();
   if(s.asset||s.retakeWindow)throw Error("請選未裁切的待拍鏡頭");
   change(()=>{
@@ -1634,7 +1691,7 @@ const advisor=mountAdvisor({api,shot,notify,go:()=>$("shoot").click(),apply(s,v)
     }
     $("recipe").open=true;
   });
-}});
+}
 $("draftClose").onclick=()=>$("draftModal").close();
 $("draftModal").onclose=()=>{$("draftPlayer").pause();$("draftPlayer").removeAttribute("src");$("draftPlayer").load()};
 
@@ -1670,4 +1727,47 @@ const { enlarge, showSettings, resizeShot, setSetup, telaPath, watchTela, watchS
   },
 });
 
-init().catch((e) => notify("開啟失敗 · " + e.message));
+let voicesPanel = null;
+$("voicesOpen")?.addEventListener("click", async () => {
+  const dlg = $("voicesDialog");
+  if (!dlg) return;
+  dlg.showModal();
+  if (!voicesPanel) {
+    const { mountVoicesPanel } = await import("./voices.js");
+    voicesPanel = mountVoicesPanel($("voicesMount"), { apiFn: api, notify });
+  } else {
+    voicesPanel.refresh();
+  }
+});
+$("voicesClose")?.addEventListener("click", () => $("voicesDialog")?.close());
+
+// Same-origin parent only. A cold start first loads the last project; do not guess
+// which shot it contains. Accept an explicit selection, not an arbitrary setup.
+init().then(()=>{
+  if(window.parent===window)return;
+  window.paintDeckFilmModels = {
+    current(){
+      const s=shot(), cfg=settings(s);
+      return {id:s.id,project:project.id,title:project.title,index:focusIndex+1,
+        mode:cfg.engine,name:cfg.engine==="tela"?cfg.model:cfg.h3Model};
+    },
+    async choose({mode,name},target){
+      const s=shot(), id=project.id;
+      if(target?.project!==id || target.id!==s.id || !["tela","comfy"].includes(mode))
+        throw Error("待拍鏡頭已切換，請重選底模。");
+      if(s.asset||s.retakeWindow||s.job)throw Error("這一鏡已有素材或任務。請先選空白的待拍鏡頭。");
+      if(document.querySelector("dialog[open]"))throw Error("請先關閉片場的對話框，再套用模型。");
+      const ok=mode==="tela" ? (await api("/api/film/tela")).choices?.includes(name)
+        : (await api("/api/h3/info")).local?.models?.includes(name);
+      if(!ok)throw Error("這顆底模已不在清單內，請重新掃描。");
+      if(project.id!==id||s!==shot()||s.asset||s.retakeWindow||s.job||!window.frameElement?.getClientRects().length)
+        throw Error("已離開原鏡頭，未套用。");
+      applyShotModel(s,mode==="tela"?{mode,checkpoint:name}:{mode,h3Model:name});
+      if(shot()!==s||this.current().name!==name||this.current().mode!==mode)throw Error("鏡頭設定未通過檢查，請在片場確認。");
+      window.dispatchEvent(new Event("paintdeck-models-changed"));
+      await queue;
+      if(dirty)throw Error("尚未存入作品，請在片場檢查儲存狀態。");
+      notify("已套用到這一鏡 · "+name);
+    }
+  };
+}).catch((e) => notify("開啟失敗 · " + e.message));

@@ -47,11 +47,25 @@ export async function api(path, opts = {}) {
   }
 }
 
+const noticeTimers=new WeakMap();
 export function toast(msg, kind = "") {
-  const t = el("div", { class: `toast ${kind}` }, msg);
-  $("#toasts").append(t);
-  // 時間到先播滑出動畫再移除；關掉動態效果時 animationend 不會來，300ms 後直接移除
-  setTimeout(() => { t.classList.add("out"); t.addEventListener("animationend", () => t.remove()); setTimeout(() => t.remove(), 300); }, kind === "err" ? 9000 : 3500);
+  const rack=$("#toasts");
+  if(!rack) return;
+  // 同一事件在多個元件回報時只延長一次提示，不要把整列操作鍵蓋住。
+  const same=Array.from(rack.children).find(x=>x.className==="toast "+kind && x.firstChild?.textContent===String(msg));
+  const t=same || el("div",{class:"toast "+kind},el("span",{},msg));
+  if(same) clearTimeout(noticeTimers.get(t));
+  else {
+    if(kind==="err") t.append(el("button",{class:"notice-close",type:"button","aria-label":"關閉通知",onclick:()=>t.remove()},"×"));
+    rack.append(t);
+    const routine=rack.querySelectorAll(".toast:not(.err)");
+    for(const item of Array.from(routine).slice(0,-2)) item.remove();
+  }
+  noticeTimers.set(t,setTimeout(()=>{
+    t.classList.add("out");
+    t.addEventListener("animationend",()=>t.remove(),{once:true});
+    setTimeout(()=>t.remove(),300);
+  },kind==="err"?9000:3500));
 }
 
 export const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };

@@ -24,6 +24,8 @@ function moduleContext(file, globals, exposed) {
   const source = fs.readFileSync(path.join(__dirname, '../ui/js', file), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   const context = vm.createContext({ structuredClone, console, Event, ...globals });
+  const meta = fs.readFileSync(path.join(__dirname, '../ui/js/asset-meta.js'), 'utf8').replace(/^export /gm,'');
+  vm.runInContext(meta,context);
   vm.runInContext(source + `\nglobalThis.subject = {${exposed}};`, context, { filename: file });
   return context.subject;
 }
@@ -254,4 +256,30 @@ test('搜尋含提示詞片段、標籤、資料夾與備註', () => {
   const it={name:'旅人', tags:['主角'], data:{text:'落葉',prompt:'Test-01'},folder:'秋日',note:'備用'};
   for (const term of ['主角','旅人','落葉','test-01','秋日','備用']) assert.equal(matches(it,term),true);
   assert.equal(matches(it,'雪景'),false);
+});
+
+test('角色來源一致：明選、舊卡、設定表、自動標籤和衝突',()=>{
+  const x=moduleContext('assets.js',{},'manualGender,characterGender,actorTags,byFeature,genderCode,matches');
+  for(const d of [{sex:'m'},{gender:'male'},{cast_gender:'1boy'},{spec:{fields:{sex:{zh:'男性'}}}},{tags_anima:['1boy','glasses']}]){
+    assert.equal(x.characterGender(d),'1boy');assert.equal(x.byFeature({kind:'char',data:d},'1boy'),true);
+  }
+  for(const d of [{},{tags_anima:['1girl','1boy']},{spec:{fields:{sex:{zh:'女性',en:'male'}}}},{look_en:'a young man'}]){
+    assert.equal(x.characterGender(d),'');assert.equal(x.byFeature({kind:'char',data:d},'unassigned'),true);
+  }
+  const d={cast_gender:'1boy',tags_anima:['1girl','red scarf']};
+  assert.equal(x.characterGender(d),'1boy');assert.deepEqual([...x.actorTags(d)],['1boy','red scarf']);
+  assert.deepEqual(d.tags_anima,['1girl','red scarf']);
+  assert.equal(x.manualGender({cast_gender:'',sex:'m'}),'');
+  assert.equal(x.characterGender({gender:'female',tags_anima:['1boy']}),'1girl');
+  assert.equal(x.genderCode('1girl'),'f');assert.equal(x.genderCode(''),'');
+  assert.equal(x.matches({name:'航海家',folder:'雲上',kind:'char',data:d},'男角 雲上 scarf'),true);
+  assert.equal(x.byFeature({kind:'prop',data:{}},'unassigned'),false);
+});
+test('缺圖條件不把聲音和拍攝單誤認為壞檔，已有圖片可按用途辨識',()=>{
+  const x=moduleContext('assets.js',{},'byFeature,coverUrl');
+  for(const kind of ['shot','sound','snippet','set'])assert.equal(x.byFeature({kind},'missing'),false);
+  const it={kind:'char',data:{images:[{role:'sheet',file:'1.png'},{role:'portrait',file:'2.png'}]}};
+  assert.equal(x.coverUrl(it),'/api/assets/file/2.png');
+  assert.equal(x.byFeature(it,'images'),true);assert.equal(x.byFeature(it,'missing'),false);
+  assert.equal(x.byFeature({kind:'char'},'missing'),true);
 });

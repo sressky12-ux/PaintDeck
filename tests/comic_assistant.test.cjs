@@ -301,7 +301,9 @@ test("分鏡模型顯示漫畫台指定的連線，手動選擇不改全站，�
   const picker={replaceChildren(...opts){this.options=opts;},get selectedOptions(){return this.options.filter(o=>o.value===this.value);}};
   const data={routes:{comic:{brain:"api:a"}},profiles:[{id:"a",name:"Work",model:"vision",ready:true,target_id:"a1"},{id:"b",name:"Other",model:"text",ready:true,target_id:"b1"}]};
   const ctx={comicChat:null,F:()=>picker,api:async()=>data,Option:class {constructor(textContent,value){Object.assign(this,{textContent,value});}}};
-  vm.runInNewContext(source.slice(source.indexOf("let scriptRoute"),source.indexOf("export async function show()")),ctx);
+  const start=source.indexOf("let scriptRoute"), end=source.search(/^export (?:async )?function show\(\)/m);
+  assert.ok(start!==-1 && end>start);
+  vm.runInNewContext(source.slice(start,end),ctx);
   await ctx.refreshScriptModels();
   assert.equal(picker.value,"api:a");
   assert.match(picker.title,/Work.*vision/);

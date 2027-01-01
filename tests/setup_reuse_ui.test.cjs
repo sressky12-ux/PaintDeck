@@ -35,7 +35,7 @@ test('手動資料路徑去除複製的引號，並保留沿用意圖', () => {
 test('修改位置立即鎖住下一步，較早的檢查晚回也不能放行', async () => {
   const nodes=new Map(); const F=id=>{if(!nodes.has(id))nodes.set(id,{classList:{remove(){}}});return nodes.get(id);};
   const pending=[],scheduled=[];
-  const c=vm.createContext({F,chk:{data:{valid:true}},jumpModels:false,autoPlaces:false,
+  const c=vm.createContext({F,chk:{data:{valid:true}},jumpModels:false,autoPlaces:false,pick:{conflicts:"replace",standardTela:true},
     chosen:()=>({data_root:c.path}),path:'D:\\a',
     debounce:fn=>(...args)=>scheduled.push(()=>fn(...args)),
     api:async (url,opts)=>new Promise(resolve=>pending.push({opts,resolve})),
@@ -46,7 +46,9 @@ test('修改位置立即鎖住下一步，較早的檢查晚回也不能放行',
   const old=scheduled.shift()(); c.path='D:\\b'; c.recheck();
   pending[0].resolve({old:true}); await old;
   assert.equal(c.chk,null); assert.equal(F('nextBtn').disabled,true);
+  assert.equal(c.pick.standardTela,true);assert.equal(c.pick.conflicts,"replace");
   const latest=scheduled.shift()(); pending[1].resolve({latest:true}); await latest;
+  assert.equal(c.pick.standardTela,false);assert.equal(c.pick.conflicts,"keep");
   assert.equal(c.chk.latest,true); assert.equal(F('nextBtn').disabled,false);
 });
 test('失效舊資料即使 ComfyUI 正常也不能進下一步', () => {
@@ -69,6 +71,6 @@ test('第 3 步只掃指定的資料夾：加入時去引號、不重複，整�
   assert.equal(context.addScanDir(list, '   '), list);
   list = context.addScanDir(list, 'E:\\LoRA');
   assert.deepEqual([...list], ['D:\\SD\\models', 'E:\\LoRA']);
-  assert.deepEqual(JSON.parse(JSON.stringify(context.scanRequest('all', list))), {});
+  assert.deepEqual(JSON.parse(JSON.stringify(context.scanRequest('all', list))), {all:true});
   assert.deepEqual(JSON.parse(JSON.stringify(context.scanRequest('dirs', [...list, ' ']))), {roots: ['D:\\SD\\models', 'E:\\LoRA']});
 });

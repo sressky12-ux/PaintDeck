@@ -392,7 +392,14 @@ pub fn apply_plan(item: &Row, family: &str) -> Value {
     }
     let (look_en, look_zh) = (s("look_en"), s("look_zh"));
     let either = |a: &str, b: &str| if a.is_empty() { b.to_string() } else { a.to_string() };
-    let tags: Vec<&str> = data["tags_anima"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut tags: Vec<&str> = data["tags_anima"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // 手選的性別優先於舊的反推 tag；只修正送出的標籤，不改素材、描述或鎖定的設定表。
+    if kind == "char" {
+        if let Some(gender) = super::api_lib::actor_gender(data) {
+            tags.retain(|t| !matches!(*t, "1girl" | "1boy"));
+            tags.insert(0, gender);
+        }
+    }
     let tag_text = [tags.join(", "), look_en.clone()]
         .into_iter()
         .filter(|t| !t.is_empty())
@@ -518,6 +525,16 @@ pub async fn apply(State(app): State<Shared>, UrlPath(id): UrlPath<i64>, Body(bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_use_respects_explicit_gender_without_editing_source() {
+        let male = item("char", json!({"cast_gender":"1boy","tags_anima":["1girl","blue hair"]}));
+        assert_eq!(apply_plan(&male,"anima")["text"], "1boy, blue hair");
+        assert_eq!(apply_plan(&male,"comic")["text"], "1boy, blue hair");
+        assert_eq!(male["data"]["tags_anima"][0], "1girl");
+        let auto = item("char", json!({"tags_anima":["1girl","blue hair"]}));
+        assert_eq!(apply_plan(&auto,"anima")["text"], "1girl, blue hair");
+    }
 
     fn item(kind: &str, data: Value) -> Row {
         let mut r = Row::new();

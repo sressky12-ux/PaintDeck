@@ -12,14 +12,14 @@ export function featureRequest(p,hasAdapter=false){
   const mc=p.moss_control,pose=!!(p.pose_control?.depth||p.pose_control?.pose);
   if(pose&&p.family==="anima")for(const type of ["pose","depth"])if(p.pose_control[type])controls.push({type});
   if(p.mode==="upscale"&&!p.upscale?.refine)return {upscaler:p.upscale?.upscaler};
-  return {...(/snapref_moss_v4/i.test(p.snapref?.adapter||"")?{moss_v4:true}:{}),controls,pose,steppe:!!p.steppe?.enabled,artist_mixer:!!p.artist_mixer?.enabled,
+  return {...(/snapref_moss_v4/i.test(p.snapref?.adapter||"")||p.snapref&&!p.snapref.adapter&&/moss_image_base/i.test(p.model||"")?{moss_v4:true}:{}),controls,pose,steppe:!!p.steppe?.enabled,artist_mixer:!!p.artist_mixer?.enabled,
     upscaler:p.upscale?.upscaler,refine:!!p.upscale?.refine,reference:!!p.snapref&&!p.snapref.adapter&&!hasAdapter,
     ...(p.mm_pe?{mm_pe:p.mm_pe}:{}),edit:!!p.moss_edit,moss_control:!!(mc?.enabled&&mc.image),
-    estimate_depth:!!mc?.depth&&!mc.precomputed_depth,
+    ...(mc?.adapter ? {moss_adapter:mc.adapter} : {}), estimate_depth:!!mc?.depth&&!mc.precomputed_depth,
     loras:[...(p.loras||[]).map(l=>l.name),p.turbo_lora].filter(n=>typeof n==="string"&&n)};
 }
 const labels={loras:"LoRA 外掛",snapref_moss:"MOSS 多圖參考",model_patches:"構圖控制",geometry_estimation:"深度估算",checkpoints:"辨識模型",text_encoders:"文字編碼器",vae:"VAE",moss_encoder_adapters:"轉接器",diffusion_models:"主模型"};
-const reasons={partial:"大小不符，請到安裝與修復檢查，原檔不會被覆寫",unloaded:"已在磁碟，請核對模型路徑並重開 ComfyUI",custom:"找不到指定檔，請重新選擇",missing:"尚未安裝"};
+const reasons={partial:"大小或內容不符，請到安裝與修復檢查，原檔不會被覆寫",unloaded:"已在磁碟，請核對模型路徑並重開 ComfyUI",custom:"找不到指定檔，請重新選擇",missing:"尚未安裝"};
 export function describe(issues) {
   return issues.map(i=>i.status==="version"?"SnapRef Moss 節點過舊，請更新至 4.1.0 並重開 ComfyUI":i.status==="matting"?"去背缺少 "+(i.rel.endsWith("model")?"isnetis.onnx":"onnxruntime")+"，請從安裝精靈補裝 MOSS 自動去背景":i.status==="h3hq"?"請到環境健檢補裝 H3 二次取樣節點":i.status==="node"&&/^(Steppe|AnimaArtist)/.test(i.node)?"尚未載入 "+i.node+"，請使用功能旁的安裝鍵裝好外掛，重開 ComfyUI 後重查":i.status==="node"?"未載入節點 "+i.node+"，請執行安裝與修復並重開 ComfyUI，不必反覆下載權重":i.status==="unknown"?"無法讀取 "+(i.node||"ComfyUI")+" 清單，請檢查連線或節點後重查":
     (labels[i.rel.split("/")[0]]||"模型")+" "+i.rel.split("/").pop()+"："+reasons[i.status]).join("；");

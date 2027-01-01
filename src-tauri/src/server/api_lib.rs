@@ -61,6 +61,16 @@ fn base_name(v: Option<&Value>) -> String {
     }
 }
 
+/// 角色資產只保存明確指定的性別。舊格式在下次編輯時才轉成選角用的鍵；自動推斷不寫進資料庫。
+pub(super) fn actor_gender(data: &Value) -> Option<&'static str> {
+    let raw = ["cast_gender", "gender", "sex"].iter().find_map(|key| data.get(*key))?;
+    match raw.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "1boy" | "male" | "m" | "男" | "男性" | "男角" => Some("1boy"),
+        "1girl" | "female" | "f" | "女" | "女性" | "女角" => Some("1girl"),
+        _ => None,
+    }
+}
+
 /// 資產的 data：不認得的鍵丟掉、檔名只取 basename、Anima tag 統一成小寫空白。
 /// shot（拍攝單範本）原樣保留，格式由影片台決定
 pub fn clean_asset(kind: &str, data: &Value) -> Value {
@@ -125,6 +135,9 @@ pub fn clean_asset(kind: &str, data: &Value) -> Value {
     // 角色卡綁的 LoRA（2026-11-16，漫畫台加角色時自動掛）：[{name, strength, trigger}]，最多 4 個。
     // 有送就照送的（空陣列＝拿掉），沒送由 save 沿用舊的
     if kind == "char" {
+        if let Some(gender) = actor_gender(data) {
+            out.insert("cast_gender".into(), json!(gender));
+        }
         if let Some(list) = data.get("loras").and_then(Value::as_array) {
             out.insert("loras".into(), json!(clean_loras(list)));
         }
@@ -207,7 +220,14 @@ pub(super) fn item_from(body: &Value, base: Option<&Row>) -> Result<LibItem, Api
         return Err(bad("片段的內容是空的"));
     }
     let data = if MEDIA_KINDS.contains(&kind.as_str()) {
-        clean_asset(&kind, &data)
+        let mut clean = clean_asset(&kind, &data);
+        // 其他工作台局部更新外觀時，未送選角欄位＝不動；使用者選「自動」明送空字串才清除。
+        if kind == "char" && ["cast_gender", "gender", "sex"].iter().all(|k| data.get(*k).is_none()) {
+            if let Some(saved) = base.filter(|b| b["kind"] == "char").and_then(|b| actor_gender(&b["data"])) {
+                clean["cast_gender"] = json!(saved);
+            }
+        }
+        clean
     } else {
         data
     };
@@ -460,6 +480,30 @@ pub fn import_preset(db: &Db, name: &str, data: &Value) -> Result<(), ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn character_gender_survives_other_editors_until_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(root.path(), &root.path().join("web"), Some(root.path().join("comfy")));
+        let app = super::super::start(paths, "http://127.0.0.1:9").await.unwrap();
+        let r = body(save(State(app.clone()), Body(json!({"kind":"char", "name":"航海士", "data":{"cast_gender":"1boy"}}))).await.unwrap()).await;
+        let id = r["id"].as_i64().unwrap();
+        assert_eq!(r["data"]["cast_gender"], "1boy");
+        let r = body(save(State(app.clone()), Body(json!({"id":id, "data":{"look_en":"red coat"}}))).await.unwrap()).await;
+        assert_eq!(r["data"]["cast_gender"], "1boy");
+        let r = body(save(State(app.clone()), Body(json!({"id":id, "data":{"cast_gender":"1girl"}}))).await.unwrap()).await;
+        assert_eq!(r["data"]["cast_gender"], "1girl");
+        let r = body(save(State(app.clone()), Body(json!({"id":id, "data":{"cast_gender":""}}))).await.unwrap()).await;
+        assert!(r["data"].get("cast_gender").is_none());
+        assert!(app.db.lib_item(id).unwrap().unwrap()["data"].get("cast_gender").is_none());
+        assert_eq!(clean_asset("char", &json!({"sex":"m"}))["cast_gender"], "1boy");
+        assert_eq!(clean_asset("char", &json!({"gender":"female"}))["cast_gender"], "1girl");
+        assert_eq!(clean_asset("char", &json!({"cast_gender":"1boy","gender":"female"}))["cast_gender"], "1boy");
+        for bad in [json!({}), json!(5), json!("unknown"), json!(null)] {
+            assert!(clean_asset("char", &json!({"cast_gender":bad})).get("cast_gender").is_none());
+        }
+        assert!(clean_asset("scene", &json!({"cast_gender":"1boy"})).get("cast_gender").is_none());
+    }
 
     #[tokio::test]
     async fn asset_save_waits_for_file_lock() {

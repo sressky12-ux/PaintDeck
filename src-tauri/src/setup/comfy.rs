@@ -357,12 +357,27 @@ pub(super) fn comfy_code(dir: &Path) -> PathBuf {
         .unwrap_or_else(|| comfyui_dir(dir))
 }
 
-pub(super) fn comfy_version(dir: &Path) -> Option<String> {
-    let s = std::fs::read_to_string(comfy_code(dir).join("comfyui_version.py")).ok()?;
+/// 只查引擎能力時跟啟動器使用相同選擇；原版位置仍是模型、外掛和回退的基準。
+pub(super) fn effective_layout(dir: &Path, opt: &PyOpt) -> Option<ComfyLayout> {
+    let base = comfy_layout_with(dir, opt)?;
+    if opt.external || !opt.python.is_empty() {
+        return Some(base);
+    }
+    Some(super::versions::selected(&base).unwrap_or(base))
+}
+
+pub(super) fn version_in(code: &Path) -> Option<String> {
+    let s = std::fs::read_to_string(code.join("comfyui_version.py")).ok()?;
     let line = s
         .lines()
         .find(|l| l.trim_start().starts_with("__version__"))?;
     Some(line.split(['"', '\'']).nth(1)?.to_string())
+}
+
+pub(super) fn comfy_version(dir: &Path) -> Option<String> {
+    let layout = effective_layout(dir, &PyOpt::prefs());
+    let code = layout.as_ref().and_then(|l| l.main.parent());
+    version_in(code.unwrap_or(&comfyui_dir(dir)))
 }
 
 /// "0.38.0"、"v0.4.1"、"0.38.0.dev1" → (0, 38, 0)；看不懂＝None
@@ -410,11 +425,17 @@ pub(super) fn upgrade_backup(code: &Path) -> PathBuf {
     code.parent().unwrap_or(code).join("待刪除").join(format!("ComfyUI升級備份_{}", chrono::Local::now().format("%Y%m%d_%H%M%S")))
 }
 
-/// 開站時自動升級（main.rs 在開 ComfyUI 之前呼叫；ComfyUI 已經開著、「我自己開 ComfyUI」的不要叫）：
-/// 不用升級＝None；試了＝Some(結果)，失敗時還是舊版
+/// 保留使用者自行選定的引擎；0.43 以上可明選維護或並存，不在啟動時升級。
+pub fn auto_upgrade_needed(comfy_dir: &Path) -> bool {
+    let opt = PyOpt::prefs();
+    !opt.external && opt.python.is_empty()
+        && comfy_version(comfy_dir).as_deref().and_then(version_parts).is_some_and(|v| v < (0, 43, 0))
+        && comfy_upgradable(comfy_dir)
+}
+
+/// 開站前升級舊環境；不適用＝None，失敗仍保留舊程式。
 pub fn auto_upgrade_comfy(comfy_dir: &Path, res: &Path) -> Option<Result<(), String>> {
-    // 既有 0.43 以上的使用者可先並存試用，不在啟動時覆寫原版。
-    if comfy_version(comfy_dir).as_deref().and_then(version_parts).is_some_and(|v|v>=(0,43,0)) || !comfy_upgradable(comfy_dir) {
+    if !auto_upgrade_needed(comfy_dir) {
         return None;
     }
     let l = comfy_layout(comfy_dir)?;
@@ -568,7 +589,7 @@ impl MossSupport {
                 version_label(v)
             )),
             MossSupport::Unsupported(v) => Some(format!(
-                "這份 ComfyUI（{}）的程式還沒有 MOSS-Image 支援（官方正式版 0.43.0 起內建）。解法：官方免安裝版按「安裝與修復」會自動升級；自己 clone 的切到 v0.43.0 以後（git checkout v0.43.0）再裝 requirements.txt；別的整合包用它自己的更新器更新到 0.43 以後；或在安裝精靈第二頁選「自動下載 ComfyUI」另外裝一份。模型檔不用重新下載",
+                "這份 ComfyUI（{}）的程式還沒有 MOSS-Image 支援（官方正式版 0.43.0 起內建）。解法：官方免安裝版在「安裝與修復」勾「維護繪圖環境」升級；自己 clone 的切到 v0.43.0 以後（git checkout v0.43.0）再裝 requirements.txt；別的整合包用它自己的更新器更新到 0.43 以後；或在安裝精靈第二頁選「自動下載 ComfyUI」另外裝一份。模型檔不用重新下載",
                 version_label(v)
             )),
         }
@@ -583,17 +604,23 @@ pub(super) fn version_label(v: &Option<String>) -> String {
 /// 看 nodes.py 的 CLIPLoader 有沒有 moss_image。只看 nodes_moss_image.py 在不在不準：ComfyUI 更新會把改過的 nodes.py 換回官方版，
 /// 沒被 git 追蹤的 nodes_moss_image.py 卻留著（2026-10-30 有人這樣中招）
 pub fn moss_support(comfy_dir: &Path) -> MossSupport {
-    let code = comfy_code(comfy_dir);
+    let layout = effective_layout(comfy_dir, &PyOpt::prefs());
+    let code = layout.as_ref().and_then(|l| l.main.parent());
+    moss_support_in(code.unwrap_or(&comfyui_dir(comfy_dir)), layout.as_ref().is_some_and(|l| l.desktop))
+}
+
+pub(super) fn moss_support_in(code: &Path, desktop: bool) -> MossSupport {
+    let version = version_in(code);
     if std::fs::read_to_string(code.join("nodes.py")).is_ok_and(|s| s.contains("\"moss_image\"")) {
         // 0.38 上的舊版補丁（2026-10-30 以前）沒有 MOSS 編輯節點：再蓋一次新補丁
         let edit = std::fs::read_to_string(code.join("comfy_extras").join("nodes_moss_image.py")).is_ok_and(|s| s.contains("TextEncodeMOSSImageEdit"));
-        let old_patch = comfy_version(comfy_dir).is_some_and(|v| v == "0.38.0") && !comfy_layout(comfy_dir).is_some_and(|l| l.desktop);
+        let old_patch = version.as_deref() == Some("0.38.0") && !desktop;
         return if edit || !old_patch { MossSupport::Ready } else { MossSupport::Patchable };
     }
-    if comfy_layout(comfy_dir).is_some_and(|l| l.desktop) {
-        return MossSupport::Desktop(comfy_version(comfy_dir));
+    if desktop {
+        return MossSupport::Desktop(version);
     }
-    match comfy_version(comfy_dir) {
+    match version {
         Some(v) if v == "0.38.0" => MossSupport::Patchable,
         v => MossSupport::Unsupported(v),
     }

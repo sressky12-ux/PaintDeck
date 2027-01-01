@@ -53,6 +53,7 @@ export function init(c) {
   F("peZhOn").checked = !!s.zh;
   F("peZhOn").addEventListener("change", () => { own.zh = true; });
   F("peAuto").checked = !!s.auto;
+  if (F("peSaveIdea")) F("peSaveIdea").checked = !!s.saveIdea;
   F("peDiffOn").checked = s.diff ?? true;
   // 改寫預設：舊版只有「成人（體位）」勾選框，勾著的就換成選單的 adult
   F("pePreset").value = s.preset || (s.adult ? "adult" : "auto");
@@ -102,7 +103,7 @@ export function init(c) {
   F("peDiffOn").onchange = () => { renderDiff(); save(); };
   F("peRatioApply").onclick = applyRatio;
   F("peOut").addEventListener("input", () => { if (cur()) { cur().prompt = F("peOut").value; cur().edited = true; save(); renderDiff(); } });
-  for (const id of ["peIdea", "peZhOn", "peAuto"]) F(id).addEventListener("change", save);
+  for (const id of ["peIdea", "peZhOn", "peAuto", "peSaveIdea"]) F(id)?.addEventListener("change", save);
   F("peIdea").addEventListener("input", save);
   F("peBox").addEventListener("toggle", save);
   const q = F("peQuick");
@@ -136,18 +137,19 @@ async function loadBrains() {
 }
 
 /** 隨機頁「AI 組成完整提示詞」：提示詞框的 tag 當想法，照現在的改寫預設寫成完整提示詞；結果在 AI 改寫區，按「套用」才進提示詞 */
-export function composeFromPrompt() {
-  const text = ctx?.prompt.value.trim();
+export function composeFromPrompt({ idea, accept } = {}) {
+  if (busy) { toast("正在改寫，請等這次完成"); return null; }
+  const text = idea?.trim() || ctx?.prompt.value.trim();
   if (!text) { toast("提示詞框是空的：先點幾個詞，或抽幾個", "err"); return null; }
   F("peIdea").value = text;
   F("peBox").open = true;
   save();
   F("peBox").scrollIntoView({ block: "start", behavior: "smooth" });
-  return run({ fresh: true });
+  return run({ fresh: true, accept });
 }
 function save() {
   store.set("pe", { list: V.list.slice(-30), i: V.i, applied, seed: peSeed, zhCost, idea: F("peIdea").value,
-    ...(own.zh ? { zh: F("peZhOn").checked } : {}), auto: F("peAuto").checked, open: F("peBox").open, diff: F("peDiffOn").checked,
+    ...(own.zh ? { zh: F("peZhOn").checked } : {}), auto: F("peAuto").checked, saveIdea: !!F("peSaveIdea")?.checked, open: F("peBox").open, diff: F("peDiffOn").checked,
     preset: F("pePreset").value, pose: F("pePose").value, poseCtl: F("pePoseCtl").checked });
 }
 
@@ -367,6 +369,12 @@ async function run(opts = {}) {
     render();
     return null;
   }
+  if (opts.accept && (result.fallback || !opts.accept(result.prompt))) {
+    out.value = "";
+    status("未套用這次改寫，原提示詞已保留。", "err");
+    render();
+    return null;
+  }
   const v = {
     task: body.task, base: t, idea: result.idea || body.idea, instruction: body.instruction, prompt: result.prompt, wh_ratio: result.wh_ratio,
     ratio_follow: result.ratio_follow, zh: result.zh || "", reasoning: result.reasoning || think, seconds: result.seconds,
@@ -521,12 +529,15 @@ export async function beforeGenerate() {
   return true;
 }
 
-// 存進生成參數（圖庫顯示、重用參數用）：目前的提示詞是不是從 AI 改寫來的
+// 存進生成參數（圖庫顯示、重用參數用）：目前的提示詞是不是從 AI 改寫來的；勾了「存想法到圖庫」時也能單獨帶 idea
 export function paramsFor(prompt) {
-  if (!applied || !prompt) return {};
+  const manualIdea = F("peSaveIdea")?.checked ? F("peIdea").value.trim() : "";
+  if (!applied || !prompt) return manualIdea ? { idea: manualIdea } : {};
   const norm = (s) => s.replace(/\s+/g, " ").trim();
-  if (norm(prompt) !== norm(applied.prompt) && !norm(prompt).startsWith(norm(applied.prompt).slice(0, 80))) return {};
-  const out = { idea: applied.idea, pe_prompt: applied.ai || applied.prompt };
+  if (norm(prompt) !== norm(applied.prompt) && !norm(prompt).startsWith(norm(applied.prompt).slice(0, 80))) {
+    return manualIdea ? { idea: manualIdea } : {};
+  }
+  const out = { idea: manualIdea || applied.idea, pe_prompt: applied.ai || applied.prompt };
   // 姿勢參考圖：提示詞是這次成人改寫的結果、而且還勾著「姿勢參考圖」才送（graphs.rs 接 Fun ControlNet）
   if (applied.control && F("pePoseCtl").checked && ["qwen21", "moss"].includes(ctx.family())) out.pose_control = applied.control;
   return out;
@@ -544,13 +555,15 @@ export function restore(p) {
       V.i = V.list.length - 1;
     }
     applied = { idea: p.idea, prompt: p.prompt || p.pe_prompt, ai: p.pe_prompt };
+  } else if (F("peSaveIdea")) {
+    F("peSaveIdea").checked = true;
   }
   F("peBox").open = true;
   save();
   render();
 }
 
-// 升級換模型（拿掉官方 PE、舊的 Huihui 9B，後端 server\api_pe.rs retire_old_models）：改寫框裡顯示進度，換階段時跳一次通知
+// 舊模型相容性提示；保留讀取舊版伺服器狀態的能力。
 let retirePhase = "";
 function showRetire(r) {
   const box = $("#peRetire");
@@ -637,5 +650,5 @@ export function mmprojFix(text) {
 
 export function peModelFix(text) {
   if (!/找不到 AI 改寫用的通用模型/.test(text || "")) return null;
-  return el("a", { class: "akey sm go", href: "/setup#models" }, "去下載 Qwen4 35B");
+  return el("a", { class: "akey sm go", href: "/setup#models/pe" }, "去下載 Qwen4 35B");
 }

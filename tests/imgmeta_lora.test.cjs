@@ -10,9 +10,12 @@ async function loadMod(relPath) {
   return import(pathToFileURL(path.join(ROOT, relPath)).href);
 }
 
-test("imgmeta.js: missingLoras、resolveInstalledLora、assetKey 與 preferredHubSource 正確判斷缺漏、改名對應與中英優先來源", async () => {
-  const { missingLoras, resolveInstalledLora, preferredHubSource, stem, findIn, assetKey, mountMissingAssets } = await loadMod("ui/js/imgmeta.js");
+test("imgmeta.js: missingLoras、resolveInstalledLora、assetKey、preferredHubSource 與 matchBadgeText 正確判斷缺漏、改名與同名候選", async () => {
+  const { missingLoras, resolveInstalledLora, preferredHubSource, matchBadgeText, stem, findIn, assetKey, mountMissingAssets } = await loadMod("ui/js/imgmeta.js");
   assert.equal(typeof mountMissingAssets, "function");
+  assert.equal(matchBadgeText({ exact: true, match_kind: "exact_file" }), "✓ 精確命中");
+  assert.equal(matchBadgeText({ exact: false, match_kind: "ambiguous_file" }), "同名候選（請確認）");
+  assert.equal(matchBadgeText({ exact: false, match_kind: "keyword" }), "相似候選");
   assert.equal(assetKey("model", "moss_image_sft.safetensors"), "model:moss_image_sft");
   assert.equal(assetKey("lora", "moss_image_sft.safetensors"), "lora:moss_image_sft");
   assert.equal(stem("moss/优化_暖阳辉光_Afterlight.safetensors"), "优化_暖阳辉光_afterlight");

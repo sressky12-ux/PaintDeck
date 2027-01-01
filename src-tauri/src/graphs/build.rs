@@ -2,6 +2,7 @@
 
 use super::*;
 use super::builder::model_chain;
+use super::edits::pose_image;
 use super::edits::{MMIMG_OUTPAINT_HINT, OUTPAINT_HINT, SNAP_MODES, STRIP_MAX_OUT, control_list, edit_mmimage_params, edit_qwen_params, edit_uses_mmimage, hires, mask_bbox, mmimage_cond, mmimage_decode, mmimage_graph, mmimage_sample, moss_control, sample, snap_number, steppe_latent};
 
 pub fn build(p: &Value, input_dir: &Path, seed_offset: i64) -> R<(Map<String, Value>, Value)> {
@@ -105,7 +106,7 @@ fn build_inner(p: &Value, input_dir: &Path, seed_offset: i64, fixed_input: bool)
                 .filter(|_| !p["pose_control"].get("adapter").and_then(Value::as_str).is_some_and(|a| !a.is_empty()));
             let (lat, denoise) = match pose_depth {
                 Some(file) => {
-                    let li = g.add("LoadImage", json!({"image": format!("{POSE_INPUT}/{file}")}));
+                    let li = g.add("LoadImage", json!({"image": pose_image(&p["pose_control"], file)}));
                     let src = g.scale(&li, w0, h0, "center", "lanczos");
                     (g.encode(&src, w0, h0), f(p["pose_control"].get("denoise"), 0.95))
                 }

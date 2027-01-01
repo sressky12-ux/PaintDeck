@@ -1,5 +1,7 @@
 // 片場的自由設定：尺寸、秒數、底模、取樣、分窗、自訂旗標與設定組。
 // 清單一律問後端和 Tela 本身，這裡不養白名單，引擎更新後新選項直接能用。
+import { paintTelaKnobs } from "./tela-media-ui.js";
+import { fillCheckpoints, modelSummary, modelUsable, requirements, missingLabel } from "../tela-catalog.js";
 import { api } from "../util.js";
 import { autoWindow, normalizeTune, presetTune, settings, sizes, spectralBlock, storedSetup, telaLayout } from "./recipe.js";
 
@@ -15,13 +17,15 @@ export function presetOf(setup) {
   return structuredClone(storedSetup(settings({ setup })));
 }
 
-export function mountTelaOptions({ shot, change, notify, setSetup, resize, locked }) {
+export function mountTelaOptions({ shot, change, notify, setSetup, resize, locked, assets }) {
+  let checkKey="", probeId=0;
   let models = null, loading = null, flags = [], presets = { items: [], default: null };
 
   const tune = (patch) => change(() => {
     const s = shot(), now = settings(s).tune;
     setSetup(s, "tune", normalizeTune({ ...now, ...patch }));
   });
+  $("telaAssist").addEventListener("tela-catalog",()=>paintTelaKnobs(settings(shot()).tune.extra,assets(),extra=>tune({extra}),flags));
   const size = (w, h) => change(() => setSetup(shot(), "size", w + "x" + h));
   // 32 倍數是模型的硬規定，直接幫使用者靠到最近的，不用自己算。
   const snap = (v) => Math.max(128, Math.min(8192, Math.round((+v || 0) / 32) * 32));
@@ -87,13 +91,20 @@ export function mountTelaOptions({ shot, change, notify, setSetup, resize, locke
   }
 
   async function loadModels(force) {
+    if (loading && force) await loading;
     if (loading || (models && !force)) return loading;
+    checkKey=""; probeId++;
     loading = api("/api/film/tela").then((r) => {
       models = r;
       flags = r.flags || [];
       $("telaFlags").replaceChildren(...flags.map((f) => new Option("", f)));
       paintModels(settings(shot()));
-    }).catch(() => { $("telaModelHint").textContent = "讀不到底模清單，請按重新掃描。"; }).finally(() => { loading = null; });
+      paintTelaKnobs(settings(shot()).tune.extra,assets(),extra=>tune({extra}),flags);
+    }).catch(() => {
+      models=null;
+      $("telaModelHint").textContent = "讀不到底模清單，請按重新掃描。";
+      if(settings(shot()).engine==="tela")$("genModelState").textContent=$("telaModelHint").textContent;
+    }).finally(() => { loading = null; });
     return loading;
   }
   function pick(el, list, value, empty) {
@@ -102,23 +113,42 @@ export function mountTelaOptions({ shot, change, notify, setSetup, resize, locke
     el.value = value;
   }
   function paintModels(cfg) {
-    const list = models?.choices || [], main = models?.default;
-    pick($("telaModel"), list, cfg.model, main ? "跟著預設 · " + main : "跟著預設");
+    const entry = fillCheckpoints($("telaModel"), models, cfg.model);
     pick($("tuneText"), models?.text_encoders || [], cfg.tune.text_encoder, "自動");
-    $("modelDefault").disabled = !list.includes(cfg.model) || cfg.model === main;
-    if (!models) return;
-    $("telaModelHint").textContent = cfg.model && !list.includes(cfg.model)
-      ? "這台電腦沒有這顆底模，請改選，或把檔案放進 models\\tela\\diffusion_models。"
-      : list.length + " 顆可用。放進 models\\tela\\diffusion_models 後按重新掃描；INT4、INT8 會看檔名自動載入。";
+    $("modelDefault").disabled = !cfg.model || entry?.state !== "ready" || cfg.model === models?.catalog?.preference;
+    if (cfg.engine==="tela") $("genModelName").textContent=cfg.model||models?.default||"跟著預設";
+    const report=(text,alert=false)=>{
+      if(settings(shot()).engine!=="tela")return;
+      $("genModelState").textContent=(cfg.model?"指定":"跟著預設")+" · "+text;
+      $("genShotModel").dataset.alert=String(alert);
+    };
+    if (!models) {report("讀取中…");return;}
+    const key = JSON.stringify([cfg.model, cfg.tune.text_encoder, models.default, cfg.engine]);
+    if (key===checkKey) return;
+    checkKey=key;
+    const id=++probeId, hint=$("telaModelHint"), base=modelSummary(entry);
+    hint.textContent=base;
+    $("modelNeeds").hidden=true;
+    if (cfg.engine!=="tela" || !modelUsable(entry)) {report(base,true);return;}
+    report("檢查中…");
+    requirements(api,cfg.model,cfg.tune.text_encoder).then(plan=>{
+      if (id!==probeId) return;
+      hint.textContent=base+"。"+missingLabel(plan);
+      $("modelNeeds").hidden=!plan.names.length;
+      report(plan.names.length?"缺 "+plan.names.length+" 項 · 查看缺件":"套件齊全 · 變更底模",!!plan.names.length);
+    }).catch(e=>{ if(id===probeId){ hint.textContent=base+"。"+e.message;report(e.message,true); } });
   }
+  $("modelNeeds").onclick=()=>$("openLab").click();
+  window.addEventListener("paintdeck-models-changed",()=>loadModels(true));
   $("telaModel").onchange = (e) => change(() => setSetup(shot(), "model", e.target.value));
   $("modelRefresh").onclick = () => loadModels(true);
   $("modelDefault").onclick = async () => {
     const name = settings(shot()).model;
+    if(!name)return;
     try {
       await api("/api/film/tela/engine", { json: { action: "model", name } });
       await loadModels(true);
-      notify("以後新鏡頭預設用 " + name);
+      notify("跟著預設的鏡頭將使用 " + name);
     } catch (e) { notify(e.message); }
   };
 
@@ -170,7 +200,14 @@ export function mountTelaOptions({ shot, change, notify, setSetup, resize, locke
     if (!name || !confirm("刪除設定組「" + name + "」？")) return;
     await putPresets((p) => ({ items: p.items.filter((x) => x.name !== name), default: p.default === name ? null : p.default }));
   });
-  const ready = api("/api/film/presets").then((r) => { presets = r; paintPresets(); }).catch((e) => { $("presetHint").textContent = "設定組讀取失敗：" + e.message; });
+  const ready = api("/api/film/presets").then((r) => {
+    // Never replace the fallback with a partial response: first launch has no
+    // existing project to fall back to, and must still open without a preset.
+    if (!Array.isArray(r?.items) || r.items.some(p=>!p || typeof p.name!=="string" || !p.setup)) {
+      throw Error("設定組格式不完整，先使用內建設定。");
+    }
+    presets = r; paintPresets();
+  }).catch((e) => { $("presetHint").textContent = "設定組讀取失敗：" + e.message; });
 
   function paint(s, cfg) {
     const t = cfg.tune, lock = locked(s), [w, h] = cfg.size.split("x"), plan = telaLayout(s);
@@ -182,6 +219,11 @@ export function mountTelaOptions({ shot, change, notify, setSetup, resize, locke
     const spare = plan.frames - (s.motion ? 22 : 0) - s.length;
     $("netFrames").textContent = "實拍 " + plan.frames + " 格" + (s.motion ? "，含前鏡 22 格" : "") + (spare ? "，裁掉片尾 " + spare + " 格" : "") +
       (plan.windows.length > 1 ? "；分 " + plan.windows.length + " 窗，提示詞 " + plan.beats.length + " 段" : "");
+    const scale=t.extra.find(x=>!x.off && x.flag==="--latent-upscaler")?.value;
+    if(scale && !["off","none"].includes(scale)) {
+      const exact=scale.match(/:size=(\d+)x(\d+)(?:$|:)/),times=scale.match(/:x(\d+)(?:$|:)/);
+      $("netFrames").textContent+=exact?"；放大至 "+exact[1]+"×"+exact[2]:times?"；放大至 "+w*times[1]+"×"+h*times[1]:"；已啟用潛空間放大";
+    }
     $("tuneSampler").value = t.sampler; $("tuneShift").value = t.shift; $("tuneCfg").value = t.cfg; $("tuneCrf").value = t.crf;
     $("tuneNegative").value = t.negative; $("tuneQuant").value = t.quant; $("tuneSpectral").value = t.spectral;
     const why = spectralBlock(s);
@@ -198,10 +240,11 @@ export function mountTelaOptions({ shot, change, notify, setSetup, resize, locke
     $("windowLabel").textContent = plan.windows.length > 1 ? plan.windows.length + " 窗" : "不分窗";
     $("windowFrames").value = win.frames; $("windowOverlap").value = win.overlap; $("windowBlend").value = win.blend; $("windowRope").value = win.rope;
     paintExtra(t.extra, lock);
+    paintTelaKnobs(t.extra,assets(),extra=>tune({extra}),flags);
     paintModels(cfg);
     void loadModels();
   }
-  return { paint, paintPresets: paintPresetButtons, ready, starter: () => {
+  return { paint, hide(){checkKey="";probeId++;}, paintPresets: paintPresetButtons, ready, starter: () => {
     const item = presets.items.find((x) => x.name === presets.default);
     return item ? presetOf(item.setup) : null;
   } };

@@ -121,6 +121,24 @@ test("自動列與開關可跨草稿還原，舊草稿同名不推定為自動�
   assert.deepEqual(g.params().loras, []);
 });
 
+test("改圖格式和像素隨草稿還原，固定尺寸與關閉改圖時不夾帶像素", () => {
+  const g = page();
+  g.field("autoSize").type = "checkbox";
+  g.field("autoSize").checked = true;
+  g.field("mossEditFormat").value = "ai-toolkit (kv_cache off)";
+  g.field("mossEditPixels").value = "812345";
+  g.setMossEdit(true);
+  const draft = g.captureDeckBranch();
+  g.field("autoSize").checked = false;
+  assert.equal(g.params().edit_pixels, undefined);
+  g.applyForm(draft);
+  assert.equal(g.params().moss_edit, "ai-toolkit (kv_cache off)");
+  assert.equal(g.params().edit_pixels, 812345);
+  g.setMossEdit(false);
+  assert.equal(g.params().edit_pixels, undefined);
+  assert.equal(g.params().moss_edit, undefined);
+});
+
 test("下載完成只套用到仍在等它的改圖用途", () => {
   for (const change of [g=>g.setMossEdit(false), g=>g.snap(true),
     g=>g.applyForm({mode:"img2img", mossEdit:true, loras:[]}), null]) {

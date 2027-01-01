@@ -1002,6 +1002,20 @@ function initAlbums() {
       toast("已改名", "ok");
     } catch (e) { toast(`改名失敗：${e.message}`, "err"); }
   };
+  F("albumNoteBtn").onclick = async () => {
+    if (!album) return;
+    const raw = prompt("相簿備註（留空可清除）：", album.note || "");
+    if (raw === null) return;
+    const note = raw.trim();
+    if (note === (album.note || "")) return;
+    try {
+      const r = await api(`/api/albums/${album.id}`, { json: { note } });
+      album = r.album;
+      paintAlbumNote(album);
+      refreshSideAlbums();
+      toast(note ? "已更新備註" : "已清除備註", "ok");
+    } catch (e) { toast(`更新備註失敗：${e.message}`, "err"); }
+  };
   F("albumUnlink").onclick = () => deleteAlbum(false);
   F("albumNuke").onclick = () => deleteAlbum(true);
   F("albumPickCreate").onclick = () => {
@@ -1012,11 +1026,21 @@ function initAlbums() {
   F("albumPickNew").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); F("albumPickCreate").click(); } });
 }
 
+function paintAlbumNote(a) {
+  const n = F("albumNote");
+  if (!n) return;
+  const text = a?.note || "";
+  n.textContent = text;
+  n.title = text;
+  n.hidden = !text;
+}
+
 function openAlbum(a) {
   view = "albums";
   album = a;
   F("albumName").textContent = a.name;
   F("albumCount").textContent = `${a.count} 張`;
+  paintAlbumNote(a);
   syncNavActive();
   clearSel();
   reload();
@@ -1041,10 +1065,11 @@ async function renderAlbums() {
       grid.replaceChildren(el("div", { class: "empty-state" }, "還沒有相簿。按上面的「＋ 新相簿」，或多選圖片按「加入相簿…」。"));
       return;
     }
-    grid.replaceChildren(...albums.map((a) => el("button", { class: "album-card", type: "button", "data-album": a.id, onclick: () => openAlbum(a) },
+    grid.replaceChildren(...albums.map((a) => el("button", { class: "album-card", type: "button", "data-album": a.id, title: a.note ? `${a.name} — ${a.note}` : a.name, onclick: () => openAlbum(a) },
       a.cover ? el("img", { class: "cover", src: galleryThumbUrl(a.cover), loading: "lazy", alt: "" }) : el("span", { class: "cover none" }, "空的"),
       el("b", { translate: "no", title: a.name }, a.name),
-      el("span", { class: "n" }, `${a.count} 張`))));
+      el("span", { class: "n" }, `${a.count} 張`),
+      a.note ? el("span", { class: "muted sm", translate: "no", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, a.note) : null)));
   } catch (e) {
     if (my !== reqSeq) return;
     grid.replaceChildren(el("div", { class: "empty-state err" }, "相簿載入失敗：" + e.message, el("button", { class: "btn sm", onclick: renderAlbums }, "重試")));
@@ -1555,11 +1580,33 @@ function handleLeft() {
   return r.left - s.left + (r.width * cmp.x) / 100;
 }
 
-// ---------------------------------------------------------------- 從圖庫挑一張（給輸入圖用）
-export async function pickFromGallery(cb, { video = false, title = "" } = {}) {
+// ---------------------------------------------------------------- 從圖庫挑一張／多選（給輸入圖與訓練圖用）
+export async function pickFromGallery(cb, { video = false, title = "", multi = false } = {}) {
   const g = F("gpGrid");
+  const bar = F("gpMultiBar");
+  const countEl = F("gpMultiCount");
+  const okBtn = F("gpMultiOk");
+  const cancelBtn = F("gpMultiCancel");
+  const picked = new Map();
+  const syncMulti = () => {
+    if (!bar) return;
+    bar.hidden = !multi;
+    if (!multi) return;
+    countEl.textContent = `已選 ${picked.size} 張`;
+    okBtn.disabled = picked.size === 0;
+  };
+  if (bar) {
+    okBtn.onclick = () => {
+      if (!picked.size) return;
+      const list = [...picked.values()];
+      closeModal("#galPicker");
+      cb(list);
+    };
+    cancelBtn.onclick = () => closeModal("#galPicker");
+  }
+  syncMulti();
   g.innerHTML = "載入中…";
-  F("gpTitle").textContent = title || (video === "only" ? "從圖庫選一支影片" : "從圖庫選一張");
+  F("gpTitle").textContent = title || (video === "only" ? "從圖庫選一支影片" : multi ? "從圖庫選多張" : "從圖庫選一張");
   openModal("#galPicker");
   const r = await api(`/api/gallery?limit=120${video === "only" ? "&mode=video" : ""}`);
   g.innerHTML = "";
@@ -1568,16 +1615,30 @@ export async function pickFromGallery(cb, { video = false, title = "" } = {}) {
     const vid = isVideo(rec);
     if (vid ? !video : video === "only") continue;
     n++;
-    const pick = () => { if (rec.missing) return toast("這張的檔案不見了", "err"); closeModal("#galPicker"); cb(rec); };
-    g.append(el("div", {
+    let tile;
+    const pick = () => {
+      if (rec.missing) return toast("這張的檔案不見了", "err");
+      if (!multi) { closeModal("#galPicker"); cb(rec); return; }
+      if (picked.has(rec.id)) picked.delete(rec.id);
+      else picked.set(rec.id, rec);
+      const on = picked.has(rec.id);
+      tile.classList.toggle("selected", on);
+      tile.setAttribute("aria-pressed", String(on));
+      syncMulti();
+    };
+    tile = el("div", {
       class: "g" + (rec.missing ? " missing" : "") + (vid ? " vid" : ""),
       tabindex: 0,
       role: "button",
+      ...(multi ? { "aria-pressed": "false" } : {}),
       "aria-label": (rec.idea || rec.prompt || (vid ? "影片" : "圖片")).slice(0, 80),
       onclick: pick,
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } },
     },
-      el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "" }), el("span", { class: "miss-tag" }, "檔案不見了")));
+      el("img", { src: galleryThumbUrl(rec.id), loading: "lazy", alt: "" }),
+      multi ? el("span", { class: "check", "aria-hidden": "true" }) : null,
+      el("span", { class: "miss-tag" }, "檔案不見了"));
+    g.append(tile);
   }
   if (!n) g.textContent = video === "only" ? "圖庫裡還沒有影片" : "圖庫是空的";
 }

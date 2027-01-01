@@ -37,12 +37,12 @@ pub struct Family {
 /// 魔塔 2026-10-30 改照網頁版的底模清單（GET /api/v1/muse/predict/unauth/defaultTemplateV2 → IMAGE／VIDEO 的 supportSDVersionList 的 sub_value）：
 /// 以前用大底模（vision_foundation）篩，Qwen-Image-2.1 的正式寫法是「大底模 QWEN_IMAGE_20_B＋子底模 QWEN_IMAGE_2_1」，漏掉四成（1968／3309）
 pub const FAMILIES: [Family; 10] = [
-    Family { id: "anima", label: "Anima（動漫）", civitai: &["Anima"], modelscope: None, usable: true },
-    Family { id: "qwen21", label: "Qwen 2.1（編輯）", civitai: &["Qwen 2.1"], modelscope: Some(&["QWEN_IMAGE_2_1", "QWEN_IMAGE_2_1_TURBO"]), usable: true },
-    Family { id: "moss", label: "MOSS-Image（文生圖繪圖）", civitai: &["MOSS Image", "MOSS Image Base"], modelscope: Some(&["MOSS_IMAGE_SFT"]), usable: true },
-    Family { id: "sdxl", label: "SDXL（含 Pony、Illustrious、NoobAI）", civitai: &["SDXL 1.0", "Pony", "Illustrious", "NoobAI"], modelscope: Some(&["SD_XL"]), usable: true },
-    Family { id: "sd15", label: "SD 1.5", civitai: &["SD 1.5"], modelscope: Some(&["SD_1_5"]), usable: false },
-    Family { id: "flux", label: "Flux", civitai: &["Flux.1 D", "Flux.1 S", "Flux.1 Krea", "Flux.2 D"], modelscope: Some(&["FLUX1_DEV", "FLUX1_KONTEXT", "FLUX2_DEV", "FLUX2_KLEIN_4B", "FLUX2_KLEIN_9B", "FLUX2_KLEIN_BASE_4B", "FLUX2_KLEIN_BASE_9B"]), usable: false },
+    Family { id: "anima", label: "Anima（動漫）", civitai: &["Anima", "Anima Turbo"], modelscope: None, usable: true },
+    Family { id: "qwen21", label: "Qwen 2.1（編輯）", civitai: &["Qwen 2.1", "Qwen 2.1 Turbo"], modelscope: Some(&["QWEN_IMAGE_2_1", "QWEN_IMAGE_2_1_TURBO"]), usable: true },
+    Family { id: "moss", label: "MOSS-Image（文生圖繪圖）", civitai: &["MOSS Image", "MOSS Image Base", "MOSS Image Turbo"], modelscope: Some(&["MOSS_IMAGE_SFT"]), usable: true },
+    Family { id: "sdxl", label: "SDXL（含 Pony、Illustrious、NoobAI）", civitai: &["SDXL 1.0", "SDXL Turbo", "SDXL Lightning", "SDXL Hyper", "SDXL 1.0 LCM", "SDXL Distilled", "Pony", "Illustrious", "NoobAI"], modelscope: Some(&["SD_XL"]), usable: true },
+    Family { id: "sd15", label: "SD 1.5", civitai: &["SD 1.5", "SD 1.5 Hyper", "SD 1.5 LCM"], modelscope: Some(&["SD_1_5"]), usable: false },
+    Family { id: "flux", label: "Flux", civitai: &["Flux.1 D", "Flux.1 S", "Flux.1 Krea", "Flux.1 Kontext", "Flux.2 D", "Flux.2 Klein 4B", "Flux.2 Klein 4B-base", "Flux.2 Klein 9B", "Flux.2 Klein 9B-base"], modelscope: Some(&["FLUX1_DEV", "FLUX1_KONTEXT", "FLUX2_DEV", "FLUX2_KLEIN_4B", "FLUX2_KLEIN_9B", "FLUX2_KLEIN_BASE_4B", "FLUX2_KLEIN_BASE_9B"]), usable: false },
     Family { id: "krea2", label: "Krea 2", civitai: &["Krea 2", "Krea 2 Turbo"], modelscope: Some(&["KREA_2_TURBO"]), usable: true },
     Family { id: "ltx", label: "LTX-2.3（影片）", civitai: &["LTXV 2.3", "LTXV2", "LTXV"], modelscope: Some(&["LTX_VIDEO_2_3"]), usable: false },
     Family { id: "h3", label: "MiniMax H3（影片）", civitai: &["MiniMax H3"], modelscope: Some(&["MINIMAX_H3"]), usable: true },
@@ -123,12 +123,28 @@ pub fn civitai_types(kind: &str) -> &'static [&'static str] {
 
 /// C 站 /api/v1/models 的查詢參數。family 空的＝不限底模；sort：downloads｜rating｜newest
 pub fn civitai_query(kind: &str, fam: &str, q: &str, sort: &str, nsfw: bool, cursor: &str) -> Vec<(&'static str, String)> {
+    civitai_query_limit(kind, fam, q, sort, nsfw, cursor, 24)
+}
+
+pub fn civitai_query_limit(
+    kind: &str,
+    fam: &str,
+    q: &str,
+    sort: &str,
+    nsfw: bool,
+    cursor: &str,
+    limit: u32,
+) -> Vec<(&'static str, String)> {
     let sort = match sort {
         "rating" => "Highest Rated",
         "newest" => "Newest",
         _ => "Most Downloaded",
     };
-    let mut out: Vec<(&str, String)> = vec![("limit", "24".into()), ("sort", sort.into()), ("nsfw", nsfw.to_string())];
+    let mut out: Vec<(&str, String)> = vec![
+        ("limit", limit.clamp(1, 100).to_string()),
+        ("sort", sort.into()),
+        ("nsfw", nsfw.to_string()),
+    ];
     for t in civitai_types(kind) {
         out.push(("types", (*t).into()));
     }
@@ -514,6 +530,28 @@ pub fn lora_stem(raw: &str) -> String {
     low
 }
 
+/// 去掉路徑、副檔名與常見分隔符號的小寫精簡主檔名（容許 `-` / `_` / 空白差異）
+pub fn lora_compact_stem(raw: &str) -> String {
+    lora_stem(raw)
+        .chars()
+        .filter(|c| c.is_alphanumeric() || is_cjk(*c))
+        .collect()
+}
+
+/// 從 LoRA 的相對路徑前綴（如 `moss\foo.safetensors`、`qwen21/bar.safetensors`）推論家族
+pub fn infer_family_from_lora_path(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    let (dir, _) = trimmed.rsplit_once(['/', '\\'])?;
+    let first = dir.split(['/', '\\']).next()?.trim().to_lowercase();
+    if first.is_empty() {
+        return None;
+    }
+    if let Some(f) = family(&first) {
+        return Some(f.id);
+    }
+    infer_family_from_model_name(&first)
+}
+
 /// 從圖片讀出的主模型檔名猜測目標家族（幫助 C 站／魔塔搜 LoRA 提準）
 pub fn infer_family_from_model_name(model: &str) -> Option<&'static str> {
     let m = model.trim().to_lowercase();
@@ -577,28 +615,85 @@ fn is_noise_segment(seg: &str) -> bool {
     }
     if matches!(
         low.as_str(),
-        "lora" | "lyco" | "style" | "turbo" | "fast" | "fp8" | "fp16" | "bf16" | "int4" | "int8"
-            | "sft" | "base" | "v1" | "v2" | "v3" | "v4" | "v1.0" | "v2.0" | "v1.5" | "final"
+        "lora" | "lyco" | "locon" | "dora" | "style" | "styles" | "turbo" | "fast" | "fp8" | "fp16"
+            | "bf16" | "int4" | "int8" | "sft" | "base" | "v1" | "v2" | "v3" | "v4" | "v1.0"
+            | "v2.0" | "v1.5" | "final" | "comfy" | "comfyui" | "timestep" | "timesteps" | "ckpt"
+            | "checkpoint" | "ema" | "model" | "weights" | "weight" | "latest" | "last" | "train"
+            | "trained" | "rank" | "alpha"
             | "加速" | "画风" | "畫風" | "优化" | "優化" | "风格" | "風格" | "角色" | "人物"
             | "写实" | "寫實" | "触发词" | "觸發詞"
     ) {
         return true;
     }
-    if let Some(rest) = low.strip_prefix("cfg") {
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    // 純數字（如 000020、1500、2026）
+    if low.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // 訓練步數與輪次標記：step1495 / step000150 / steps35 / 35steps / epoch0150 / ep10 / e10 / st8000 / c1
+    for prefix in ["steps", "step", "epoch", "ep", "st", "cfg", "dim", "v"] {
+        if let Some(rest) = low.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                return true;
+            }
+        }
+    }
+    if let Some(rest) = low.strip_suffix("steps").or_else(|| low.strip_suffix("step")) {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
             return true;
         }
     }
-    if let Some(rest) = low.strip_prefix('v') {
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+    if let Some(rest) = low.strip_prefix('c').or_else(|| low.strip_prefix('e')) {
+        if !rest.is_empty() && rest.len() <= 4 && rest.chars().all(|c| c.is_ascii_digit()) {
             return true;
+        }
+    }
+    // LoRA rank/alpha 標記：r16a16 / r32a16
+    if let Some(rest) = low.strip_prefix('r') {
+        if let Some((a, b)) = rest.split_once('a') {
+            if !a.is_empty() && !b.is_empty() && a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
         }
     }
     false
 }
 
-/// 把 LoRA 檔名整理成 1～3 組由精準到寬鬆的搜尋關鍵字（適用中文與英文命名）
+/// 辨識底模／家族名稱詞：C 站查詢已帶 baseModels 時，這些詞塞進 query 會造成 OR 洗版
+fn is_family_token(seg: &str) -> bool {
+    matches!(
+        seg.trim().to_lowercase().as_str(),
+        "moss" | "mossimage" | "anima" | "qwen" | "qwen21" | "krea" | "krea2" | "sdxl" | "sd15"
+            | "flux" | "flux1" | "flux2" | "ilxl" | "il" | "pony" | "ponyxl" | "illustrious"
+            | "noobai" | "noob" | "ltx" | "ltxv" | "minimax" | "h3" | "image"
+    )
+}
+
+/// 拆分黏在字尾的版本號（如 RBEv2 -> RBE、nai5v2 -> nai5）；前面至少要有 2 個字母避免誤拆
+fn strip_trailing_version(seg: &str) -> Option<&str> {
+    let bytes = seg.as_bytes();
+    let v_pos = bytes.iter().rposition(|&b| b == b'v' || b == b'V')?;
+    let head = &seg[..v_pos];
+    let tail = &seg[v_pos + 1..];
+    if head.len() >= 2
+        && head.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2
+        && !tail.is_empty()
+        && tail.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && tail.chars().any(|c| c.is_ascii_digit())
+    {
+        Some(head)
+    } else {
+        None
+    }
+}
+
+/// 把 LoRA 檔名整理成 1～4 組由精準到寬鬆的搜尋關鍵字（適用中文與英文命名）。
+/// 當已知目標家族（want_fam）或檔名含其他實詞時，會自動排除底模家族毒詞（如 moss、anima），
+/// 避免 Civitai 搜尋把整個底模的熱門模型塞滿前 24 筆。
 pub fn lora_search_terms(raw_name: &str) -> Vec<String> {
+    lora_search_terms_for(raw_name, None)
+}
+
+pub fn lora_search_terms_for(raw_name: &str, want_fam: Option<&str>) -> Vec<String> {
     let base = raw_name.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
     let stem = {
         let mut s = base;
@@ -623,17 +718,33 @@ pub fn lora_search_terms(raw_name: &str) -> Vec<String> {
     let mut cjk_terms: Vec<String> = vec![];
     let mut latin_terms: Vec<String> = vec![];
     let mut kept: Vec<String> = vec![];
+    let mut core_no_fam: Vec<String> = vec![];
+    let mut stripped_versions: Vec<String> = vec![];
+
+    let push_ci = |list: &mut Vec<String>, s: &str| {
+        if !list.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+            list.push(s.to_string());
+        }
+    };
 
     for seg in raw_segs {
         let cleaned = strip_cn_prefix(seg).trim();
         if cleaned.is_empty() || is_noise_segment(cleaned) {
             continue;
         }
-        kept.push(cleaned.to_string());
+        push_ci(&mut kept, cleaned);
+        if !is_family_token(cleaned) {
+            push_ci(&mut core_no_fam, cleaned);
+            if let Some(head) = strip_trailing_version(cleaned) {
+                if !is_noise_segment(head) && !is_family_token(head) {
+                    push_ci(&mut stripped_versions, head);
+                }
+            }
+        }
         if has_cjk(cleaned) {
-            cjk_terms.push(cleaned.to_string());
-        } else if cleaned.len() >= 3 && cleaned.chars().any(|c| c.is_ascii_alphabetic()) {
-            latin_terms.push(cleaned.to_string());
+            push_ci(&mut cjk_terms, cleaned);
+        } else if cleaned.len() >= 3 && cleaned.chars().any(|c| c.is_ascii_alphabetic()) && !is_family_token(cleaned) {
+            push_ci(&mut latin_terms, cleaned);
         }
     }
 
@@ -651,11 +762,36 @@ pub fn lora_search_terms(raw_name: &str) -> Vec<String> {
             push_uniq(best_cn.clone());
         }
         if !latin_terms.is_empty() {
-            let joined_en = latin_terms.join(" ");
-            push_uniq(joined_en);
+            push_uniq(latin_terms.join(" "));
         }
-        if kept.len() >= 2 {
+        if core_no_fam.len() >= 2 {
+            push_uniq(core_no_fam.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
+        } else if kept.len() >= 2 {
             push_uniq(kept.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
+        }
+    } else if !core_no_fam.is_empty() {
+        // 已知家族或有實詞時，先把去掉家族毒詞（moss/anima…）的精簡片語放最前
+        if !stripped_versions.is_empty() && core_no_fam.len() == 1 {
+            push_uniq(stripped_versions[0].clone());
+        }
+        if core_no_fam.len() <= 3 {
+            push_uniq(core_no_fam.join(" "));
+        } else {
+            push_uniq(core_no_fam.iter().take(3).cloned().collect::<Vec<_>>().join(" "));
+        }
+        if core_no_fam.len() >= 2 {
+            push_uniq(core_no_fam.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
+            // 單一最具辨識度的長詞（例如 masterpieces、nyte、kieed）
+            if let Some(longest) = core_no_fam
+                .iter()
+                .filter(|s| s.chars().count() >= 4 && s.chars().any(|c| c.is_ascii_alphabetic()))
+                .max_by_key(|s| s.chars().count())
+            {
+                push_uniq(longest.clone());
+            }
+        }
+        for sv in &stripped_versions {
+            push_uniq(sv.clone());
         }
     } else if !kept.is_empty() {
         push_uniq(kept.join(" "));
@@ -663,8 +799,17 @@ pub fn lora_search_terms(raw_name: &str) -> Vec<String> {
             push_uniq(kept.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
         }
     }
-    push_uniq(stem.replace('_', " "));
-    out.truncate(3);
+
+    drop(push_uniq);
+    // 只有在還沒任何乾淨詞，或沒帶已知家族時，才把原始 stem 當保底詞（避免把 moss-masterpieces-moss-timestep 原樣送去洗版）
+    if out.is_empty() || want_fam.is_none() {
+        let fallback = stem.replace('_', " ");
+        let t = fallback.trim().to_string();
+        if !t.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+            out.push(t);
+        }
+    }
+    out.truncate(4);
     out
 }
 
@@ -683,8 +828,14 @@ pub fn score_lora_candidate(
     }
 
     let hay = format!("{} {}", item_title.to_lowercase(), fname);
-    let terms = lora_search_terms(want_name);
+    let terms = lora_search_terms_for(want_name, want_family);
     let mut score: u32 = 20;
+
+    let want_compact = lora_compact_stem(want_name);
+    let fname_compact = lora_compact_stem(file_name);
+    if !want_compact.is_empty() && want_compact == fname_compact && want_compact.chars().count() >= 4 {
+        return (94, "exact_file");
+    }
 
     if !want.is_empty() && (fname.contains(&want) || want.contains(&fname)) && fname.chars().count() >= 4 {
         score += 48;
@@ -1033,5 +1184,23 @@ mod tests {
         );
         assert_eq!(k_match, "keyword");
         assert!(s_match > s_wrong_fam, "{s_match} vs {s_wrong_fam}");
+
+        // 2027-01-02 實測案例：去家族毒詞（moss/anima）、訓練步數/輪次、黏尾版本號
+        let tm = lora_search_terms_for("moss\\moss-masterpieces-moss-timestep.safetensors", Some("moss"));
+        assert_eq!(tm, vec!["masterpieces"]);
+        let tn = lora_search_terms_for("moss\\nai3_v5_step1495.safetensors", Some("moss"));
+        assert_eq!(tn, vec!["nai3"]);
+        let tr = lora_search_terms_for("moss\\moss_RBEv2.safetensors", Some("moss"));
+        assert_eq!(tr[0], "RBE");
+        assert!(tr.iter().any(|s| s == "RBEv2"), "{tr:?}");
+        let tk = lora_search_terms_for("moss\\kieed_moss_friend-000020.safetensors", Some("moss"));
+        assert_eq!(tk[0], "kieed friend");
+        assert!(!tk.iter().any(|s| s.to_lowercase().contains("moss") || s.contains("000020")), "{tk:?}");
+        assert_eq!(infer_family_from_lora_path("moss\\target-epoch0150-step000150.safetensors"), Some("moss"));
+        assert_eq!(infer_family_from_lora_path("qwen21/foo.safetensors"), Some("qwen21"));
+        assert_eq!(lora_compact_stem("moss\\Nyte_tyde-Moss.safetensors"), "nytetydemoss");
+        // 連字號與底線不同仍算精確檔名（94 分）
+        let (sc_comp, mk_comp) = score_lora_candidate("foo_bar_baz.safetensors", Some("moss"), "Title", Some("moss"), "foo-bar-baz.safetensors");
+        assert_eq!((sc_comp, mk_comp), (94, "exact_file"));
     }
 }

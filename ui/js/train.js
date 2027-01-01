@@ -4,6 +4,7 @@ import { el, api, toast, copyText, fileB64, galleryThumbUrl } from "./util.js";
 import { sshTarget, authLine, looksLikeSsh } from "./ssh.js";
 export { sshTarget, authLine, looksLikeSsh };
 import { app } from "./state.js";
+import { stopTracked } from "./cloud-recovery.js";
 import { openCloudSettings } from "./agent.js";
 import * as gen from "./gen.js";
 import * as kohaku from "./trainkohaku.js";
@@ -86,6 +87,46 @@ export function percent(run) {
 export function stateName(s) {
   const names = { waiting: "等 ComfyUI 畫完", starting: "準備中", running: "訓練中", done: "煉好了", error: "失敗", stopped: "停止了", interrupted: "中斷了", detached: "還在外面跑" };
   return s ? names[s] || s : "還沒開始";
+}
+
+export function parseCompareStrengths(raw) {
+  const out = [];
+  for (const part of String(raw ?? "").split(/[,，\s]+/)) {
+    if (!part) continue;
+    const v = Number(part);
+    if (Number.isFinite(v) && v >= 0.05 && v <= 2.0 && !out.includes(v)) out.push(v);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+export function buildCompareBody(allEpochs, opts, base) {
+  const excluded = new Set((opts && opts.excludedEpochs) || []);
+  const epochs = [...new Set(allEpochs || [])].sort((a, b) => a - b).filter((n) => !excluded.has(n));
+  const strengths = parseCompareStrengths(opts?.strengthsText ?? "0.6, 0.8, 1.0");
+  const baseline = opts?.baseline !== false;
+  const total = epochs.length * strengths.length + (baseline ? 1 : 0);
+  let error = "";
+  if (!epochs.length) error = "請至少勾選一版";
+  else if (!strengths.length) error = "強度請填 0.05～2.0 的數字（最多 5 個）";
+  else if (total > 60) error = `共 ${total} 張，超過上限 60 張，請少選幾版或幾個強度`;
+  const body = { params: base, strengths };
+  if (epochs.length < (allEpochs || []).length) body.epochs = epochs;
+  if (!baseline) body.baseline = false;
+  return { body, total, epochs, strengths, baseline, error };
+}
+
+function readLocalJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* ignore quota */ }
 }
 
 // ================================================================ 讀寫
@@ -327,7 +368,12 @@ function step2() {
     box("加訓練圖", drop, pick,
       el("div", { class: "toolbar" },
         el("button", { class: "akey sm", type: "button", disabled: lock, onclick: () => pick.click() }, "選檔案"),
-        el("button", { class: "akey sm", type: "button", disabled: lock || video, onclick: () => pickFromGallery(async (rec) => { const v = await call(`/api/train/${p.id}/images`, { gallery_ids: [rec.id] }); if (v) { S.v = { ...S.v, ...v }; afterAdd(v.added, v.skipped); } }, { title: "從圖庫挑一張當訓練圖" }) }, "從圖庫挑")),
+        el("button", { class: "akey sm", type: "button", disabled: lock || video, onclick: () => pickFromGallery(async (recs) => {
+          const ids = (Array.isArray(recs) ? recs : [recs]).map((r) => r?.id).filter(Boolean);
+          if (!ids.length) return;
+          const v = await call(`/api/train/${p.id}/images`, { gallery_ids: ids });
+          if (v) { S.v = { ...S.v, ...v }; afterAdd(v.added, v.skipped); }
+        }, { title: "從圖庫多選訓練圖", multi: true }) }, "從圖庫挑")),
       el("div", { class: "toolbar" }, folder, el("button", { class: "akey sm", type: "button", disabled: lock, onclick: addPath }, "加入這個路徑"))),
     box(`現在 ${rep.count || 0} ${video ? "段" : "張"}（煉${KINDS.find((k) => k[0] === p.kind)[1]}建議 ${sug[0]}～${sug[1]}）`,
       ...(rep.warnings || []).map((w) => el("div", { class: "tr-warn" }, w)),
@@ -346,13 +392,31 @@ async function loadTraits() {
 function step3() {
   const p = cur();
   const f = fam(p.family);
-  const tags = f && f.caption === "tags";
+  const famTags = f && f.caption === "tags";
+  const video = !!(f && f.video);
+  const capKey = `trainCapMode:${p.id}`;
+  const rawMode = readLocalJson(capKey, "auto");
+  const capMode = (rawMode === "tags" && !video) || rawMode === "sentence" ? rawMode : "auto";
+  const tags = capMode === "auto" ? famTags : capMode === "tags";
+  const modeLabel = { auto: "自動（依模型家族）", tags: "強制 tag", sentence: "強制英文句子" };
+  const modeSel = el("select", {
+    class: "sm",
+    disabled: busyKind() === "caption",
+    "aria-label": "自動描述格式",
+    onchange: (e) => {
+      writeLocalJson(capKey, e.target.value);
+      render();
+    },
+  },
+    el("option", { value: "auto", selected: capMode === "auto" }, `自動（預設：${famTags ? "tag" : "英文句子"}）`),
+    el("option", { value: "tags", selected: capMode === "tags", disabled: video }, video ? "強制 tag（影片只能用句子）" : "強制 tag（WD 反推）"),
+    el("option", { value: "sentence", selected: capMode === "sentence" }, "強制英文句子（看圖語言模型）"));
   const files = liveFiles(S.v);
   const empty = files.filter((x) => !(S.v.captions[x] || "").trim()).length;
   const running = busyKind() === "caption";
   const go = async (only_empty) => {
     if (!only_empty && !confirm("全部重寫會蓋掉你改過的描述，確定？")) return;
-    const r = await call(`/api/train/${p.id}/caption`, { mode: "auto", only_empty });
+    const r = await call(`/api/train/${p.id}/caption`, { mode: capMode, only_empty });
     if (r && r.total) { S.v.running = "caption"; render(); } else if (r) toast(r.msg || "沒有要寫的");
   };
   const word = el("input", { type: "text", placeholder: tags ? "一個 tag，例：white background" : "一小段英文，例：plain white background", spellcheck: "false" });
@@ -376,7 +440,11 @@ function step3() {
         el("button", { class: "akey", type: "button", disabled: running || !empty, onclick: () => go(true) }, empty ? `寫還沒寫的 ${empty} 張` : "每張都寫好了"),
         el("button", { class: "akey sm", type: "button", disabled: running, onclick: () => go(false) }, "全部重寫"),
         running ? el("button", { class: "akey sm warn", type: "button", onclick: () => call(`/api/train/${p.id}/stop`, {}) }, "停止") : null,
-        el("span", { class: "muted sm", id: "trCapProg" }, running ? "寫描述中…" : ""))),
+        el("span", { class: "muted sm", id: "trCapProg" }, running ? "寫描述中…" : "")),
+      el("details", { class: "fold", style: "margin-top:6px" },
+        el("summary", {}, `描述格式：${modeLabel[capMode]}`),
+        el("div", { class: "row gap wrap", style: "margin-top:6px" }, modeSel,
+          note(tags ? "需先有反推模型（WD tagger）。" : "需設定本機 35B 或外接看圖 API。")))),
     traits.length ? box("這個角色每張都有的特徵",
       note("這些外觀幾乎每張都出現。煉角色時建議從描述拿掉，讓觸發詞把它們一起記住（不然以後生圖還得自己再打一次）。"),
       el("div", { class: "tr-keys" }, ...traits.map((t) => el("span", { class: "tr-chip" }, `${t.tag}（${Math.round(t.ratio * 100)}%）`))),
@@ -507,7 +575,28 @@ function step4() {
 // ---------------------------------------------------------------- 5 在哪煉
 function trainerBox() {
   const t = S.trainer || {};
-  if (t.installed && !t.busy) return el("div", { id: "trToolkitBox" }, note("訓練器已經裝好。"));
+  if (t.installed && !t.busy) {
+    return el("div", { id: "trToolkitBox" },
+      note("訓練器已經裝好。"),
+      el("details", { class: "fold", style: "margin:6px 0 10px" },
+        el("summary", {}, "訓練器維護"),
+        note("只移除本機 ai-toolkit 訓練器資料夾；保留 KohakuMoss、已煉好的 LoRA 和所有訓練專案。之後要用本機 ai-toolkit 得重新下載。"),
+        el("div", { class: "toolbar" },
+          el("button", { class: "akey sm warn", type: "button", disabled: !!busyKind(), onclick: async (e) => {
+            if (!confirm("確定要移除本機 ai-toolkit 訓練器？\n\n會刪掉訓練器與它下載的暫存底模（之後要用得重裝）。\nKohakuMoss、煉好的 LoRA 和訓練專案都不會動。")) return;
+            e.currentTarget.disabled = true;
+            const r = await call("/api/train/trainer/remove", { engine: "toolkit", confirm: true });
+            if (r) {
+              toast("已移除 ai-toolkit 訓練器", "ok");
+              bumpTrainer();
+              S.trainer = { ...S.trainer, installed: false, busy: false, error: "", log: [] };
+              paintTrainer();
+              refreshTrainer();
+            } else {
+              e.currentTarget.disabled = !!busyKind();
+            }
+          } }, "移除 ai-toolkit 訓練器"))));
+  }
   return el("div", { class: "tr-install", id: "trToolkitBox" },
     t.busy ? note("正在安裝訓練器…可以先去做別的，裝好這裡會變。") : note(`本機要先裝訓練器（ai-toolkit 和它自己的 PyTorch，約下載 ${t.download_gb || 8}GB，裝在繪匣的資料夾裡，不會動到 ComfyUI）。`),
     t.error ? el("div", { class: "tr-warn" }, `上次安裝失敗：${t.error}`) : null,
@@ -839,7 +928,16 @@ function step6() {
       running && kohakuLocal ? note("停止後可以按『接著煉』從最近一版接下去") : null,
       kohakuLocal && !running && ["interrupted","error","stopped"].includes(prog.state) ? el("button",{class:"akey",type:"button",
         onclick:() => startTrain(run.target,{resume:true,wait_queue:S.waitQueue !== false},"要從最近一個完整存檔接著煉嗎？找不到存檔會開始新的一輪。")}, "接著煉") : null,
-      !running && run.remote && run.remote.pod ? el("button", { class: "akey sm warn", type: "button", onclick: async () => { const r = await call(`/api/train/${p.id}/stop`, {}); if (r) { toast(r.msg || "好了"); open(p.id, 6); } } }, "關掉訓練機") : null,
+      !running && run.remote && run.remote.pod ? el("button", { class: "akey sm warn", type: "button", onclick: async event => {
+        const button=event.currentTarget;
+        button.disabled=true;
+        try {
+          const r=await stopTracked(api,`/api/train/${p.id}`,run.remote.pod);
+          toast(r.msg || "好了");
+          open(p.id,6);
+        } catch(e) {toast(e.message,"err");}
+        finally {button.disabled=false;}
+      } }, "關掉訓練機") : null,
       !running && ["detached", "interrupted", "error", "stopped"].includes(prog.state) ? el("button", { class: "akey sm", type: "button", onclick: () => { S.step = 5; render(); } }, prog.state === "detached" ? "回去接上" : "回去重來") : null),
     run.target === "ssh" && ["done", "stopped"].includes(prog.state) ? note(run.msg || prog.msg) : null,
     !kohakuLocal && prog.state === "error" && (prog.msg || run.error) ? el("div", { class: "tr-warn" }, prog.msg || run.error) : null,
@@ -864,6 +962,65 @@ function step6() {
         } }, "拿這版接著煉") : null));
   }));
   const prompt = el("input", { type: "text", spellcheck: "false", value: (S.cmp && S.cmp.prompt) || (p.samples && p.samples[0]) || p.trigger });
+  const epochNums = epochs.map((e) => e.n);
+  const cmpKey = `trainCmpOpts:${p.id}`;
+  const cmpOpts = { excludedEpochs: [], strengthsText: "0.6, 0.8, 1.0", baseline: true, ...(readLocalJson(cmpKey, {}) || {}) };
+  const saveCmpOpts = (next) => { Object.assign(cmpOpts, next); writeLocalJson(cmpKey, cmpOpts); };
+  const cmpPlan = () => buildCompareBody(epochNums, cmpOpts, {});
+  const cmpSummary = el("span", { class: "muted sm" });
+  const cmpWarn = el("div", { class: "tr-warn", hidden: true });
+  const cmpRunBtn = el("button", { class: "akey", type: "button", disabled: running || !epochs.length }, "出對照表");
+  const syncCmpUi = () => {
+    const plan = cmpPlan();
+    cmpSummary.textContent = epochs.length ? `將畫 ${plan.total} 張（${plan.epochs.length} 版 × ${plan.strengths.length} 強度${plan.baseline ? " ＋ 不掛對照" : ""}，上限 60 張）` : "";
+    cmpWarn.hidden = !epochs.length || !plan.error;
+    cmpWarn.textContent = plan.error || "";
+    cmpRunBtn.disabled = running || !epochs.length || !!plan.error;
+  };
+  cmpRunBtn.onclick = async () => {
+    const base = { ...gen.collectParams(), mode: "txt2img", prompt: prompt.value.trim(), loras: [] };
+    for (const k of ["init_image", "mask", "control", "pose_control", "refs"]) delete base[k];
+    const plan = buildCompareBody(epochNums, cmpOpts, base);
+    if (plan.error) return toast(plan.error, "err");
+    if (isKohaku && !confirm(`要用同一個種子畫 ${plan.total} 張對照圖嗎？會加入出圖佇列。`)) return;
+    const pending = new Map();
+    S.compareImages = pending;
+    const r = await call(`/api/train/${p.id}/compare`, plan.body);
+    if (S.compareImages !== pending) return;
+    S.compareImages = null;
+    if (r && pid() === p.id) {
+      for (const cell of r.cells) if (pending.has(cell.job)) cell.image = pending.get(cell.job);
+      S.cmp = { ...r, prompt: prompt.value.trim() }; render();
+    }
+  };
+  const excludedSet = new Set(cmpOpts.excludedEpochs || []);
+  const epChecks = epochs.map((e) => {
+    const cb = el("input", {
+      type: "checkbox",
+      checked: !excludedSet.has(e.n),
+      onchange: () => {
+        if (cb.checked) excludedSet.delete(e.n);
+        else excludedSet.add(e.n);
+        saveCmpOpts({ excludedEpochs: [...excludedSet].sort((a, b) => a - b) });
+        syncCmpUi();
+      },
+    });
+    return el("label", { class: "check inline" }, cb, `第 ${e.n} 版`);
+  });
+  const strInput = el("input", {
+    type: "text",
+    spellcheck: "false",
+    value: cmpOpts.strengthsText,
+    placeholder: "0.6, 0.8, 1.0",
+    oninput: () => { saveCmpOpts({ strengthsText: strInput.value }); syncCmpUi(); },
+  });
+  const baseCheck = el("input", {
+    type: "checkbox",
+    checked: cmpOpts.baseline !== false,
+    onchange: () => { saveCmpOpts({ baseline: baseCheck.checked }); syncCmpUi(); },
+  });
+  const cmpCustom = cmpOpts.excludedEpochs?.length || cmpOpts.baseline === false || (cmpOpts.strengthsText || "").trim() !== "0.6, 0.8, 1.0";
+  syncCmpUi();
   const baseline = S.cmp?.cells?.find(c => c.epoch === 0);
   const cmp = S.cmp && S.cmp.cells ? el("div", { class: "tr-cmp", style: `grid-template-columns: auto repeat(${S.cmp.strengths.length + (baseline ? 1 : 0)}, 1fr)` },
     el("span", {}), baseline ? el("b", {}, "不掛（對照）") : null, ...S.cmp.strengths.map((s) => el("b", {}, `強度 ${s}`)),
@@ -889,20 +1046,26 @@ function step6() {
       isKohaku && /heal/i.test(p.kohaku_params?.base) ? note("出圖建議用 SFT 或你常用的 MOSS 模型，不一定要 heal。") : null,
       note("同一句提示詞、同一個種子，把每一版配幾個強度各畫一張，排成表來挑。用的是生成頁現在選的模型和設定：先到生成頁選好這個家族的模型。"),
       el("label", { class: "tr-f" }, "提示詞", prompt),
-      el("div", { class: "toolbar" }, el("button", { class: "akey", type: "button", disabled: running || !epochs.length, onclick: async () => {
-        const base = { ...gen.collectParams(), mode: "txt2img", prompt: prompt.value.trim(), loras: [] };
-        for (const k of ["init_image", "mask", "control", "pose_control", "refs"]) delete base[k];
-        if (isKohaku && !confirm(`要用同一個種子畫 ${epochs.length * 3 + 1} 張對照圖嗎？會加入出圖佇列。`)) return;
-        const pending = new Map();
-        S.compareImages = pending;
-        const r = await call(`/api/train/${p.id}/compare`, { params: base, strengths: [0.6, 0.8, 1.0] });
-        if (S.compareImages !== pending) return;
-        S.compareImages = null;
-        if (r && pid() === p.id) {
-          for (const cell of r.cells) if (pending.has(cell.job)) cell.image = pending.get(cell.job);
-          S.cmp = { ...r, prompt: prompt.value.trim() }; render();
-        }
-      } }, "出對照表")),
+      epochs.length ? el("details", { class: "fold", ...(cmpCustom ? { open: true } : {}), style: "margin:6px 0" },
+        el("summary", {}, "篩選版本、強度與對照組"),
+        el("div", { class: "tr-f", style: "margin-top:6px" }, "要比較的版本",
+          el("div", { class: "row gap wrap" }, ...epChecks,
+            epochs.length > 2 ? el("button", { class: "akey sm", type: "button", onclick: () => {
+              const keep = new Set(epochNums.slice(-2));
+              excludedSet.clear();
+              for (const n of epochNums) if (!keep.has(n)) excludedSet.add(n);
+              saveCmpOpts({ excludedEpochs: [...excludedSet].sort((a, b) => a - b) });
+              render();
+            } }, "只選最後兩版") : null,
+            el("button", { class: "akey sm", type: "button", onclick: () => {
+              excludedSet.clear();
+              saveCmpOpts({ excludedEpochs: [] });
+              render();
+            } }, "全選"))),
+        el("label", { class: "tr-f" }, "強度組（逗號分隔，最多 5 個，範圍 0.05～2.0）", strInput),
+        el("label", { class: "check inline" }, baseCheck, "包含「不掛 LoRA」對照圖")) : null,
+      cmpWarn,
+      el("div", { class: "toolbar" }, cmpRunBtn, cmpSummary),
       cmp),
   ];
 }

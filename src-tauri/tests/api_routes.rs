@@ -81,6 +81,21 @@ async fn post(base: &str, path: &str, body: Value) -> (u16, Value) {
 }
 
 #[tokio::test]
+async fn model_and_cloud_recovery_reject_unknown_targets() {
+    let base=station("model_recovery_guard").await;
+    let (status,err)=post(&base,"/api/agent/cloud/ack-removed",json!({"pod":"not-mine","confirmed_removed":true})).await;
+    assert_eq!(status,400);
+    assert!(err["error"].as_str().is_some_and(|s|s.contains("RunPod")));
+    let (status,_)=post(&base,"/api/train/unknown/ack-removed",json!({"pod":"not-mine","confirmed_removed":true})).await;
+    assert!(matches!(status,400|404));
+    for name in ["../../x.safetensors","C:/x.safetensors","missing-qa.safetensors"] {
+        let (status,err)=post(&base,"/api/film/tela/requirements",json!({"checkpoint":name})).await;
+        assert_eq!(status,400);
+        assert!(err["error"].is_string());
+    }
+}
+
+#[tokio::test]
 async fn comic_api_keeps_the_selected_destination_across_requests() {
     use axum::{Json, Router, extract::Path, routing::post as route};
     use std::sync::{Arc, Mutex};
@@ -408,8 +423,15 @@ async fn import_get(base: &str, path: &str) -> Value {
 }
 
 async fn import_multipart(base: &str, path: &str, files: &[(&str, &[u8])]) -> (u16, Value) {
+    import_tagged_multipart(base, path, files, None).await
+}
+
+async fn import_tagged_multipart(base: &str, path: &str, files: &[(&str, &[u8])], tag: Option<&str>) -> (u16, Value) {
     let boundary = "anima-gallery-test";
     let mut body = Vec::new();
+    if let Some(tag) = tag {
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"tag\"\r\n\r\n{tag}\r\n").as_bytes());
+    }
     for (name, data) in files {
         body.extend_from_slice(format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\n\r\n"
@@ -540,11 +562,12 @@ async fn gallery_import_upload_previews_and_deduplicates_selected_files() {
     assert_eq!(scan["items"][0]["index"], 1);
     assert_eq!(scan["items"][1]["index"], 2);
     assert!(!root.join("comfy/output/AnimaWeb/import").exists());
-    let (code, r) = import_multipart(&base, IMPORT_UPLOAD, &files[2..]).await;
+    let (code, r) = import_tagged_multipart(&base, IMPORT_UPLOAD, &files[2..], Some("  構圖參考  ")).await;
     assert_eq!(code, 200, "{r}");
     assert_eq!(r["imported"].as_array().unwrap().len(), 1);
     assert_eq!(r["failed"].as_array().unwrap().len(), 2);
     let id = &r["imported"][0]["id"];
+    assert_eq!(import_get(&base, &format!("/api/image/{id}")).await["params"]["tag"], "構圖參考");
     let (_, scan) = import_multipart(&base, IMPORT_SCAN, &[("renamed.png", &second)]).await;
     assert_eq!(&scan["items"][0]["dup_of"], id);
     let (_, r) = import_multipart(&base, IMPORT_UPLOAD, &[("renamed.png", &second)]).await;

@@ -11,6 +11,9 @@ const r4 = (v) => Math.round(v * 1e4) / 1e4;
 const no = (i) => String(i + 1).padStart(2, "0");
 const area = (b) => (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]);
 const hasWords = (b) => !!(b.desc.trim() || (b.type === "text" && b.text.trim()));
+function lists(src, ...keys) {
+  return Object.fromEntries(keys.filter(k => Array.isArray(src?.[k])).map(k => [k, src[k].filter(x => typeof x === "string")]));
+}
 
 /** 只留看得懂的框（舊資料、手改的設定檔都可能缺欄位） */
 function clean(list) {
@@ -18,7 +21,7 @@ function clean(list) {
     const v = Array.isArray(b?.box) && b.box.length === 4 ? b.box.map((x) => clamp(+x || 0, 0, 1)) : null;
     if (!v) return [];
     const [x0, x1, y0, y1] = [Math.min(v[0], v[2]), Math.max(v[0], v[2]), Math.min(v[1], v[3]), Math.max(v[1], v[3])];
-    return [{ type: NAME[b.type] ? b.type : "object", desc: String(b.desc ?? ""), text: String(b.text ?? ""), box: [x0, y0, x1, y1].map(r4) }];
+    return [{ type: NAME[b.type] ? b.type : "object", desc: String(b.desc ?? ""), text: String(b.text ?? ""), box: [x0, y0, x1, y1], ...lists(b, "tags", "palette") }];
   });
 }
 
@@ -29,15 +32,16 @@ function clean(list) {
  *   disabled()      回傳 true 時不能改（導演台執行中）
  * 回傳 { el, get, usable, set, setAspect, count, open }
  */
-export function layoutEditor({ onChange = () => {}, maxH = 340, disabled = () => false } = {}) {
+export function layoutEditor({ onChange = () => {}, maxH = 340, disabled = () => false, whole = false } = {}) {
   let boxes = [], sel = -1, lastType = "character", drag = null;
+  let summary = {};
   // ---- 大視窗：畫布（左）＋框的清單（右）
   const canvas = el("div", { class: "lay-canvas", tabindex: "0", role: "application", "aria-label": "版面畫布：拖曳畫框，選取後按 Delete 刪除" });
   const size = el("span", { class: "lay-size" });
   const list = el("div", { class: "lay-list" });
   const clear = () => {
     if (disabled() || !boxes.length || !confirm(`刪掉全部 ${boxes.length} 個框？`)) return;
-    boxes = []; sel = -1; render(); changed();
+    boxes = []; summary = {}; sel = -1; render(); changed();
   };
   // 下一個新框的類型（畫好也可以在右邊改）
   const typeSel = el("select", { class: "sm", "aria-label": "新畫的框是什麼", title: "新畫的框是什麼（畫好也可以在右邊改）" },
@@ -120,11 +124,31 @@ export function layoutEditor({ onChange = () => {}, maxH = 340, disabled = () =>
     list.querySelectorAll(".lay-row").forEach((r) => r.classList.toggle("sel", +r.dataset.i === sel));
   }
 
+  function lines(item, key, title, placeholder) {
+    const input = el("textarea", { rows: 2, placeholder, disabled: disabled(), "aria-label": title });
+    input.value = (item[key] || []).join("\n");
+    input.oninput = () => {
+      const values = input.value.split("\n").map(s => s.trim()).filter(Boolean);
+      if (values.length) item[key] = values; else delete item[key];
+      changedSoon();
+    };
+    return el("label", {}, el("span", { class: "sub" }, title + "（一行一項）"), input);
+  }
   function renderRows() {
     list.innerHTML = "";
     const off = disabled();
     root.classList.toggle("off", off);
     win.classList.toggle("off", off);
+    if (whole) {
+      const mode = el("select", { disabled: off, "aria-label": "全圖版式" },
+        ...[["", "自動"], ["single", "單幅"], ["multi_panel", "分格"], ["collage", "拼貼"]].map(([value, label]) => el("option", { value }, label)));
+      mode.value = summary.canvas || "";
+      mode.onchange = () => { if (mode.value) summary.canvas = mode.value; else delete summary.canvas; changed(); };
+      list.append(el("details", { class: "fold lay-whole" },
+        el("summary", {}, "全圖版式與配色"), mode,
+        lines(summary, "meta", "全圖標籤", "例如：復古海報"),
+        lines(summary, "palette", "全圖色盤", "例如：靛藍")));
+    }
     boxes.forEach((b, i) => {
       const type = el("select", { class: "sm", "aria-label": `第 ${i + 1} 個框的類型`, disabled: off }, ...LAYOUT_TYPES.map(([v, n]) => el("option", { value: v }, n)));
       type.value = b.type;
@@ -142,7 +166,10 @@ export function layoutEditor({ onChange = () => {}, maxH = 340, disabled = () =>
       list.append(el("div", { class: `lay-row t-${b.type}${text ? " has-t" : ""}${i === sel ? " sel" : ""}`, "data-i": i,
         onfocusin: () => { if (sel !== i) { sel = i; renderBoxes(); markRows(); } } },
         el("span", { class: "lay-no" }, no(i)), type, desc, text,
-        el("button", { type: "button", class: "icon", title: "刪掉這個框", "aria-label": `刪掉第 ${i + 1} 個框`, disabled: off, onclick: () => remove(i) }, "✕")));
+        el("button", { type: "button", class: "icon", title: "刪掉這個框", "aria-label": `刪掉第 ${i + 1} 個框`, disabled: off, onclick: () => remove(i) }, "✕"),
+        el("details", { class: "fold sm", style: "grid-column:1 / -1;min-width:0" },
+          el("summary", {}, "分區標籤與配色"),
+          lines(b, "tags", "分區標籤", "例如：捲髮"), lines(b, "palette", "分區色盤", "例如：橘紅"))));
     });
     list.append(el("div", { class: "muted sm" }, boxes.length
       ? "沒寫描述的框不會送出。描述寫外觀就好，整張圖的氣氛、光線、畫風寫在生成頁的提示詞。"
@@ -245,17 +272,22 @@ export function layoutEditor({ onChange = () => {}, maxH = 340, disabled = () =>
   });
 
   // ---------------------------------------------------------------- 對外
-  function get() { return boxes.map((b) => ({ type: b.type, desc: b.desc, text: b.text, box: [...b.box] })); }
+  function get() { return boxes.map((b) => ({ ...b, box: [...b.box], ...lists(b, "tags", "palette") })); }
   /** 送去生圖的：有寫描述（或文字）的框 */
   function usable() {
-    return boxes.filter(hasWords).map((b) => ({ type: b.type, desc: b.desc.trim(), ...(b.type === "text" ? { text: b.text } : {}), box: [...b.box] }));
+    return boxes.filter(hasWords).map((b) => ({ type: b.type, desc: b.desc.trim(), ...(b.type === "text" ? { text: b.text } : {}), box: [...b.box], ...lists(b, "tags", "palette") }));
   }
-  function set(list) { boxes = clean(list); sel = -1; render(); }
+  function set(list, meta) {
+    boxes = clean(list);
+    summary = lists(meta, "meta", "palette");
+    if (["single","multi_panel","collage"].includes(meta?.canvas)) summary.canvas = meta.canvas;
+    sel = -1; render();
+  }
   function setAspect(w, h) {
     if (!(w > 0 && h > 0)) return;
     for (const c of [canvas, prev]) c.style.setProperty("--ar", String(w / h));
     size.textContent = prevSize.textContent = `${Math.round(w)}×${Math.round(h)}`;
   }
   render();
-  return { el: root, get, usable, set, setAspect, count: () => boxes.length, render, open };
+  return { el: root, get, usable, summary: () => structuredClone(summary), set, setAspect, count: () => boxes.length, render, open };
 }

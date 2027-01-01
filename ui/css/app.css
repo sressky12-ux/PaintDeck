@@ -1153,6 +1153,7 @@ input.flip-in.go { animation: flipit .28s ease-in-out; }
 .le-tags input[type=text] { flex: 1; width: auto; min-width: 120px; box-shadow: none; background: transparent; }
 .le-tags .chip .x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 5px; font-size: 11px; }
 .le-sum .v { max-height: 130px; overflow-y: auto; }
+#leNote { flex: none; min-height: 132px; resize: vertical; }
 @media (max-width: 900px) {
   .dialog.plib { height: auto; }
   .lib-body { grid-template-columns: 1fr; }
@@ -1737,6 +1738,10 @@ input.sh-num { width: 64px; flex: none; }
 .lay-side .lay-row .lay-t { grid-row: 2; grid-column: 2 / 4; }
 .lay-side .lay-row .icon { grid-row: 1; grid-column: 4; }
 @media (max-width: 900px) { .lay-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } .lay-modal .lay-canvas { width: min(100%, calc(55vh * var(--ar))); } }
+@media (max-width: 700px) {
+  .lay-head > .grow { order: 1; flex-basis: 100%; }
+  .lay-modal .lay-canvas { width: min(100%, calc(35vh * var(--ar))); }
+}
 .dir-lay { padding: 6px 8px; }
 .dir-lay > summary { font-size: 12px; }
 @media (max-width: 700px) { .lay-row, .lay-row.has-t { grid-template-columns: 28px 1fr auto; } .lay-row .lay-d, .lay-row .lay-t { grid-column: 1 / -1; } }
@@ -3178,3 +3183,17 @@ body:has(#page-comic.on) #toasts {pointer-events:none;right:50%;transform:transl
 .ag-trace {margin:.5rem 0}
 .ag-trace strong {color:var(--ph-amber)}
 #agLookNow {margin-inline-start:.6rem}
+/* 通知不攔截下面的操作；錯誤可以主動收起。 */
+#toasts.toasts{pointer-events:none;max-width:calc(100vw - 24px);right:12px}
+#toasts .toast{max-width:min(440px,calc(100vw - 24px));overflow-wrap:anywhere;display:flex;align-items:flex-start;gap:8px}
+#toasts .toast>span{min-width:0;max-height:30vh;overflow:auto}
+#toasts .toast.err>span{pointer-events:auto;user-select:text}
+#toasts .notice-close{pointer-events:auto;background:none;color:inherit;font-size:18px;padding:0;border:0;box-shadow:none;width:24px;height:24px;flex:none}
+/* 網格的自動最小值會被寬版內頁撐開，保留遮罩邊距並讓視窗內部捲動。 */
+.modal:has(>.dialog){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.modal>.dialog{min-width:0;max-inline-size:100%}
+@media(max-width:720px){
+ .modal:has(>.dialog){padding:7px}
+ .modal>.dialog{max-height:calc(100dvh - 14px)}
+ .modal>.dialog::before{max-width:100%}
+}

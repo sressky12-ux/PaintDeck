@@ -76,6 +76,13 @@ export function ask(title, fields = [], { note = "", buttons = null } = {}) {
       inp.value = f.value ?? "";
     }
     lab.append(inp);
+    if (f.choices?.length) {
+      const list = el("datalist");
+      list.id = "mdChoices-" + f.key;
+      for (const v of f.choices) list.append(new Option(v, v));
+      inp.setAttribute("list", list.id);
+      lab.append(list);
+    }
     box.append(lab);
     inputs[f.key] = [inp, f];
   }

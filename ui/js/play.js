@@ -57,6 +57,7 @@ export function menu(rec, btn) {
     item("修臉", "自動找出每張臉，放大重畫細節再貼回去", () => detail(rec, "face")),
     item("修手", "自動找出每隻手，放大重畫再貼回去", () => detail(rec, "hand")),
     item("修臉＋修手", "臉和手一起修", () => detail(rec, "both")),
+    item("修臉／修手設定…", "調整辨識門檻、重繪幅度與補充指示", () => detailOptions(rec)),
     item("差分（表情／動作）", "同一個角色一次改出好幾種表情或動作（Qwen 2.1／MiniMax H3 Image）", () => openDiff(rec)),
     item("一鍵去背", "去掉背景，存成透明背景的 PNG", () => rembg(rec)));
   document.body.append(menuEl);
@@ -118,8 +119,42 @@ export async function steppeUpscale(rec, quiet = false) {
 
 // ---------------------------------------------------------------- 修臉／修手（SAM3 找位置 → 每處裁下來放大重畫 → 貼回）
 const WHAT = { face: "臉", hand: "手", both: "臉和手" };
+let detailDlg;
+function detailOptions(rec) {
+  const d = detailDlg ||= dialog("detailOptions", "修臉／修手設定");
+  const sources = [$("#detailDenoise"), $("#detailThreshold"), $("#detailExtra")];
+  const inputs = sources.map(s => {
+    const input = s.cloneNode(true);
+    input.removeAttribute("id");
+    input.value = s.value;
+    return input;
+  });
+  const amount = el("span", { class:"vfd" }, inputs[0].value);
+  inputs[0].oninput = () => { amount.textContent = inputs[0].value; };
+  const apply = what => {
+    if (!inputs[1].reportValidity()) return;
+    sources.forEach((s, i) => {
+      s.value = inputs[i].value;
+      s.dispatchEvent(new Event("input", { bubbles:true }));
+      s.dispatchEvent(new Event("change", { bubbles:true }));
+    });
+    d.close();
+    if (what) detail(rec, what);
+  };
+  d.body.replaceChildren(
+    el("label", {}, "重繪幅度 ", amount, inputs[0]),
+    el("label", {}, "辨識門檻（越低越容易誤判）", inputs[1]),
+    el("label", {}, "補充指示", inputs[2]),
+    el("div", {class:"sm muted"}, "儲存或開始修圖後，生成頁的自動修臉也會沿用這些設定。"),
+    el("div", {class:"row gap wrap"}, el("button", {type:"button",class:"akey sm",onclick:()=>apply()}, "只儲存設定"),
+      ...Object.entries(WHAT).map(([key,label]) => el("button", {type:"button",class:"akey sm go",onclick:()=>apply(key)}, "修"+label))));
+  d.open();
+}
 export async function detail(rec, what = "face", quiet = false) {
   try {
+    const threshold = $("#detailThreshold"), extra = $("#detailExtra")?.value.trim();
+    if (threshold && !threshold.validity.valid) return toast("修臉、修手的辨識門檻請填 0.05～0.95 或留空", "err");
+    const options = { ...(threshold?.value ? {threshold:+threshold.value} : {}), ...(extra ? {extra} : {}) };
     const p = await fullParams(rec);
     if (["rembg", "xy", "video"].includes(p.mode)) return toast("這張圖不能修細節", "err");
     if (!quiet && !(await api("/api/play/models")).sam3 && !(await ensureFeature("face","修臉與修手"))) return;
@@ -127,7 +162,7 @@ export async function detail(rec, what = "face", quiet = false) {
     p.init_image = r.name;
     if (!quiet) toast(`正在找${WHAT[what]}…（第一次要載入偵測模型，多等十幾秒）`);
     const denoise = +($("#detailDenoise")?.value || 0.4);
-    const res = await api("/api/detail", { json: { params: p, what, denoise } });
+    const res = await api("/api/detail", { json: { params: p, what, denoise, ...options } });
     track(res.jobs);
     toast(`找到 ${res.found} 處${WHAT[what]}，已排進佇列重畫（重繪 ${denoise}）`, "ok");
   } catch (e) {

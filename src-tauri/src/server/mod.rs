@@ -849,6 +849,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/agent/cloud/ssh_check", post(api_cloud::ssh_check))
         .route("/api/agent/cloud/start", post(api_cloud::start))
         .route("/api/agent/cloud/stop", post(api_cloud::stop))
+        .route("/api/agent/cloud/ack-removed", post(api_cloud::ack_removed))
         .route("/api/agent/cloud/idle", post(api_cloud::idle))
         .route("/api/agent/llm_api", get(api_llm::llm_api).post(api_llm::llm_api_config))
         .route("/api/agent/llm_api/test", post(api_llm::llm_api_test))
@@ -875,6 +876,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/h3/stop", post(api_h3::stop))
         .route("/mixdesk", get(api_mixdesk::page))
         .route("/api/mixdesk/status", get(api_mixdesk::status))
+        .route("/api/mixdesk/voices", get(api_mixdesk::voices))
         .route("/api/mixdesk/songs", get(api_mixdesk::songs))
         .route("/api/mixdesk/song", get(api_mixdesk::song))
         .route("/api/mixdesk/mtime", get(api_mixdesk::mtime))
@@ -910,6 +912,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/train/{id}/quote", post(train_run::quote))
         .route("/api/train/{id}/start", post(train_run::start))
         .route("/api/train/{id}/stop", post(api_train::stop))
+        .route("/api/train/{id}/ack-removed", post(api_train::ack_removed))
         .route("/api/train/{id}/sample/{file}", get(train_run::sample))
         .route("/api/train/{id}/compare", post(train_run::compare))
         .route("/api/train/{id}/adopt", post(train_run::adopt))
@@ -942,10 +945,13 @@ pub fn router(app: Shared) -> Router {
         .route("/api/film/upscale",post(api_tela::jobs::enlarge).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
         .route("/api/film/jobs/{id}",get(api_tela::jobs::progress).delete(api_tela::jobs::cancel))
         .route("/api/film/jobs/{id}/draft",get(api_tela::jobs::draft))
+        .route("/api/film/jobs/{id}/preview",get(api_tela::jobs::preview))
         .route("/api/film/jobs/{id}/resume",post(api_tela::jobs::resume))
+        .route("/api/film/tela/requirements", post(api_tela::jobs::requirements))
         .route("/api/film/tela/catalog", get(api_tela::catalog))
         .route("/api/film/tela", get(api_tela::info).post(api_tela::shoot))
         .route("/api/film/tela/engine", post(api_tela::engine))
+        .route("/api/film/tela/unload", post(api_tela::unload))
         .route("/api/film/tela/{id}", get(api_tela::result).delete(api_tela::stop))
         .route("/api/film/scan", post(api_film::scan::analyze).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
         .route("/api/film/render", post(api_film::render).layer(DefaultBodyLimit::max(16 * 1024 * 1024 * 1024usize)))
@@ -1175,8 +1181,9 @@ pub async fn start(paths: Paths, comfy_url: &str) -> Result<Shared, String> {
             eprintln!("舊角色卡搬進資產庫失敗：{}", e.1);
         }
     });
-    // 升級換模型：刪掉官方 PE、舊的 Huihui 9B（只做一次；刪不掉下次開站再試，見 api_pe.rs）
-    tokio::spawn(api_pe::retire_old_models(app.clone()));
+    // 升級只在本機查一次舊元件並通知；節點維護與檔案清理由使用者決定。
+    let upgrade = app.clone();
+    tokio::task::spawn_blocking(move || api_pe::check_legacy_upgrade(upgrade));
     // ComfyUI 開著時，問它看得到哪些模型資料夾（補 yaml 讀不到的，例如別的啟動器用參數帶進去的資料夾）；每分鐘更新一次
     let live_url = comfy_url.to_string();
     tokio::spawn(async move {

@@ -363,6 +363,101 @@ async function importPreset(file) {
 
 // ---------------------------------------------------------------- 其他金鑰（RunPod、雲端腦袋、RunningHub 在原本的設定視窗改，這裡只看狀態）
 
+export function formatRhModels(models) {
+  return Object.entries(models && typeof models === "object" ? models : {})
+    .map(([from, to]) => `${from}=${to}`)
+    .join("\n");
+}
+
+export function parseRhModels(text) {
+  const out = {};
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) return { error: `格式不對：「${line}」（每行要寫「本機檔名=RunningHub檔名」）` };
+    const from = line.slice(0, eq).trim();
+    const to = line.slice(eq + 1).trim();
+    if (!from || !to) return { error: `格式不對：「${line}」（等號兩邊都要填檔名）` };
+    if (to.includes("..")) return { error: `RunningHub 檔名不能含 ..：「${to}」` };
+    out[from] = to;
+  }
+  return { models: out };
+}
+
+let rhData = null;
+const RH_INST_LABEL = { default: "default（24GB）", plus: "plus（48GB，H3 建議）", ultra: "ultra（84GB）" };
+
+function paintRh(r) {
+  if (!r || !F("rhBox")) return;
+  rhData = r;
+  const set = (id, ok, text) => { if (F(id)) { F(id).textContent = text; F(id).classList.toggle("ok", ok); } };
+  set("lkRh", !!r.has_key, r.has_key ? `已設定（${r.site === "cn" ? "中國版" : "國際版"}・${r.instance || "plus"}）` : "還沒設定");
+  if (F("rhKey")) F("rhKey").placeholder = r.has_key ? "已設定（留空＝保留原金鑰）" : "貼上 RunningHub API Key";
+  if (F("rhClearKey")) F("rhClearKey").disabled = !r.has_key;
+  if (F("rhBox").contains(document.activeElement)) return;
+  if (F("rhSite") && r.site) F("rhSite").value = r.site;
+  if (F("rhInstance")) {
+    const rates = new Map((r.rates || []).map((x) => [x.instance, x.coins_per_sec]));
+    const insts = Array.isArray(r.instances) && r.instances.length ? r.instances : ["default", "plus", "ultra"];
+    F("rhInstance").replaceChildren(...insts.map((k) => {
+      const rate = rates.get(k);
+      const label = `${RH_INST_LABEL[k] || k}${rate != null ? `・約 ${rate} RH 幣／秒` : ""}`;
+      return el("option", { value: k }, label);
+    }));
+    F("rhInstance").value = r.instance || "plus";
+  }
+  if (F("rhWorkflowId")) F("rhWorkflowId").value = r.workflow_id || "";
+  if (F("rhModels")) F("rhModels").value = formatRhModels(r.models);
+}
+
+async function saveRh(extra = {}) {
+  const parsed = parseRhModels(F("rhModels")?.value || "");
+  if (parsed.error) throw new Error(parsed.error);
+  const body = {
+    site: F("rhSite")?.value || "ai",
+    instance: F("rhInstance")?.value || "plus",
+    workflow_id: (F("rhWorkflowId")?.value || "").trim(),
+    models: parsed.models,
+  };
+  const key = (F("rhKey")?.value || "").trim();
+  if ("key" in extra) body.key = extra.key;
+  else if (key) body.key = key;
+  const r = await api("/api/runninghub/config", { json: body });
+  if (F("rhKey")) F("rhKey").value = "";
+  paintRh(r);
+  return r;
+}
+
+async function testRh() {
+  const msg = F("rhMsg");
+  if (msg) msg.textContent = "測試連線中（不花錢）…";
+  try {
+    if ((F("rhKey")?.value || "").trim()) await saveRh();
+    const r = await api("/api/runninghub/test", { json: {} });
+    const parts = ["連線正常"];
+    if (r.coins != null) parts.push(`餘額 ${r.coins} RH 幣`);
+    if (r.running != null) parts.push(`執行中任務 ${r.running} 件`);
+    if (r.money != null && r.money !== "") parts.push(`帳戶金額 ${r.money}`);
+    if (msg) msg.textContent = parts.join("・");
+    toast("RunningHub 連線正常", "ok");
+  } catch (e) {
+    if (msg) msg.textContent = "測試失敗：" + e.message;
+    toast("RunningHub 測試失敗：" + e.message, "err");
+  }
+}
+
+export function openRunningHub() {
+  app.showPage("api");
+  const box = F("rhBox");
+  if (box) {
+    box.open = true;
+    box.scrollIntoView({ block: "center" });
+    F("rhKey")?.focus();
+  }
+  api("/api/runninghub").then(paintRh).catch(() => {});
+}
+
 async function paintKeys() {
   const set = (id, ok, text) => { F(id).textContent = text; F(id).classList.toggle("ok", ok); };
   try {
@@ -370,7 +465,7 @@ async function paintKeys() {
     set("lkRunpod", !!(c.has_runpod_key || c.runpod_env), c.has_runpod_key ? "已設定" : c.runpod_env ? "用環境變數 RUNPOD_API_KEY" : "還沒設定");
     set("lkCloudLlm", !!c.has_llm_key, c.has_llm_key ? "已設定" : "還沒設定（自己架的不用）");
   } catch { set("lkRunpod", false, "讀不到"); }
-  try { const r = await api("/api/runninghub"); set("lkRh", !!r.has_key, r.has_key ? "已設定" : "還沒設定"); } catch { set("lkRh", false, "讀不到"); }
+  try { paintRh(await api("/api/runninghub")); } catch { set("lkRh", false, "讀不到"); }
 }
 
 export function init() {
@@ -402,5 +497,27 @@ export function init() {
   F("lpImport").onclick = () => F("lpFile").click();
   F("lpFile").onchange = (e) => { importPreset(e.target.files[0]); e.target.value = ""; };
   F("lkCloudGo").onclick = () => { app.showPage("agent"); openCloudSettings(); };
-  F("lkRhGo").onclick = () => { app.showPage("director"); toast("在導演頁「H3 影片」分頁，引擎選 RunningHub 就看得到 API Key 欄"); };
+  F("lkRhGo").onclick = () => openRunningHub();
+  F("rhSave")?.addEventListener("click", async () => {
+    try {
+      await saveRh();
+      if (F("rhMsg")) F("rhMsg").textContent = "已儲存 RunningHub 設定";
+      toast("已儲存 RunningHub 設定", "ok");
+    } catch (e) {
+      if (F("rhMsg")) F("rhMsg").textContent = e.message;
+      toast("存不了：" + e.message, "err");
+    }
+  });
+  F("rhTest")?.addEventListener("click", testRh);
+  F("rhClearKey")?.addEventListener("click", async () => {
+    if (!rhData?.has_key || !confirm("確定清除 RunningHub API Key？之後需要重新貼上才能使用 RunningHub。")) return;
+    try {
+      await saveRh({ key: "" });
+      if (F("rhMsg")) F("rhMsg").textContent = "已清除 RunningHub API Key";
+      toast("已清除 RunningHub API Key", "ok");
+    } catch (e) {
+      if (F("rhMsg")) F("rhMsg").textContent = e.message;
+      toast(e.message, "err");
+    }
+  });
 }

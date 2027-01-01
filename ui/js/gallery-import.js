@@ -2,8 +2,9 @@ import { $, el, api, toast } from "./util.js";
 
 const IMPORT = "/api/gallery/import";
 const SCAN = IMPORT + "/scan";
-const formOf = (files) => {
+const formOf = (files, tag) => {
   const body = new FormData();
+  if (tag) body.append("tag", tag);
   for (const file of files) body.append("files", file);
   return { method: "POST", body, timeout: 0 };
 };
@@ -13,12 +14,37 @@ export function initGalleryImport(reload) {
   const dialog = F("Dialog"), list = F("List"), status = F("Status"), submit = F("Submit");
   const pickFiles = F("PickFiles"), pickDir = F("PickDir"), close = F("Close");
   const recursive = F("Recursive");
+  const tagInput = F("Tag"), copyAlways = F("CopyAlways"), optsNote = F("OptsNote");
   const nativeFiles = window.animaDesktop && /Windows/i.test(navigator.userAgent);
   let rows = [], objectUrls = [], busy = false, dragDepth = 0;
+  let lastScanOptions = null, lastScanIsUpload = false;
+
+  function importOpts() {
+    const tag = tagInput?.value.trim() || "";
+    const copy = copyAlways?.checked;
+    return {
+      ...(tag ? { tag } : {}),
+      ...(copy ? { copy: "always" } : {}),
+    };
+  }
+
+  function syncOptsNote() {
+    if (!optsNote) return;
+    if (lastScanIsUpload && copyAlways?.checked) {
+      optsNote.textContent = "透過瀏覽器上傳的檔案一定會複製進匯入資料夾。";
+      optsNote.hidden = false;
+    } else {
+      optsNote.textContent = "";
+      optsNote.hidden = true;
+    }
+  }
 
   function updateButtons() {
     pickFiles.disabled = pickDir.disabled = recursive.disabled = close.disabled = busy;
+    if (tagInput) tagInput.disabled = busy;
+    if (copyAlways) copyAlways.disabled = busy;
     submit.disabled = busy || !rows.some(({ check }) => check.checked);
+    syncOptsNote();
   }
 
   function clearPreview() {
@@ -43,10 +69,12 @@ export function initGalleryImport(reload) {
     clearPreview();
     busy = true;
     updateButtons();
+    lastScanOptions = files ? null : { ...options };
+    lastScanIsUpload = !!files;
     status.textContent = "正在掃描圖片…";
     try {
       const { items, skipped } = await api(SCAN, files ? formOf(files) : {
-        json: { ...options, preview: true }, timeout: 0,
+        json: { ...options, ...importOpts(), preview: true }, timeout: 0,
       });
       for (const item of items) {
         const file = files?.[item.index];
@@ -84,7 +112,19 @@ export function initGalleryImport(reload) {
     dialog.showModal();
   };
   dialog.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
-  dialog.addEventListener("close", () => { clearPreview(); updateButtons(); });
+  dialog.addEventListener("close", () => {
+    clearPreview();
+    lastScanOptions = null;
+    lastScanIsUpload = false;
+    if (tagInput) tagInput.value = "";
+    if (copyAlways) copyAlways.checked = false;
+    updateButtons();
+  });
+  if (tagInput) tagInput.addEventListener("input", syncOptsNote);
+  if (copyAlways) copyAlways.addEventListener("change", () => {
+    syncOptsNote();
+    if (rows.length && lastScanOptions && !lastScanIsUpload && !busy) scan(lastScanOptions);
+  });
   close.onclick = () => dialog.close();
   pickFiles.onclick = () => nativeFiles ? scan({ pick_files: true }) : F("Files").click();
   pickDir.onclick = async () => {
@@ -124,8 +164,8 @@ export function initGalleryImport(reload) {
     try {
       const files = selected.filter(({ file }) => file).map(({ file }) => file);
       const result = files.length
-        ? await api(IMPORT + "/upload", formOf(files))
-        : await api(IMPORT, { json: { paths: selected.map(({ path }) => path) }, timeout: 0 });
+        ? await api(IMPORT + "/upload", formOf(files, importOpts().tag))
+        : await api(IMPORT, { json: { paths: selected.map(({ path }) => path), ...importOpts() }, timeout: 0 });
       const summary = `已匯入 ${result.imported.length} 張，重複 ${result.dup.length} 張，失敗 ${result.failed.length} 張`;
       reload();
       clearPreview();

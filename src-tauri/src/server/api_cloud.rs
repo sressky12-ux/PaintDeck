@@ -28,7 +28,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 /// 可以選的顯卡：48GB 以上才放得下 35B 腦袋＋MOSS 生圖（35B 約 17GB、MOSS 三個檔約 13GB）。ids 依序試（第一張租不到就租同等級的下一張）。
-/// 價格是開機前顯示用的（RunPod Secure Cloud 2026-10-13 牌價）；開機後一律改用 API 回的 costPerHr
+/// 價格是開機前顯示用的（RunPod Secure Cloud 2026-10-13 牌價）；開機後一律改用 API 回的 cost
 pub struct GpuOpt {
     pub key: &'static str,
     pub ids: &'static [&'static str],
@@ -91,6 +91,19 @@ pub struct LiveGpu {
 }
 
 fn parse_catalog(v: &Value) -> Vec<LiveGpu> {
+    if let Some(gpus) = v["gpus"].as_array() {
+        return gpus.iter().filter(|g|g["secure"]==true).filter_map(|g| {
+            let id=g["id"].as_str()?.to_owned();
+            let price=g["price"]["secure"].as_f64()?;
+            let vram=u32::try_from(g["memory"].as_u64()?).ok()?;
+            let stock=match g["availability"].as_str(){
+                Some("HIGH")=>"High", Some("MEDIUM")=>"Medium", Some("LOW")=>"Low", _=>"",
+            };
+            (!id.is_empty() && price>0.).then(||LiveGpu{id,name:tx(&g["name"]),price,vram,stock:stock.to_owned()})
+        }).collect();
+    }
+    // Previous on-disk catalog and anonymous public listing (no API key).
+
     let Some(a) = v["data"]["gpuTypes"].as_array() else { return Vec::new() };
     a.iter()
         .filter(|g| g["secureCloud"].as_bool() == Some(true))
@@ -137,14 +150,17 @@ fn gpu_choices(live: &[LiveGpu]) -> Vec<GpuChoice> {
     let mut out: Vec<GpuChoice> = GPUS
         .iter()
         .map(|g| {
-            let hits: Vec<&LiveGpu> = live.iter().filter(|l| g.ids.contains(&l.id.as_str())).collect();
+            let mut hits: Vec<&LiveGpu> = live.iter().filter(|l| g.ids.contains(&l.id.as_str())).collect();
+            // v2 takes exactly one GPU id. Choose among the displayed group before creating.
+            hits.sort_by(|a,b|stock_rank(&b.stock).cmp(&stock_rank(&a.stock)).then_with(||a.price.total_cmp(&b.price)));
             let (lo, hi) = match hits.is_empty() {
                 true => (g.price_lo, g.price_hi),
                 false => hits.iter().fold((f64::MAX, 0.0_f64), |(lo, hi), l| (lo.min(l.price), hi.max(l.price))),
             };
             GpuChoice {
                 key: g.key.into(),
-                ids: g.ids.iter().map(|s| s.to_string()).collect(),
+                ids: if hits.is_empty() {g.ids.iter().map(|s| s.to_string()).collect()}
+                    else {hits.iter().map(|l|l.id.clone()).collect()},
                 name: g.name.into(),
                 price_lo: lo,
                 price_hi: hi,
@@ -187,7 +203,7 @@ struct Catalog {
 /// 開機前、讀不到實際價格時用的價格（預設那張卡）
 pub const PRICE_HINT: f64 = 0.59;
 pub(super) const IMAGE: &str = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404";
-const REST: &str = "https://rest.runpod.io/v1";
+mod runpod;
 const POD_NAME: &str = "anima-agent";
 const LLM_LOCAL: u16 = 18199;
 const COMFY_LOCAL: u16 = 18188;
@@ -519,12 +535,6 @@ pub(super) fn safe_word(s: &str, extra: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
 }
 
-/// RunPod API 的錯誤是不是「沒有這台機器」（使用者先在網站刪了）：刪機時當成已經刪好。
-/// 錯誤字串是 api() 自己組的「RunPod 回應 {狀態碼}：…」
-pub(super) fn runpod_gone(e: &str) -> bool {
-    e.starts_with("RunPod 回應 404：")
-}
-
 /// LLM 網址：去掉結尾的 / 和 /v1（程式自己會接 /v1/chat/completions）
 pub fn norm_url(u: &str) -> String {
     let mut u = u.trim().trim_end_matches('/').to_string();
@@ -642,7 +652,7 @@ impl Pod {
 
 /// RunPod 回的機器資料裡的顯卡名稱（欄位名稱不確定，幾個常見的都看）
 fn gpu_name_of(r: &Value) -> Option<String> {
-    [&r["gpu"]["displayName"], &r["machine"]["gpuDisplayName"], &r["machine"]["gpuTypeId"], &r["gpu"]["id"]]
+    [&r["gpu"]["id"], &r["gpu"]["displayName"], &r["machine"]["gpuDisplayName"], &r["machine"]["gpuTypeId"]]
         .into_iter()
         .map(tx)
         .find(|s| !s.trim().is_empty())
@@ -848,6 +858,9 @@ impl Cloud {
     }
 
     async fn fetch_catalog(&self) -> Result<Value, String> {
+        if self.api_key().is_some() {
+            return self.api(reqwest::Method::GET,runpod::GPU_PATH,None).await;
+        }
         let resp = self
             .http
             .post(CATALOG)
@@ -1276,17 +1289,19 @@ impl Cloud {
 
     async fn api(&self, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let key = self.api_key().ok_or("找不到 RunPod 金鑰：按「雲端設定」貼上（RunPod 網站 Settings → API Keys）")?;
-        let mut r = self.http.request(method, format!("{REST}{path}")).bearer_auth(key);
-        if let Some(b) = body {
-            r = r.json(b);
+        runpod::request(&self.http,runpod::ROOT,&key,method,path,body).await
+    }
+
+    /// A v2 404 alone does not prove a machine has been deleted. Only detach after
+    /// the operator has checked the console, typed the exact saved id and the
+    /// current credential still cannot find that id. Never send another DELETE.
+    pub(super) async fn confirm_absent(&self, expected:&str, b:&Value)->Result<(),String>{
+        if !runpod::confirmed(expected,b){return Err("請先到 RunPod 確認已刪除，再輸入相符的機器編號。".into())}
+        match self.api(reqwest::Method::GET,&format!("/pods/{expected}"),None).await {
+            Err(e) if e.starts_with("RunPod 回應 404：")=>Ok(()),
+            Err(e)=>Err(e),
+            Ok(_)=>Err("仍能查到這台機器。請先處理雲端機器，已保留連線紀錄。".into()),
         }
-        let resp = r.send().await.map_err(|e| format!("連不到 RunPod：{}", crate::net::explain(&e, REST)))?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!("RunPod 回應 {}：{}", status.as_u16(), text.chars().take(300).collect::<String>()));
-        }
-        Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::Null) })
     }
 
     /// 網址模式的 HTTP 請求（有 token 就帶上）
@@ -1441,7 +1456,7 @@ impl Cloud {
 }
 
 mod boot;
-pub use boot::{config, gpus, idle, spawn_idle_watch, ssh_check, start, status, stop, test};
+pub use boot::{ack_removed, config, gpus, idle, spawn_idle_watch, ssh_check, start, status, stop, test};
 mod render;
 pub use render::{chain_ref_node_ready, ensure_chain_nodes, fetch_output, has_output, invalidate_output, mark_output, remote_has_node, remote_options, render, run_graph, run_raw, upload_input, upload_output, upload_refmods};
 pub(super) use render::{exec_error, keep_output};

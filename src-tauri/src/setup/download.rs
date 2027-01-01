@@ -12,6 +12,7 @@ pub(super) struct Progress {
     pub(super) finished: bool,
     pub(super) can_enter: bool,
     pub(super) checked_packs: Vec<Value>,
+    pub(super) restore: Vec<integrity::Restore>,
     pub(super) request: Option<Value>,
     pub(super) phase: String,
     /// 每一項：{key, label, status: wait|run|done|skip|error, done, total, error}
@@ -32,12 +33,12 @@ pub(super) struct Progress {
 pub(super) const SPEED_WINDOW: Duration = Duration::from_secs(20);
 
 /// 總進度：（要下載的總位元組, 已經下載的位元組）。只算有大小的下載項（單位是 % 的解壓縮不算）；
-/// 已經有了（skip）的不算進去；完成的算滿，其他照目前進度（最多算到總大小，免得估計值偏小時超過 100%）
+/// 已有或略過的檔案的不算進去；完成的算滿，其他照目前進度（最多算到總大小，免得估計值偏小時超過 100%）
 pub(super) fn bytes_overall(items: &[Map<String, Value>]) -> (u64, u64) {
     let (mut total, mut done) = (0u64, 0u64);
     for it in items {
         let t = it["total"].as_u64().unwrap_or(0);
-        if t == 0 || it.get("unit").is_some_and(|u| u == "%") || it["status"] == "skip" {
+        if t == 0 || it.get("unit").is_some_and(|u| u == "%") || matches!(it["status"].as_str(), Some("skip" | "existing")) {
             continue;
         }
         total += t;
@@ -81,8 +82,19 @@ pub(super) fn sha_mismatch_msg(dest: &Path, url: &str) -> String {
     let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
     format!(
-        "「{name}」下載完了，但內容跟 {host} 公布的檔案核對不上（SHA256 不同）：可能是下載途中壞掉，也可能是上傳的人換了檔案。壞掉的暫存檔已經丟掉，按「重試」會重新下載；一直出現這個訊息的話，請截圖給作者"
+        "「{name}」內容與安裝清單不符（SHA256 不同；最後來源：{host}），未安裝。請換來源後重試；若實際校驗碼一直相同，請回報下方兩個校驗碼，不必反覆下載。"
     )
+}
+
+fn model_hint(url: &str, dest: &Path, size: Option<u64>, hash: Option<&str>) -> Option<Value> {
+    let u = reqwest::Url::parse(url).ok()?;
+    let rev = u.path().split_once("/resolve/")?.1.split('/').next()?;
+    if u.scheme() != "https" || u.host_str() != Some("huggingface.co") || u.port().is_some()
+        || !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some()
+        || rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(json!({"url":url,"path":format!("{}.part",dest.display()),"size":size?,"sha256":hash?}))
 }
 
 /// GitHub 的檔案沒有鏡像（大陸沒開梯子常常連不上）：失敗時教使用者用別的方法自己下載、放到程式找檔案的位置
@@ -116,7 +128,7 @@ pub(super) fn speed_push(samples: &mut std::collections::VecDeque<(Instant, u64)
     }
 }
 
-pub(super) enum InstallJob { Engine, Studio, Packs(Vec<String>, bool) }
+pub(super) enum InstallJob { Engine, Studio, Verify, Restore(Box<integrity::Restore>), Packs(Vec<String>, choices::Options) }
 
 pub struct Setup {
     pub(super) activity: std::sync::OnceLock<Arc<crate::cache::Control>>,
@@ -273,11 +285,10 @@ impl Setup {
         size: Option<u64>,
         data_root: &Path,
     ) -> Result<(), String> {
-        self.fetch_checked(key, url, dest, size, None, false, data_root).await.map(|_| ())
+        self.fetch_checked(key, url, dest, size, None, data_root).await
     }
 
     /// 同 fetch，另外下載完核對 SHA256（清單有寫的話）：大小一樣、內容不同的檔（作者重傳、下載壞掉）也擋得下來。
-    /// adopt＝來源的檔換了版本（大小跟清單不同）時照來源的新版下載，不擋；成功時回 Some(新版的大小)
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn fetch_checked(
         &self,
@@ -286,17 +297,31 @@ impl Setup {
         dest: &Path,
         size: Option<u64>,
         sha256: Option<&str>,
-        adopt: bool,
         data_root: &Path,
-    ) -> Result<Option<u64>, String> {
-        if let Ok(m) = std::fs::metadata(dest) {
-            if size.is_none_or(|s| s == m.len()) {
-                self.set_status(key, "skip", None);
-                return Ok(None);
-            }
-            return Err(wrong_size_msg(dest, m.len(), size.unwrap_or(0)));
+    ) -> Result<(), String> {
+        if key.starts_with("model/") && sha256.is_none() {
+            return Err("清單缺少 SHA-256，請更新安裝清單再試。".into());
         }
-        match self.fetch_core(key, url, dest, size, sha256, adopt, data_root).await {
+        if let Ok(m) = std::fs::metadata(dest) {
+            if let Some(n) = size.filter(|n| *n != m.len()) {
+                return Err(wrong_size_msg(dest, m.len(), n));
+            }
+            if let Some(expected) = sha256 {
+                self.set_status(key, "run", None);
+                integrity::check(dest, expected, &self.cancel, false).await?;
+            }
+            self.set_status(key, "existing", None);
+            return Ok(());
+        }
+        let result = self.fetch_core(key, url, dest, size, sha256, data_root).await;
+        // 只給固定版本的公開模型連結，絕不傳遞登入資訊、簽名參數或重新導向後的網址。
+        if result.is_err() && key.starts_with("model/") && !self.cancel.load(Ordering::SeqCst)
+        {
+            if let Some(info) = model_hint(url, dest, size, sha256) {
+                self.item(key, |it| { it.insert("manual".into(), info); });
+            }
+        }
+        match result {
             Err(e) if !self.cancel.load(Ordering::SeqCst) => match manual_hint(url, dest, size) {
                 Some(h) => Err(format!("{}。{h}", e.trim_end_matches('。'))),
                 None => Err(e),
@@ -316,22 +341,17 @@ impl Setup {
         key: &str,
         url: &str,
         dest: &Path,
-        mut size: Option<u64>,
+        size: Option<u64>,
         sha256: Option<&str>,
-        adopt: bool,
         data_root: &Path,
-    ) -> Result<Option<u64>, String> {
+    ) -> Result<(), String> {
         if let Some(d) = dest.parent() {
             tokio::fs::create_dir_all(d)
                 .await
                 .map_err(|e| format!("建立 {} 失敗：{e}", d.display()))?;
         }
         // 測試用：ANIMA_DL_MIRROR＝本機的鏡像網址，所有下載改抓「鏡像/檔名」（不用真的從網路下載幾 GB）。
-        // 假鏡像的檔多半只有大小對，不核對 SHA256；要核對（鏡像放的是真檔）加 ANIMA_DL_VERIFY=1
-        let mirror = std::env::var("ANIMA_DL_MIRROR").is_ok_and(|m| !m.is_empty());
-        let mut sha256 = sha256.filter(|_| !mirror || std::env::var("ANIMA_DL_VERIFY").is_ok_and(|v| v == "1"));
-        // 照來源新版下載了的話，新版的大小
-        let mut adopted = None;
+        // 鏡像也必須符合完全相同的大小與指紋。
         let mut real = match std::env::var("ANIMA_DL_MIRROR") {
             Ok(m) if !m.is_empty() => format!(
                 "{}/{}",
@@ -355,13 +375,16 @@ impl Setup {
         // 換來源也接著 .part 下載（同一個檔，大小照樣核對）
         let urls = crate::net::candidates(&real);
         let host_of = |u: &str| reqwest::Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-        if urls.iter().all(|u| self.with(|p| p.down_hosts.get(&host_of(u)).copied().unwrap_or(0) >= 2)) {
+        let part_len = || std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        // 完整的手動補檔也要走同一條校驗路徑；本輪來源全斷線時仍可離線安裝。
+        let local_part = size.is_some_and(|n| n > 0 && part_len() == n);
+        if !local_part
+            && urls.iter().all(|u| self.with(|p| p.down_hosts.get(&host_of(u)).copied().unwrap_or(0) >= 2)) {
             return Err(format!(
                 "前面已經有兩個檔連不上 {}，這個先跳過了（開好梯子、或到「網路」換下載來源後，按「重試」會接著下載）",
                 host_of(&urls[0])
             ));
         }
-        let part_len = || std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         let mut routes = setup_sources::Sources::new(self,key,urls,size,sha256,part_len()).await;
         // 連續「沒有進度」的失敗次數：有收到資料就歸零（大檔在常斷線的網路上也能一段一段下完）。
         // 從來沒連上過的來源只試 3 次，連得上但一直斷的試 8 次
@@ -383,25 +406,6 @@ impl Setup {
                 Err(e) => Err(e),
             };
             let progressed = part_len() > before;
-            let r = match r {
-                Err(Changed(got, _)) if adopt && adopted.is_none() => {
-                    // 上傳的人換了新版：照來源的新版重新下載。舊的 .part 是舊版下載到一半的，丟掉；
-                    // 清單的 SHA256 是舊版的，不核對
-                    let _ = tokio::fs::remove_file(&part).await;
-                    self.say(format!(
-                        "{}：來源網站換了新版的檔案（清單記的 {} 位元組，現在是 {got} 位元組），改下載新版",
-                        self.label_of(key),
-                        size.unwrap_or(0)
-                    ));
-                    (size, sha256, adopted) = (Some(got), None, Some(got));
-                    self.item(key, |it| {
-                        it.insert("total".into(), json!(got));
-                    });
-                    continue;
-                }
-                Err(Changed(_, e)) => Err(NoFile(e)),
-                r => r,
-            };
             match r {
                 Ok(()) => {
                     self.item(key,|it|{
@@ -410,24 +414,35 @@ impl Setup {
                     });
                     if let Some(want) = sha256 {
                         self.say(format!("{} 下載好了，核對檔案內容中…", self.label_of(key)));
-                        let p = part.clone();
-                        let got = tokio::task::spawn_blocking(move || sha256_file(&p))
-                            .await
-                            .map_err(|e| e.to_string())
-                            .and_then(|r| r.map_err(|e| e.to_string()))
-                            .map_err(|e| format!("核對檔案失敗：{e}"))?;
+                        let got = repair::verify(&part, want, &self.http, &routes.urls, &self.cancel, |msg| {
+                            self.item(key, |it| { it.insert("source_note".into(), json!(msg)); });
+                        }).await?;
                         if !got.eq_ignore_ascii_case(want) {
                             // 內容跟作者公布的不一樣（下載壞了或對方換了檔）：.part 是程式自己的暫存檔，丟掉下次重抓
-                            let _ = tokio::fs::remove_file(&part).await;
-                            return Err(sha_mismatch_msg(dest, url));
+                            let source = if local_part { "file://local/" } else { &routes.urls[routes.current] };
+                            let msg = sha_mismatch_msg(dest, source);
+                            let cleanup = match tokio::fs::remove_file(&part).await {
+                                Ok(()) => String::new(),
+                                Err(e) => format!(" 暫存檔無法移除，請先移開 {}：{e}", part.display()),
+                            };
+                            return Err(format!("{msg} 清單：{want}；實際：{got}。{cleanup}"));
                         }
+                    }
+                    if self.cancel.load(Ordering::SeqCst) {
+                        return Err("已取消".into());
+                    }
+                    if dest.try_exists().map_err(|e| e.to_string())? {
+                        return Err("目的地已有同名檔案，已保留原檔。請重新檢查。".into());
                     }
                     crate::install_fs::publish(&part, dest)
                         .await
                         .map_err(|e| format!("改名失敗：{e}"))?;
+                    if let Some(want) = sha256 {
+                        integrity::remember(dest, want);
+                    }
                     crate::net::used(&routes.urls[routes.current]);
                     self.set_status(key, "done", None);
-                    return Ok(adopted);
+                    return Ok(());
                 }
                 Err(Retry(e)) if routes.verified && routes.current+1<routes.urls.len() => {
                     routes.current+=1;
@@ -438,13 +453,13 @@ impl Setup {
                     let next = reqwest::Url::parse(&routes.urls[routes.current]).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
                     self.say(format!("{}：{e} → 改從 {next} 下載", self.label_of(key)));
                 }
-                Err(Fatal(e) | NoFile(e) | Changed(_, e)) => return Err(e),
+                Err(Fatal(e) | NoFile(e)) => return Err(e),
                 Err(err) => {
                     // Retry＝連上了才斷（伺服器有回應）；Down＝根本連不上
                     let (was_retry, e) = match err {
                         Retry(e) => (true, e),
                         Down(e) => (false, e),
-                        Fatal(e) | NoFile(e) | Changed(_, e) => return Err(e),
+                        Fatal(e) | NoFile(e) => return Err(e),
                     };
                     responded |= progressed || was_retry;
                     fails = if progressed { 1 } else { fails + 1 };
@@ -528,7 +543,7 @@ impl Setup {
         if let (Some(t), Some(want)) = (total, size) {
             if t != want {
                 // 伺服器上的檔案跟清單不一樣（換版了或給錯檔）：不下載，免得存成大小不對的檔
-                return Err(Changed(t, changed_msg(part, t, want)));
+                return Err(NoFile(changed_msg(part, t, want)));
             }
         }
         self.item(key, |it| {

@@ -33,6 +33,13 @@ Windows public builds support **Settings → App updates**. On Linux, download t
 
 If you still use the former Windows application **Anima 生圖站**, exit it from the system tray. Back up your data, uninstall the old application **without deleting application data**, then install PaintDeck. The applications share settings and ports. Avoid running both at once and refresh your MCP client configuration after migrating.
 
+## What’s in 27.102.2
+
+- Model Manager & Tela video: Model Manager groups choices by Image, Video, Assistant, and File Management. Override a video model for one shot without changing defaults. Place H3 video checkpoints under `models/tela/diffusion_models` (nested folders supported) and rescan; precision and missing dependencies are checked per shot. New installs use Tela 0.6.3 while preserving working 0.5.25+ environments.
+- Asset Library & Character Workshop: Browse as cards or a list with cross-field search and usage filters. Character gender now stays synced across the workshop, storage, and casting (use Ctrl+K to find characters with unspecified gender from earlier versions).
+- Setup Wizard & Cloud: Streamlined to Choose Tasks → Review → Install using the silver and graphite studio themes. MOSS group/style reference uses Base + SnapRef v4, with background removal and Civitai LoRA packs optional. Adds local assistant file-lock retries and per-file SHA-256 checks; cloud assistant and training now use RunPod API v2.
+- Model Hub & Missing LoRA Auto-Search: Adds Anima Turbo, Qwen 2.1 Turbo, and MOSS Image Turbo base-model variants. Fixes keyword cleanup and premature early-stopping in missing LoRA search, adds a per-family local Civitai filename index cache (24h TTL with incremental newest refresh), and shows filename collisions across distinct models as candidate choices instead of blind auto-downloads.
+
 ## What’s in 26.1226.3
 
 - Shoot first, review, then upscale a separate copy in Tela. Adds a pose timeline and protects unfinished drafts.
@@ -129,7 +136,7 @@ New light and dark studio layouts, image comparison and local drafts. Krea 2 sup
 
 ## Your first image
 
-1. In Setup, select an existing ComfyUI directory or let the wizard prepare one. Choose the features you need and review the remaining download size.
+1. Choose what to do, review downloads and storage, then install. Use MOSS Base with SnapRef v4 for multiple people and styles, or SFT for edits and lettering. New installations use ComfyUI 0.50.0. Setup no longer downloads PRE1. Existing local weights still work with legacy projects. Custom setup lets you pick an existing library, scan selected directories or maintain an engine. File checks are read-only. Confirm individual repairs to keep the original as a .bak file.
 2. Open **Generate → Text to Image** and choose an installed model. For a guided session, choose **Guide → First painting**.
 3. Try a portrait prompt such as `adult woman, silver hair, looking back, upper body, seaside, moonlight, soft rim light`. Set the batch count to one for a quick test.
 4. Press **Generate** or **Ctrl+Enter**. Follow the job in the queue. The result appears in the gallery. Pausing the tutorial leaves the job running.

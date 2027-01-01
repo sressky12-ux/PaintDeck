@@ -46,6 +46,12 @@ pub async fn status(State(app): State<Shared>) -> ApiResult {
     }
 }
 
+pub async fn voices(State(app): State<Shared>) -> ApiResult {
+    let list = app.mixdesk.voice_info(false).await.map_err(bad)?;
+    let help = app.mixdesk.voice_info(true).await.unwrap_or_else(|e| e);
+    ok(json!({"list":list, "help":help}))
+}
+
 pub async fn songs(State(app): State<Shared>) -> ApiResult {
     let md = app.mixdesk.clone();
     let list = super::blocking(move || md.songs()).await.map_err(bad)?;

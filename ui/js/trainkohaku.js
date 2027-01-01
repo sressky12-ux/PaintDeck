@@ -184,7 +184,24 @@ export function engineCard(p, view, locked, controls) {
     el("div",{class:"toolbar"},option(true,"等畫完自動開始"),option(false,"現在就開始"),go),reason,
     button(switchLabel,async () => {
       if (confirm(switchConfirm)) await controls.switchEngine();
-    },locked));
+    },locked),
+    view?.installed && !view?.busy ? el("details",{class:"fold",style:"margin:6px 0 10px"},
+      el("summary",{},"訓練器維護"),
+      note("只移除 KohakuMoss 訓練器資料夾；保留 ai-toolkit、已煉好的 LoRA 和所有訓練專案。之後要用得重新下載。"),
+      el("div",{class:"toolbar"},
+        el("button",{type:"button",class:"akey sm warn",disabled:locked,onclick:async e => {
+          if (!confirm("確定要移除 KohakuMoss 訓練器？\n\n會刪掉 KohakuMoss 訓練器資料夾（之後要用得重裝）。\nai-toolkit、煉好的 LoRA 和訓練專案都不會動。")) return;
+          e.currentTarget.disabled = true;
+          try {
+            await post("/api/train/trainer/remove",{engine:"kohakumoss",confirm:true});
+            toast("已移除 KohakuMoss 訓練器","ok");
+            await controls.reloadTrainer();
+            await refresh();
+          } catch (err) {
+            toast(err.message,"err");
+            e.currentTarget.disabled = locked;
+          }
+        }},"移除 KohakuMoss 訓練器"))) : null);
 }
 
 export function progressRows(run, checks) {

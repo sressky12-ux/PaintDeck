@@ -1,5 +1,5 @@
 // 導演首頁只掛新版影音工作台。預演、混音、拆幀共用原本的素材服務。
-import { $, $$, el, api, toast, openModal, closeModal, pickFile, store, copyText, typing, fmtBytes } from "./util.js";
+import { $, $$, el, api, toast, openModal, closeModal, pickFile, store, copyText, typing, fmtBytes, isVideo } from "./util.js";
 import { pickFromGallery, openLightbox } from "./gallery.js";
 import * as gen from "./gen.js";
 import { app } from "./state.js";
@@ -11,6 +11,8 @@ const filmUrl = () => F("filmWindow")?.href || "/static/film.html";
 export function init() {
   $("#dirTabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-t]"); if (b) setTab(b.dataset.t); });
   F("stAiOpen").onclick = openAi;
+  if (F("stLegacyOpen")) F("stLegacyOpen").onclick = openLegacyModal;
+  initLegacy();
   F("mdEdit").onclick = () => setTab("film");
   F("frPickGallery").onclick = () => F("frNew").click();
   F("frPickFile").onclick = () => F("frFile").click();
@@ -36,6 +38,7 @@ export function init() {
 export function show() { setTab("film"); }
 window.openFilmTool=(tool)=>{
   if(tool==="ai")return openAi();
+  if(tool==="legacy")return openLegacyModal();
   if(tool==="window")return window.open(filmUrl(),"_blank","noopener");
   if([...F("dirTabs").querySelectorAll("button")].some(b=>b.dataset.t===tool))setTab(tool);
 };
@@ -116,6 +119,174 @@ export async function sendToEditor(id) {
     throw Error("工作台尚未就緒");
   } catch(e) { toast(e.message,"err"); }
 }
+let sendRec = null;
+function initLegacy() {
+  const modal = F("stLegacyModal");
+  if (modal) {
+    F("stLegRefresh").onclick = refreshLegacy;
+    F("stLegStart").onclick = async () => {
+      F("stLegStart").disabled = true;
+      try {
+        await api("/api/studio/start", { json: {} });
+        toast("舊剪輯台已啟動", "ok");
+      } catch (e) { toast(e.message, "err"); }
+      await refreshLegacy();
+    };
+    F("stLegStop").onclick = async () => {
+      if (!confirm("確定停止舊剪輯台？未儲存的剪輯進度可能遺失。")) return;
+      F("stLegStop").disabled = true;
+      try {
+        await api("/api/studio/stop", { json: {} });
+        toast("舊剪輯台已停止", "ok");
+      } catch (e) { toast(e.message, "err"); }
+      await refreshLegacy();
+    };
+    modal.addEventListener("click", async (e) => {
+      const b = e.target.closest("button[data-leg-open]");
+      if (!b) return;
+      b.disabled = true;
+      try { await api("/api/studio/open", { json: { which: b.dataset.legOpen } }); }
+      catch (err) { toast(err.message, "err"); }
+      finally { b.disabled = false; }
+    });
+  }
+  if (F("stSendModal")) {
+    F("stSendFilmBtn").onclick = () => {
+      const r = sendRec;
+      if (!r || !isVideo(r)) return;
+      closeModal("#stSendModal");
+      sendToEditor(r.id);
+    };
+    F("stSendLegBtn").onclick = async () => {
+      const r = sendRec;
+      if (!r) return;
+      const b = F("stSendLegBtn");
+      b.disabled = true;
+      try {
+        await importToLegacy(r.id, b);
+        closeModal("#stSendModal");
+      } finally { b.disabled = false; }
+    };
+    F("stSendLegManage").onclick = () => {
+      closeModal("#stSendModal");
+      openLegacyModal();
+    };
+  }
+}
+
+export async function importToLegacy(id, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/studio/import", { json: { id } });
+    toast("已放進舊剪輯台素材區（可在「舊剪輯台…」開啟查看）", "ok");
+    return true;
+  } catch (e) {
+    toast(e.message, "err");
+    return false;
+  } finally { if (btn) btn.disabled = false; }
+}
+
+function legacyBlocker(st) {
+  if (!st.installed) return "舊剪輯台（FableCut）尚未安裝。";
+  if (!st.running && !st.node) return "找不到 Node.js：請打開「安裝與修復」再跑一次安裝。";
+  return "";
+}
+
+export async function openSendToStudio(rec) {
+  if (!rec) return;
+  sendRec = rec;
+  const vid = isVideo(rec);
+  F("stSendTarget").textContent = `${vid ? "影片" : "圖片"} #${rec.id}`;
+  F("stSendFilmBtn").disabled = !vid;
+  F("stSendFilmNote").textContent = vid
+    ? "直接加入「導演 → 影音工作台」目前專案的素材與時間軸。"
+    : "新版影音工作台目前只收影片，圖片請送到下方舊剪輯台。";
+  F("stSendLegBtn").disabled = true;
+  F("stSendLegStatus").textContent = "讀取舊剪輯台狀態中…";
+  openModal("#stSendModal");
+  try {
+    const st = await api("/api/studio/status");
+    if (sendRec !== rec) return;
+    const block = legacyBlocker(st);
+    F("stSendLegBtn").disabled = !!block;
+    F("stSendLegStatus").textContent = block
+      || (st.running
+        ? `舊剪輯台運行中（${st.url}），可直接加入素材區。`
+        : `舊剪輯台目前未啟動；按下後會自動啟動（port ${st.port}）並加入素材區。`);
+  } catch (e) {
+    if (sendRec !== rec) return;
+    F("stSendLegStatus").textContent = `讀取狀態失敗：${e.message}`;
+  }
+}
+
+export async function openLegacyModal() {
+  openModal("#stLegacyModal");
+  await refreshLegacy();
+}
+
+async function refreshLegacy() {
+  const box = F("stLegStatus"), list = F("stLegExports"), note = F("stLegExpNote");
+  F("stLegStart").disabled = F("stLegStop").disabled = true;
+  F("stLegOpenWeb").hidden = true;
+  const [stRes, exRes] = await Promise.allSettled([api("/api/studio/status"), api("/api/studio/exports")]);
+  if (stRes.status === "fulfilled") {
+    const st = stRes.value;
+    const block = legacyBlocker(st);
+    box.replaceChildren(
+      el("div", {}, `狀態：${!st.installed ? "未安裝" : st.running ? `運行中（${st.ours ? "由繪匣啟動" : "由外部啟動，例如 AI MCP"}）` : "未啟動"}・連接埠 ${st.port}`),
+      el("div", { class: "muted sm" }, `工具：Node.js ${st.node ? "已找到" : "缺少"}・ffmpeg ${st.ffmpeg ? "已找到" : "缺少"}`),
+      el("div", { class: "muted sm" }, `資料夾：${st.data_dir || "—"}`),
+    );
+    if (block) box.append(el("div", { class: "muted sm" }, block));
+    else if (!st.ffmpeg) box.append(el("div", { class: "muted sm" }, "找不到 ffmpeg：匯出與讀取影片資訊前，請打開「安裝與修復」補齊工具。"));
+    else if (st.running && !st.ours) box.append(el("div", { class: "muted sm" }, "這個舊剪輯台不是繪匣啟動的，要從啟動它的地方關閉。"));
+    F("stLegStart").disabled = !!block || !!st.running;
+    F("stLegStop").disabled = !st.running || !st.ours;
+    if (st.running && st.url) {
+      F("stLegOpenWeb").href = st.url;
+      F("stLegOpenWeb").hidden = false;
+    }
+  } else {
+    box.textContent = `讀取狀態失敗：${stRes.reason?.message || stRes.reason}`;
+  }
+  list.replaceChildren();
+  note.textContent = "";
+  if (exRes.status !== "fulfilled") {
+    note.textContent = `讀取匯出清單失敗：${exRes.reason?.message || exRes.reason}`;
+    return;
+  }
+  const exportsList = exRes.value?.exports || [];
+  note.textContent = exportsList.length ? `共 ${exportsList.length} 支匯出檔案（${exRes.value.dir || ""}）` : "exports 資料夾目前沒有匯出的影片。";
+  for (const item of exportsList) {
+    const isMp4 = String(item.name || "").toLowerCase().endsWith(".mp4");
+    const btn = el("button", { class: "akey sm" + (isMp4 ? " go" : ""), type: "button", disabled: !isMp4 }, isMp4 ? "存回圖庫" : "僅收 MP4");
+    if (isMp4) {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const r = await api("/api/studio/exports/save", { json: { name: item.name } });
+          toast(`已存回圖庫（#${r.image.id}）`, "ok");
+          note.replaceChildren(
+            `已將「${item.name}」存回圖庫 #${r.image.id} `,
+            el("button", { class: "akey sm", type: "button", onclick: () => { closeModal("#stLegacyModal"); openLightbox([r.image], 0); } }, "看影片"),
+            " ",
+            el("button", { class: "akey sm", type: "button", onclick: () => { closeModal("#stLegacyModal"); sendToEditor(r.image.id); } }, "送到影音工作台"),
+          );
+        } catch (e) { toast(e.message, "err"); }
+        finally { btn.disabled = false; }
+      };
+    }
+    const when = item.time ? new Date(item.time * 1000).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    list.append(el("div", { class: "row between gap wrap", style: "padding:6px 8px;border:1px solid var(--groove);border-radius:4px" },
+      el("div", { style: "min-width:0;overflow-wrap:anywhere" },
+        el("b", {}, item.name),
+        el("div", { class: "muted sm" }, `${fmtBytes(item.size || 0)}${when ? `・${when}` : ""}` + (isMp4 ? "" : "・目前僅支援 MP4 存回圖庫（匯出時請選 MP4）")),
+      ),
+      btn,
+    ));
+  }
+}
+
 export async function openAi() {
   refreshAiLink();
   openModal("#stAiModal");
@@ -180,6 +351,7 @@ function initFrames() {
   F("frSlider").oninput = () => { stopPlay(); go(+F("frSlider").value); };
   F("frBuild").onclick = build;
   F("frOps").addEventListener("click", (e) => { const b = e.target.closest("button[data-op]"); if (b) op(b.dataset.op, b); });
+  initInspect();
   document.addEventListener("keydown", (e) => {
     if (app.page !== "director" || tab !== "frames" || !sess || typing(e) || e.ctrlKey || e.altKey || e.metaKey) return;
     if (document.querySelector(".modal:not([hidden])")) return;
@@ -226,10 +398,12 @@ function renderSess() {
   F("frEmpty").hidden = has;
   F("frDel").disabled = !has;
   F("frBuild").disabled = !has;
-  $$("#frOps button, #frPrev, #frNext, #frPlay, #frSlider").forEach((b) => (b.disabled = !has));
+  $$("#frOps button, #frOps input, #frPrev, #frNext, #frPlay, #frSlider").forEach((b) => (b.disabled = !has));
+  resetInspect(has);
   const g = F("frGrid");
   g.replaceChildren();
   if (!has) { F("frNo").textContent = "—"; F("frInfo").textContent = ""; F("frEditInfo").textContent = ""; renderPending(); setFrStatus("待機"); return; }
+  F("frCopyFrom").max = sess.frames;
   F("frSlider").max = sess.frames;
   const frag = document.createDocumentFragment();
   for (let n = 1; n <= sess.frames; n++) {
@@ -293,6 +467,7 @@ function applyMeta(m, n) {
   refreshCell(n);
   renderInfo();
   go(cur);
+  if (hasAna) F("frAnaStatus").textContent = "已有幀被修改，請重新按「分析並繪圖」更新結果。";
 }
 
 async function edit(n, body) {
@@ -306,8 +481,10 @@ async function op(kind, btn) {
   btn.disabled = true;
   try {
     if (kind === "blend") { await edit(n, { op: "blend" }); toast(`第 ${n} 幀改成前後兩幀的平均`, "ok"); }
-    else if (kind === "prev" || kind === "next") {
-      const from = kind === "prev" ? n - 1 : n + 1;
+    else if (kind === "prev" || kind === "next" || kind === "copy") {
+      const from = kind === "prev" ? n - 1 : kind === "next" ? n + 1 : parseInt(F("frCopyFrom").value, 10);
+      if (kind === "copy" && (!Number.isInteger(from) || from < 1 || from > sess.frames)) return toast(`請輸入 1～${sess.frames} 的來源幀號`, "err");
+      if (kind === "copy" && from === n) return toast("來源就是目前這一幀", "err");
       if (from < 1 || from > sess.frames) return toast(kind === "prev" ? "這是第一幀，前面沒有了" : "這是最後一幀，後面沒有了", "err");
       await edit(n, { op: "copy", from });
       toast(`第 ${n} 幀改成跟第 ${from} 幀一樣`, "ok");
@@ -479,11 +656,246 @@ async function build() {
     setFrStatus(`接好了：圖庫 #${r.image.id}`);
     toast(`接好了，存進圖庫（#${r.image.id}）`, "ok");
     F("frInfo").append(" ", el("button", { class: "akey sm", type: "button", onclick: () => openLightbox([r.image], 0) }, "看影片"),
-      " ", el("button", { class: "akey sm", type: "button", onclick: () => sendToEditor(r.image.id) }, "送到剪輯台"));
+      " ", el("button", { class: "akey sm", type: "button", title: "加進新版影音工作台（導演 → 影音工作台）", onclick: () => sendToEditor(r.image.id) }, "送到影音工作台"),
+      " ", el("button", { class: "akey sm", type: "button", title: "放入舊剪輯台（FableCut）素材區", onclick: (ev) => importToLegacy(r.image.id, ev.currentTarget) }, "送到舊剪輯台"));
   } catch (e) {
     toast(e.message, "err");
     setFrStatus("接回失敗");
   } finally {
     b.disabled = false;
   }
+}
+
+const INSPECT_PREFS_KEY = "frInspectPrefs";
+const blobUrls = { sheet: "", diff: "", graph: "" };
+let hasAna = false;
+let graphRange = null;
+
+function setBlobImg(slot, imgId, wrapId, openId, blob) {
+  if (blobUrls[slot]) URL.revokeObjectURL(blobUrls[slot]);
+  blobUrls[slot] = blob ? URL.createObjectURL(blob) : "";
+  const img = F(imgId), wrap = F(wrapId), open = F(openId);
+  if (blobUrls[slot]) {
+    img.src = blobUrls[slot];
+    open.href = blobUrls[slot];
+    wrap.hidden = false;
+    open.hidden = false;
+  } else {
+    img.removeAttribute("src");
+    open.removeAttribute("href");
+    wrap.hidden = true;
+    open.hidden = true;
+  }
+}
+
+function saveInspectPrefs() {
+  store.set(INSPECT_PREFS_KEY, {
+    step: F("frSheetStep").value,
+    cols: F("frSheetCols").value,
+    h: F("frSheetH").value,
+    diffH: F("frDiffH").value,
+    graphW: F("frGraphW").value,
+    cx: F("frCropX").value,
+    cy: F("frCropY").value,
+    cw: F("frCropW").value,
+    ch: F("frCropH").value,
+  });
+}
+
+function initInspect() {
+  if (!F("frInspect")) return;
+  const prefs = store.get(INSPECT_PREFS_KEY, null);
+  if (prefs) {
+    if (prefs.step) F("frSheetStep").value = prefs.step;
+    if (prefs.cols) F("frSheetCols").value = prefs.cols;
+    if (prefs.h) F("frSheetH").value = prefs.h;
+    if (prefs.diffH) F("frDiffH").value = prefs.diffH;
+    if (prefs.graphW) F("frGraphW").value = prefs.graphW;
+    for (const [id, k] of [["frCropX", "cx"], ["frCropY", "cy"], ["frCropW", "cw"], ["frCropH", "ch"]]) {
+      if (prefs[k] !== undefined) F(id).value = prefs[k];
+    }
+  }
+  for (const id of ["frSheetStep", "frSheetCols", "frSheetH", "frDiffH", "frGraphW", "frCropX", "frCropY", "frCropW", "frCropH"]) {
+    F(id).addEventListener("change", saveInspectPrefs);
+  }
+  F("frCropReset").onclick = () => {
+    for (const id of ["frCropX", "frCropY", "frCropW", "frCropH"]) F(id).value = "";
+    saveInspectPrefs();
+  };
+  F("frSheetFromCur").onclick = () => {
+    if (!sess) return;
+    const step = Math.max(1, parseInt(F("frSheetStep").value, 10) || 1);
+    F("frSheetFrom").value = cur;
+    F("frSheetTo").value = Math.min(sess.frames, cur + step * 15);
+  };
+  F("frDiffUseCur").onclick = () => {
+    if (!sess) return;
+    F("frDiffA").value = cur;
+    F("frDiffB").value = "";
+  };
+  F("frSheetBtn").onclick = runSheet;
+  F("frDiffBtn").onclick = runDiff;
+  F("frAnaBtn").onclick = runAnalyze;
+  F("frGraphImg").onclick = (e) => {
+    if (!sess || !graphRange) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const frac = Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / rect.width));
+    const n = graphRange.from + Math.floor(frac * (graphRange.to - graphRange.from + 1));
+    stopPlay();
+    go(n);
+  };
+}
+
+function resetInspect(has) {
+  if (!F("frInspect")) return;
+  $$("#frInspect button, #frInspect input").forEach((el) => (el.disabled = !has));
+  setBlobImg("sheet", "frSheetImg", "frSheetWrap", "frSheetOpen", null);
+  setBlobImg("diff", "frDiffImg", "frDiffWrap", "frDiffOpen", null);
+  setBlobImg("graph", "frGraphImg", "frGraphWrap", "frGraphOpen", null);
+  F("frSheetStatus").textContent = "";
+  F("frDiffStatus").textContent = "";
+  F("frAnaStatus").textContent = "";
+  F("frAnaSummary").hidden = true;
+  F("frAnaSummary").replaceChildren();
+  hasAna = false;
+  graphRange = null;
+  if (has) {
+    for (const id of ["frSheetFrom", "frSheetTo", "frDiffA", "frDiffB", "frGraphFrom", "frGraphTo"]) F(id).max = sess.frames;
+    F("frSheetFrom").value = 1;
+    F("frSheetTo").value = Math.min(48, sess.frames);
+    F("frDiffA").value = 1;
+    F("frDiffB").value = "";
+    F("frGraphFrom").value = 1;
+    F("frGraphTo").value = sess.frames;
+  }
+}
+
+function cropParam() {
+  const vals = ["frCropX", "frCropY", "frCropW", "frCropH"].map((id) => F(id).value.trim());
+  if (vals.every((v) => !v)) return "";
+  if (vals.some((v) => !v)) throw new Error("局部裁切需填滿 X、Y、寬、高，或按「全畫面」清空");
+  const [x, y, w, h] = vals.map(Number);
+  if (![x, y, w, h].every(Number.isFinite) || x < 0 || x > 1 || y < 0 || y > 1 || w <= 0 || h <= 0 || x + w > 1.0001 || y + h > 1.0001) {
+    throw new Error("裁切比例需為 0～1，寬高大於 0，且 X＋寬、Y＋高不能超過 1");
+  }
+  return [x, y, w, h].join(",");
+}
+
+async function fetchBlobChecked(url) {
+  const r = await fetch(url);
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try { const d = await r.json(); if (d.error) msg = d.error; } catch {}
+    throw new Error(msg);
+  }
+  return r.blob();
+}
+
+function revTag() {
+  return encodeURIComponent(JSON.stringify(sess?.rev || {}));
+}
+
+async function runSheet() {
+  if (!sess) return;
+  const btn = F("frSheetBtn");
+  btn.disabled = true;
+  F("frSheetStatus").textContent = "產生格表中…";
+  try {
+    const from = parseInt(F("frSheetFrom").value, 10) || 1;
+    const to = Math.min(sess.frames, parseInt(F("frSheetTo").value, 10) || sess.frames);
+    const step = Math.max(1, parseInt(F("frSheetStep").value, 10) || 1);
+    const cols = Math.max(1, Math.min(12, parseInt(F("frSheetCols").value, 10) || 8));
+    const h = Math.max(48, Math.min(1080, parseInt(F("frSheetH").value, 10) || 160));
+    if (from < 1 || from > to) throw new Error(`範圍不對（共 ${sess.frames} 幀）`);
+    const crop = cropParam();
+    saveInspectPrefs();
+    const q = new URLSearchParams({ from, to, step, cols, h, v: revTag() });
+    if (crop) q.set("crop", crop);
+    const count = Math.floor((to - from) / step) + 1;
+    const blob = await fetchBlobChecked(`/api/studio/frames/${sess.id}/sheet?${q}`);
+    setBlobImg("sheet", "frSheetImg", "frSheetWrap", "frSheetOpen", blob);
+    F("frSheetStatus").textContent = `已產生第 ${from}～${to} 幀（間隔 ${step}、${cols} 欄、高 ${h}px` + (crop ? `、裁切 ${crop}` : "、全畫面") + (count > 100 ? "；超過上限，僅顯示前 100 格" : "") + "）";
+  } catch (e) {
+    F("frSheetStatus").textContent = e.message;
+    toast(e.message, "err");
+  } finally { btn.disabled = false; }
+}
+
+async function runDiff() {
+  if (!sess) return;
+  const btn = F("frDiffBtn");
+  btn.disabled = true;
+  F("frDiffStatus").textContent = "產生差異熱圖中…";
+  try {
+    const a = parseInt(F("frDiffA").value, 10);
+    const bRaw = F("frDiffB").value.trim();
+    const b = bRaw ? parseInt(bRaw, 10) : a + 1;
+    const h = Math.max(120, Math.min(1080, parseInt(F("frDiffH").value, 10) || 480));
+    if (!Number.isInteger(a) || a < 1 || a > sess.frames) throw new Error(`幀 A 需在 1～${sess.frames} 之間`);
+    if (!Number.isInteger(b) || b < 1 || b > sess.frames) throw new Error(`幀 B 需在 1～${sess.frames} 之間`);
+    const crop = cropParam();
+    saveInspectPrefs();
+    const q = new URLSearchParams({ a, b, h, v: revTag() });
+    if (crop) q.set("crop", crop);
+    const blob = await fetchBlobChecked(`/api/studio/frames/${sess.id}/diff?${q}`);
+    setBlobImg("diff", "frDiffImg", "frDiffWrap", "frDiffOpen", blob);
+    F("frDiffStatus").textContent = `已比對第 ${a} 幀與第 ${b} 幀（高 ${h}px` + (crop ? `、裁切 ${crop}` : "、全畫面") + "）";
+  } catch (e) {
+    F("frDiffStatus").textContent = e.message;
+    toast(e.message, "err");
+  } finally { btn.disabled = false; }
+}
+
+function jumpChips(items, labelOf, nOf) {
+  const wrap = el("span", { class: "row gap wrap", style: "display:inline-flex;align-items:center" });
+  for (const it of items.slice(0, 24)) {
+    const n = nOf(it);
+    wrap.append(el("button", { class: "akey sm", type: "button", onclick: () => { stopPlay(); go(n); } }, labelOf(it)));
+  }
+  if (items.length > 24) wrap.append(el("span", { class: "muted sm" }, `…另有 ${items.length - 24} 處`));
+  return wrap;
+}
+
+async function runAnalyze() {
+  if (!sess) return;
+  const btn = F("frAnaBtn");
+  btn.disabled = true;
+  F("frAnaStatus").textContent = "分析變化量與音量中…";
+  try {
+    const from = Math.max(1, parseInt(F("frGraphFrom").value, 10) || 1);
+    const toRaw = F("frGraphTo").value.trim();
+    const to = Math.min(sess.frames, toRaw ? parseInt(toRaw, 10) : sess.frames);
+    const w = Math.max(400, Math.min(6000, parseInt(F("frGraphW").value, 10) || 1200));
+    if (from >= to) throw new Error(`範圍至少需 2 幀（目前 ${from}～${to}，共 ${sess.frames} 幀）`);
+    saveInspectPrefs();
+    const q = new URLSearchParams({ from, to, w, v: revTag() });
+    const [ana, blob] = await Promise.all([
+      api(`/api/studio/frames/${sess.id}/analyze?full=1`),
+      fetchBlobChecked(`/api/studio/frames/${sess.id}/graph?${q}`),
+    ]);
+    hasAna = true;
+    graphRange = { from, to };
+    setBlobImg("graph", "frGraphImg", "frGraphWrap", "frGraphOpen", blob);
+    const cuts = ana.cuts || [], jumps = ana.jumps || [], shots = ana.shots || [];
+    const dups = ana.dups || {}, loud = ana.loud_db || [];
+    const sum = F("frAnaSummary");
+    sum.replaceChildren();
+    let loudMin = Infinity, loudMax = -Infinity;
+    for (const v of loud) { if (v < loudMin) loudMin = v; if (v > loudMax) loudMax = v; }
+    const loudTxt = loud.length
+      ? `音量範圍 ${loudMin.toFixed(1)}～${loudMax.toFixed(1)} dBFS（共 ${loud.length} 幀）`
+      : "無音軌，僅顯示畫面變化";
+    sum.append(el("div", { class: "muted sm" }, `共 ${ana.frames} 幀・中位變化 ${ana.median ?? 0}・${loudTxt}`));
+    const gaps = (dups.common_gaps || []).map(([g, c]) => `間隔 ${g} 格（${c} 次）`).join("、");
+    sum.append(el("div", { class: "sm" }, `重複幀：${dups.count || 0} 幀（${(((dups.ratio || 0) * 100)).toFixed(1)}%）${gaps ? "・常見" + gaps : ""}`));
+    sum.append(el("div", { class: "row gap wrap sm" }, el("b", {}, `硬剪接（${cuts.length}）：`), cuts.length ? jumpChips(cuts, (c) => `#${c.n} (${c.src_t}s)`, (c) => c.n) : el("span", { class: "muted" }, "無")));
+    sum.append(el("div", { class: "row gap wrap sm" }, el("b", {}, `小跳動（${jumps.length}）：`), jumps.length ? jumpChips(jumps, (j) => `#${j.n} (${j.src_t}s)`, (j) => j.n) : el("span", { class: "muted" }, "無")));
+    sum.append(el("div", { class: "row gap wrap sm" }, el("b", {}, `鏡頭段落（${shots.length}）：`), shots.length ? jumpChips(shots, (s) => `${s.from}–${s.to} (${s.secs}s)`, (s) => s.from) : el("span", { class: "muted" }, "無")));
+    sum.hidden = false;
+    F("frAnaStatus").textContent = `已分析第 ${from}～${to} 幀（圖寬 ${w}px）`;
+  } catch (e) {
+    F("frAnaStatus").textContent = e.message;
+    toast(e.message, "err");
+  } finally { btn.disabled = false; }
 }

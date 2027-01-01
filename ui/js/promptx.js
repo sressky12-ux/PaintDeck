@@ -22,7 +22,21 @@ export function init(c) {
   for (const [ta, hl] of [[ctx.prompt, F("promptHl")], [ctx.negative, F("negHl")]]) {
     ta.addEventListener("input", refresh);
     ta.addEventListener("scroll", () => { hl.scrollTop = ta.scrollTop; });
-    new ResizeObserver(() => { hl.style.height = ta.offsetHeight + "px"; }).observe(ta);
+    new ResizeObserver(() => {
+      hl.style.height = ta.offsetHeight + "px";
+      hl.scrollTop = ta.scrollTop;
+    }).observe(ta);
+    // 一格滾輪不能跨過整個短框；保留觸控板的小幅捲動和瀏覽器縮放。
+    ta.addEventListener("wheel", e => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.deltaX || !e.deltaY || e.defaultPrevented ||
+          ta.scrollHeight <= ta.clientHeight || !e.cancelable) return;
+      const line = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+      const unit = e.deltaMode === 1 ? line : e.deltaMode === 2 ? ta.clientHeight : 1;
+      const limit = Math.min(3 * line, ta.clientHeight / 2);
+      if (Math.abs(e.deltaY * unit) <= limit) return;
+      e.preventDefault();
+      ta.scrollTop += Math.sign(e.deltaY) * limit;
+    }, { passive: false });
   }
   F("recentSel").onchange = () => {
     const v = F("recentSel").value;

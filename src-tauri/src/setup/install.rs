@@ -3,7 +3,7 @@
 use super::*;
 use super::comfy::{comfy_code, comfy_ok, install_gfx103, upgrade_backup};
 use super::sysenv::{VCREDIST_URL, VC_UAC_HINT, VC_UAC_HINT_AFTER};
-use super::detect::{model_label, rel_path, remember_adopted, remember_alias, same_lora_elsewhere};
+use super::detect::{model_label, rel_path, remember_alias, same_lora_elsewhere};
 use super::download::{Cancelled, InstallJob, Progress};
 
 impl Setup {
@@ -13,6 +13,7 @@ impl Setup {
             if p.running {
                 return false;
             }
+            self.cancel.store(false, Ordering::SeqCst);
             *p = Progress {
                 running: true,
                 ..Default::default()
@@ -23,14 +24,15 @@ impl Setup {
 
     /// packs＝要裝的功能包；None＝只補影音工作台的工具（剪輯台的「下載剪輯工具」）
     pub(super) async fn run(self: Arc<Self>, plan: Plan, job: InstallJob) {
-        self.cancel.store(false, Ordering::SeqCst);
         // 安裝期間不讓電腦睡著；這個函式怎麼結束（完成、取消、失敗）guard 都會放掉
         let _awake = SleepGuard::start();
         // 放在另一個工作裡跑：裡面就算出錯當掉，這裡也一定會把「安裝中」清掉，不會卡住
         let me = self.clone();
         let r = match tokio::spawn(async move { match job {
-                InstallJob::Studio => me.run_steps(&plan, None, false).await,
-                InstallJob::Packs(packs, triton) => me.run_steps(&plan, Some(&packs), triton).await,
+                InstallJob::Restore(file)=>me.restore_one(&plan,*file).await,
+                InstallJob::Verify => me.verify_installed(&plan, None).await,
+                InstallJob::Studio => me.run_steps(&plan, None, Default::default()).await,
+                InstallJob::Packs(packs, options) => me.run_steps(&plan, Some(&packs), options).await,
                 InstallJob::Engine => {
                     let variant = gpu::current_plan().variant;
                     if plan.llama_ok(variant) { return Ok(()); }
@@ -44,17 +46,18 @@ impl Setup {
                 Ok(())
             }
         };
+        let verify = self.with(|p| p.request.as_ref().is_some_and(|v| v["only"]=="verify"));
         let stopped = r.is_err();
         if stopped {
-            self.say("已取消；已經下載的部分留著，下次會接著下載");
+            self.say(if verify {"已停止檢查，沒有更動檔案"} else {"已取消；已經下載的部分留著，下次會接著下載"});
             self.with(|p| {
                 p.cancelled = true;
                 // 停在一半的項目不要還顯示「進行中」
                 for it in p.items.iter_mut().filter(|i| i["status"] == "run") {
                     it.insert("status".into(), json!("stop"));
                 }
-                p.problems
-                    .push("安裝被停止了，還沒裝完的項目再安裝一次會接著做（已經下載的部分不會重抓）".into())
+                if !verify { p.problems
+                    .push("安裝被停止了，還沒裝完的項目再安裝一次會接著做（已經下載的部分不會重抓）".into()); }
             });
         }
         let saved = self.config().is_some_and(|c| c.problem().is_none());
@@ -65,11 +68,14 @@ impl Setup {
             p.phase = if p.cancelled {
                 "已停止".into()
             } else if p.problems.is_empty() {
-                "完成".into()
+                if p.checked_packs.iter().any(|i|i["state"]=="pending") { "檔案已備齊，等待引擎確認".into() } else { "完成".into() }
             } else {
                 "安裝還沒完成，有幾件事要處理".into()
             };
-            if !saved {
+            if verify && !p.cancelled {
+                p.phase = if p.problems.is_empty() {"檢查結束"} else {"有檔案需要確認"}.into();
+            }
+            if !saved && !verify && !p.request.as_ref().is_some_and(|v| v["only"]=="restore") {
                 p.problems
                     .insert(0, "資料夾或 ComfyUI 還沒準備好，暫時不能開始使用".into());
             }
@@ -143,18 +149,27 @@ impl Setup {
         self.check_cancel()
     }
 
-    pub(super) async fn run_steps(&self, p: &Plan, packs: Option<&[String]>, triton: bool) -> Result<(), Cancelled> {
+    pub(super) async fn run_steps(&self, p: &Plan, packs: Option<&[String]>, options: choices::Options) -> Result<(), Cancelled> {
         // 只補影音工作台的工具（剪輯台頁面的「下載剪輯工具」按鈕）
         let Some(packs) = packs else {
             for t in studio_tools(p).iter().filter(|t| !t.4) {
                 self.add_item(t.0, &format!("下載 {}", t.3), t.1 .1);
             }
-            return self.install_tools(p).await;
+            self.install_tools(p).await?;
+            for issue in choices::studio_issues(p).await { self.problem(issue); }
+            return Ok(());
         };
         let has = |id: &str| packs.iter().any(|x| x == id);
+        let need_comfy = !comfy_ok(&p.comfy_dir);
+        let external = p.opt.external || !p.opt.python.is_empty() || comfy_layout(&p.comfy_dir).is_some_and(|l|l.desktop);
+        let maintain = need_comfy || (options.maintain && !external);
+        let triton = options.triton;
+        let want_node = |key:&str, folder:&str| maintain || (!external && packs.iter().any(|id|choices::required(key,id))
+            && !p.comfyui().join("custom_nodes").join(folder).join("__init__.py").is_file());
+        let nodes:Vec<_>=BUNDLED_NODES.iter().copied().filter(|(k,_,f)|want_node(k,f)).collect();
         // 先列出所有項目，網頁才看得到整張清單
         self.add_item("data", "資料夾", 0);
-        let need_vc = !vcredist_ok();
+        let need_vc = maintain && !vcredist_ok();
         if need_vc {
             self.add_item("vcredist", "下載並安裝 VC++ 執行階段（會跳出系統確認視窗）", 0);
         }
@@ -162,7 +177,6 @@ impl Setup {
         // A 卡、Intel 下載各自的 ComfyUI 版本（實驗性），N 卡以外的 llama.cpp 用 Vulkan 版；沒有能用的顯示卡用 NVIDIA 版＋CPU
         let g = gpu::current_plan();
         let variant = g.variant;
-        let need_comfy = !comfy_ok(&p.comfy_dir);
         if need_comfy && !g.own && variant != "unknown" && !cfg!(windows) {
             // Linux：可攜式 Python＋原始碼＋pip 裝 PyTorch（install_comfy_linux）
             self.add_item("comfy.python", "下載可攜式 Python 3.12", LINUX_PYTHON.1);
@@ -171,25 +185,27 @@ impl Setup {
             self.add_item("comfy.torch", "安裝 PyTorch", 0);
             self.add_item("comfy.req", "安裝 ComfyUI 要的 Python 套件", 0);
         } else if need_comfy && !g.own && variant != "unknown" {
-            match variant {
-                "amd" => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0（AMD 版，實驗性）", COMFY_AMD_SIZE),
-                "intel" => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0（Intel 版，實驗性）", COMFY_INTEL_SIZE),
-                "nvidia" if g.legacy => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0（NVIDIA 舊卡版）", COMFY_CU126_SIZE),
-                _ => self.add_item("comfy.7z", "下載 ComfyUI 0.46.0", COMFY_SIZE),
-            }
+            let (_, bytes, _) = comfy_package(variant, g.legacy);
+            let label = match variant {
+                "amd" => "（AMD 版，實驗性）",
+                "intel" => "（Intel 版，實驗性）",
+                "nvidia" if g.legacy => "（NVIDIA 舊卡版）",
+                _ => "",
+            };
+            self.add_item("comfy.7z", &format!("下載 ComfyUI {COMFY_VERSION}{label}"), bytes);
             self.add_item("comfy.unpack", "解壓縮 ComfyUI", 100);
             self.item("comfy.unpack", |it| {
                 it.insert("unit".into(), json!("%")); // 進度是百分比，不是位元組
             });
         }
         // 已經有的官方免安裝版比 COMFY_VERSION 舊：升級（git 換版本＋補 Python 套件），換掉的檔備份到 待刪除
-        let upgrade = !need_comfy && comfy_upgradable(&p.comfy_dir);
+        let upgrade = maintain && !need_comfy && comfy_upgradable(&p.comfy_dir);
         if upgrade {
             self.add_item("comfy_upgrade", &format!("把 ComfyUI 升級到 {COMFY_VERSION}"), 0);
         }
         // 免安裝版沒有這張 A 卡的架構（RX 5000／6000、780M…）：裝完再換成 ROCm 10 PyTorch
         // Linux 的 A 卡直接裝 PyTorch 官方的 ROCm 版（install_comfy_linux），不走 Windows 那套 ROCm 10 換裝
-        let rocm10 = cfg!(windows)
+        let rocm10 = maintain && cfg!(windows)
             && match comfy_layout(&p.comfy_dir) {
                 Some(l) => gpu::rocm10_needed(&l, &g),
                 None => need_comfy && variant == "amd" && !g.own && !g.rocm10.is_empty(),
@@ -198,17 +214,19 @@ impl Setup {
             self.add_item("rocm10", "下載支援這張 A 卡的 PyTorch（ROCm 10，實驗性）", gpu::rocm10_bytes(&g.rocm10));
             self.add_item("rocm10.install", "換上新的 PyTorch", 0);
         }
-        let image_tools = triton || super::capability::image_tools(packs);
+        let image_tools = triton || has("moss_cut") || (maintain && super::capability::image_tools(packs));
         if image_tools {
             self.add_item("image_tools","檢查所選影像工具",0);
         }
-        for (k,l,_) in BUNDLED_NODES { self.add_item(k,l,0); }
+        for (k,l,_) in &nodes { self.add_item(k,l,0); }
+        if maintain {
         self.add_item("workflows","ComfyUI 工作流程",0);
         // 程式附帶的畫風 LoRA：公開版沒附（資料夾是空的），就不要在進度頁列一個根本沒東西的項目
         if !files_under(&self.res.join("extras").join("loras")).is_empty() {
             self.add_item("loras", "程式附帶的畫風 LoRA（jgdxstyle）", 0);
         }
         self.add_item("comfy_moss", "ComfyUI 的 MOSS-Image 支援", 0);
+        }
         // 工具跟著功能包：AI 改寫要 llama.cpp、影音工作台要 Node.js／ffmpeg
         let extras = has("studio");
         let need_llama = (has("pe") || has("pe_35b") || has("joy")) && !p.llama_ok(variant);
@@ -223,13 +241,18 @@ impl Setup {
         let tela_root = crate::tela::root(&p.data_root.join("data"));
         let need_tela = has("tela") && !crate::tela::exe(&tela_root).is_file();
         if need_tela {
-            self.add_item("tela.bin", &format!("下載 Tela 引擎 {}（官方 GitHub）", crate::tela::PIN_TAG), crate::tela::pinned().size);
+            self.add_item("tela.bin", &format!("下載 Tela 引擎 {}（官方 GitHub）", crate::tela::PIN_TAG), crate::tela::recommended().size);
         }
-        for (f, n) in TAGGER_FILES.iter().filter(|_| !packs.iter().any(|id| id.starts_with("lite_"))) {
+        for (f, n, _) in TAGGER_FILES.iter().filter(|_| has("tagger")) {
             self.add_item(&format!("tagger/{f}"), &format!("反推模型 {f}"), *n);
         }
-        self.add_item("lora_meta", "LoRA 說明與觸發詞", 0);
-        let miss = missing_in(&self.res, &p.models(), packs, &crate::model_dirs::load(&p.data_root.join("data")));
+        if maintain { self.add_item("lora_meta", "LoRA 說明與觸發詞", 0); }
+        let missing = || {
+            let mut files = missing_in(&self.res, &p.models(), packs, &crate::model_dirs::load(&p.data_root.join("data")));
+            if options.use_tela.is_some() { files.retain(|m|!choices::standard_tela(&m.rel)); }
+            files
+        };
+        let miss = missing();
         for m in &miss {
             self.add_item(&format!("model/{}", m.rel), &model_label(m), m.size);
         }
@@ -282,11 +305,15 @@ impl Setup {
                 self.problem(format!("ComfyUI：{e}"));
                 return Ok(());
             }
+            if let Err(e)=std::fs::write(p.comfy_dir.join(".paintdeck-managed"), b"PaintDeck\n") {
+                self.say(format!("無法記錄引擎管理狀態，將保留本機版本：{e}"));
+            }
         }
         let cfg = Config {
             data_root: p.data_root.clone(),
             comfy_dir: p.comfy_dir.clone(),
         };
+        if !self.config().is_some_and(|c|c.data_root==cfg.data_root && c.comfy_dir==cfg.comfy_dir) {
         match cfg.save(&self.config_path) {
             Ok(()) => self.say(format!(
                 "位置已記住：資料 {}、ComfyUI {}",
@@ -294,6 +321,8 @@ impl Setup {
                 cfg.comfy_dir.display()
             )),
             Err(e) => self.problem(format!("存設定檔 {} 失敗：{e}", self.config_path.display())),
+        }
+
         }
 
         // 2a. 升級舊的免安裝版。失敗不擋其他項目：舊版照樣能開（只是新功能用不到），檔案有備份
@@ -323,26 +352,37 @@ impl Setup {
         }
 
         self.check_cancel()?;
+        let mut python_issue=None;
         if !image_tools {
             self.say("未選影像功能，略過影像選配套件".to_owned());
-        } else if let Some(layout)=super::acceleration::target(&p.comfy_dir) {
+        } else if let Some(layout)=super::acceleration::target(&p.comfy_dir).filter(|_|!external) {
             self.phase("檢查所選影像工具");
             self.set_status("image_tools","run",None);
             let cuda=triton && variant=="nvidia" && !g.legacy;
             let matting=has("moss_cut");
             let report=tokio::task::spawn_blocking(move||super::acceleration::ensure_options(&layout,cuda,matting)).await
                 .map_err(|e|e.to_string()).and_then(|r|r).map(|r|r.join(" · ")).unwrap_or_else(|e|format!("影像工具未就緒：{e}"));
-            self.say(report.clone());
-            self.item("image_tools",|it|{it.insert("label".into(),json!(report));});
-            self.set_status("image_tools",if report.contains("未就緒"){"skip"}else{"done"},None);
+            if report.contains("未就緒") || report.is_empty() || (matting && !report.contains("onnxruntime ")) {
+                let why=format!("影像工具未就緒：{report}。可重試或到「環境健檢」處理。");
+                self.set_status("image_tools","error",Some(why.clone()));
+                self.problem(why.clone());
+                python_issue=Some(why);
+            } else {
+                self.say(report.clone());
+                self.item("image_tools",|it|{it.insert("label".into(),json!(report));});
+                self.set_status("image_tools","done",None);
+            }
         }else{
-            self.set_status("image_tools","skip",Some("外部 Python 保留原設定".into()));
+            let why=if has("moss_cut") {"外部 Python 保持原樣。請在該環境確認 onnxruntime，再到環境健檢檢查去背。"}
+                else {"外部 Python 保持原樣。請在該環境確認影像工具，再執行環境健檢。"};
+            self.set_status("image_tools","manual",Some(why.into()));
+            self.problem(why.into());
+            python_issue=Some(why.to_string());
         }
         // 3. 節點、工作流程、LoRA（從程式附帶的檔案複製，已經有的不覆蓋）
-        self.phase("放入 AI 改寫節點與工作流程");
-        // 2026-10-31 起已經有的也換成這一版的（不一樣的舊檔搬到 待刪除\繪匣更新備份_<時間>\），跟開站時的 sync_bundled 一樣
+        if !nodes.is_empty() { self.phase("準備所選功能的節點"); }
         let bak = p.comfyui().join("待刪除").join(format!("繪匣更新備份_{}", chrono::Local::now().format("%Y%m%d_%H%M%S")));
-        for &(key,label,folder) in BUNDLED_NODES {
+        for &(key,label,folder) in &nodes {
             let src=self.res.join("extras").join(folder);
             let dst=p.comfyui().join("custom_nodes").join(folder);
             if !src.join("__init__.py").is_file() {
@@ -351,21 +391,23 @@ impl Setup {
                 self.problem(reason);
                 continue;
             }
-            self.sync_into(key,&src,&dst,&bak.join("custom_nodes").join(folder));
+            self.sync_into(&options.consent,&p.comfyui(),key,&src,&dst,&bak.join("custom_nodes").join(folder));
             if !dst.join("__init__.py").is_file(){
                 self.problem(format!("{label}未放入 ComfyUI，請確認 custom_nodes 的寫入權限"));
             }
         }
+        if maintain {
         crate::setup::retire_nodes(&p.comfyui().join("custom_nodes"), &bak);
         self.sync_into(
-            "workflows",
+            &options.consent,&p.comfyui(), "workflows",
             &self.res.join("extras").join("workflows"),
             &p.comfyui().join("user").join("default").join("workflows"),
             &bak.join("user").join("default").join("workflows"),
         );
-        self.sync_into("loras", &self.res.join("extras").join("loras"), &p.models().join("loras"), &bak.join("models").join("loras"));
+        self.sync_into(&options.consent,&p.comfyui(), "loras", &self.res.join("extras").join("loras"), &p.models().join("loras"), &bak.join("models").join("loras"));
         // 剛下載的 ComfyUI（need_comfy）核心檔是官方原版，不用備份
         self.patch_moss(p, need_comfy);
+        }
 
         // 4. llama.cpp（勾了 AI 改寫才裝）
         if need_llama {
@@ -383,16 +425,16 @@ impl Setup {
         }
 
         // 6. 反推模型
-        self.phase("下載反推模型");
-        for (f, n) in TAGGER_FILES.iter().filter(|_| !packs.iter().any(|id| id.starts_with("lite_"))) {
+        if has("tagger") { self.phase("下載反推模型"); }
+        for (f, n, sha) in TAGGER_FILES.iter().filter(|_| has("tagger")) {
             self.check_cancel()?;
             let key = format!("tagger/{f}");
             if let Err(e) = self
-                .fetch(
+                .fetch_checked(
                     &key,
                     &format!("{TAGGER}{f}"),
                     &p.tagger().join(f),
-                    Some(*n),
+                    Some(*n), Some(sha),
                     &p.data_root,
                 )
                 .await
@@ -404,7 +446,7 @@ impl Setup {
         }
 
         // 7. LoRA 說明（資料庫裡還沒有任何 LoRA 說明時，匯入程式附的 lora設定.json）
-        self.import_lora_meta(p);
+        if maintain { self.import_lora_meta(p); }
 
         // 8. 生圖模型（同時下載 3 個）。LoRA 在別的資料夾已經有同一顆（大小、SHA256 都對）就不下載
         let miss: Vec<ModelFile> = {
@@ -416,7 +458,7 @@ impl Setup {
                 let found = if m.rel.starts_with("loras/") { same_lora_elsewhere(&index, &mut cache, &m) } else { None };
                 match found {
                     Some(f) if remember_alias(&p.models(), &m.rel, &f).is_ok() => {
-                        self.set_status(&format!("model/{}", m.rel), "skip", Some(format!("已經有同一顆：{}", f.display())));
+                        self.set_status(&format!("model/{}", m.rel), "existing", Some(format!("已經有同一顆：{}", f.display())));
                     }
                     _ => left.push(m),
                 }
@@ -432,9 +474,6 @@ impl Setup {
             let results: Vec<(String, Result<(), String>)> = futures_util::stream::iter(jobs)
                 .map(|(m, u)| async move {
                     let key = format!("model/{}", m.rel);
-                    // Civitai 的作者常在同一個版本重傳檔案（清單的網址有釘 fileId，大小還是會變）：照來源的新版下載。
-                    // Hugging Face、GitHub 的網址釘了 commit／版本，大小不同代表給錯檔，照樣擋
-                    let adopt = u.contains("civitai.com/");
                     let r = self
                         .fetch_checked(
                             &key,
@@ -442,16 +481,9 @@ impl Setup {
                             &rel_path(&p.models(), &m.rel),
                             Some(m.size),
                             m.sha256.as_deref(),
-                            adopt,
                             &p.data_root,
                         )
                         .await;
-                    if let Ok(Some(n)) = r {
-                        if let Err(e) = remember_adopted(&p.models(), &m.rel, n, &u) {
-                            self.say(format!("{}：新版下載好了，但記錄版本失敗（{e}），下次檢查可能會再當成缺檔", model_label(&m)));
-                        }
-                    }
-                    let r = r.map(|_| ());
                     if let Err(e) = &r {
                         self.set_status(&key, "error", Some(e.clone()));
                     }
@@ -489,20 +521,13 @@ impl Setup {
             }
         }
         self.check_cancel()?;
+        self.verify_installed(p, Some(packs)).await?;
         self.phase("重新檢查所選功能和引擎");
-        let remaining = missing_in(&self.res, &p.models(), packs, &crate::model_dirs::load(&p.data_root.join("data")));
-        self.with(|progress| {
-            progress.checked_packs = packs.iter().map(|id| {
-                let missing: Vec<_> = remaining.iter().filter(|m| in_pack(&m.rel, id)).map(|m| &m.rel).collect();
-                json!({"id":id,"missing":missing})
-            }).collect();
-        });
+        let remaining = missing();
+        self.outcomes(p,packs,&remaining,&options,python_issue).await;
         if !remaining.is_empty() {
             self.problem(format!("複檢仍缺 {} 個檔案：{}", remaining.len(),
                 remaining.iter().take(3).map(|m| m.rel.as_str()).collect::<Vec<_>>().join("、")));
-        }
-        if has("pe") || has("pe_35b") || has("joy") {
-            if let Err(e) = health::check_binary(&p.node().join("bin")) { self.problem(e); }
         }
         Ok(())
     }
@@ -513,7 +538,7 @@ impl Setup {
         if todo.is_empty() {
             return Ok(());
         }
-        self.phase("下載影音工作台的工具（Node.js、ffmpeg，約 150MB）");
+        self.phase("下載缺少的影音工具");
         let mut used = vec![];
         for (key, (u, n), sub, label, _) in todo {
             self.check_cancel()?;
@@ -523,7 +548,13 @@ impl Setup {
                 continue;
             }
             let z = p.dl().join(basename(u));
-            if let Err(e) = self.fetch(key, u, &z, Some(n), &p.data_root).await {
+            let digest = match sub {
+                "node" if cfg!(windows) => "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541",
+                "node" => "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6",
+                "ffmpeg" => "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+                _ => { self.problem(format!("找不到 {label} 的檔案指紋")); continue; }
+            };
+            if let Err(e) = self.fetch_checked(key, u, &z, Some(n), Some(digest), &p.data_root).await {
                 self.check_cancel()?;
                 self.set_status(key, "error", Some(e.clone()));
                 self.problem(format!("{label} 下載失敗：{e}"));
@@ -561,9 +592,9 @@ impl Setup {
     /// Tela 官方執行檔：下載固定版本（10Eros INT4 是用它轉的）、核對 SHA256、解開換上（tela::install）。之後的官方更新在導演台自動跟
     pub(super) async fn install_tela(&self, root: &Path, p: &Plan) -> Result<(), Cancelled> {
         self.phase("下載 Tela 引擎（官方 GitHub，約 0.6GB）");
-        let r = crate::tela::pinned();
+        let r = crate::tela::recommended();
         let z = p.dl().join(crate::tela::ASSET);
-        if let Err(e) = self.fetch_checked("tela.bin", &r.url, &z, Some(r.size), Some(&r.sha256), false, &p.data_root).await {
+        if let Err(e) = self.fetch_checked("tela.bin", &r.url, &z, Some(r.size), Some(&r.sha256), &p.data_root).await {
             self.check_cancel()?;
             self.set_status("tela.bin", "error", Some(e.clone()));
             self.problem(format!("Tela 引擎下載失敗：{e}"));
@@ -794,12 +825,11 @@ impl Setup {
         }
         let parent = p.comfy_dir.parent().ok_or("ComfyUI 位置不對")?.to_path_buf();
         let dl = parent.join("_anima_dl");
-        let build = dl.join("comfy_build");
         let (py_url, py_size, py_sha) = LINUX_PYTHON;
         let py_tar = dl.join("cpython-3.12-linux-x64.tar.gz");
         let src_tar = dl.join("ComfyUI-src.tar.gz");
         self.phase("下載可攜式 Python 3.12（約 70MB）");
-        self.fetch_checked("comfy.python", py_url, &py_tar, Some(py_size), Some(py_sha), false, &p.data_root)
+        self.fetch_checked("comfy.python", py_url, &py_tar, Some(py_size), Some(py_sha), &p.data_root)
             .await
             .inspect_err(|e| self.set_status("comfy.python", "error", Some(e.clone())))?;
         self.phase(&format!("下載 ComfyUI {COMFY_VERSION} 原始碼"));
@@ -808,14 +838,12 @@ impl Setup {
             .inspect_err(|e| self.set_status("comfy.src", "error", Some(e.clone())))?;
         self.check_cancel().map_err(|_| "已停止".to_string())?;
         self.set_status("comfy.unpack", "run", None);
-        if build.exists() {
-            // 上次沒裝完的半成品（只會是自己建的暫存資料夾）
-            std::fs::remove_dir_all(&build).map_err(|e| format!("清掉上次沒裝完的 {} 失敗：{e}", build.display()))?;
-        }
+        let workspace=unpack_dir_in(None,&dl).map_err(|e|format!("無法建立獨立安裝目錄：{e}"))?;
+        let build=workspace.path().join("comfy_build");
         let (pt, st, b) = (py_tar.clone(), src_tar.clone(), build.clone());
         let r = tokio::task::spawn_blocking(move || -> Result<(), String> {
             untar(&pt, &b, 0)?; // 裡面是 python/…
-            untar(&st, &b.join("ComfyUI"), 1)?; // 裡面是 ComfyUI-0.46.0/…
+            untar(&st, &b.join("ComfyUI"), 1)?; // 裡面是 ComfyUI-<版本>/…
             Ok(())
         })
         .await
@@ -859,6 +887,7 @@ impl Setup {
             let _ = std::fs::remove_dir(&p.comfy_dir); // 只會是空資料夾（上面檢查過）
         }
         maint::move_path(&build, &p.comfy_dir).map_err(|e| format!("搬到 {} 失敗：{e}", p.comfy_dir.display()))?;
+        drop(workspace);
         self.stash(&[py_tar, src_tar], &p.data_root);
         let _ = std::fs::remove_dir(&dl);
         Ok(())
@@ -885,23 +914,19 @@ impl Setup {
         let (url, size, sha) = comfy_package(variant, legacy);
         let archive = dl.join(COMFY_VERSION).join(basename(url));
         self.phase(match variant {
-            "amd" => "下載 ComfyUI AMD 版（約 1.5GB）",
-            "intel" => "下載 ComfyUI Intel 版（約 1.4GB）",
-            "nvidia" if legacy => "下載 ComfyUI NVIDIA 舊卡版（約 1.9GB）",
-            _ => "下載 ComfyUI（約 1.9GB）",
+            "amd" => "下載 ComfyUI AMD 版",
+            "intel" => "下載 ComfyUI Intel 版",
+            "nvidia" if legacy => "下載 ComfyUI NVIDIA 舊卡版",
+            _ => "下載 ComfyUI",
         });
-        self.fetch_checked("comfy.7z", url, &archive, Some(size), Some(sha), false, &p.data_root)
+        self.fetch_checked("comfy.7z", url, &archive, Some(size), Some(sha), &p.data_root)
         .await
         .inspect_err(|e| self.set_status("comfy.7z", "error", Some(e.clone())))?;
         self.phase("解壓縮 ComfyUI（約 3～5 分鐘）");
         self.set_status("comfy.unpack", "run", None);
-        let out = unpack_dir(&p.comfy_dir, &parent);
-        let ownership = p.data_root.join("data").join("installer_cache.json");
-        let temporary = ownership.with_extension("json.tmp");
-        let recorded = std::fs::write(&temporary, settings::to_text(&json!({"comfy_dir":p.comfy_dir, "unpack":out})))
-            .and_then(|_| crate::install_fs::rename(&temporary, &ownership));
-        if recorded.is_err() { self.say("無法記錄解壓暫存的位置，之後可能需要手動清理"); }
-        let (a, o) = (archive.clone(), out.clone());
+        let workspace = unpack_dir(&p.comfy_dir, &parent)?;
+        let out = workspace.path();
+        let (a, o) = (archive.clone(), out.to_path_buf());
         let (me, stop) = (self.prog_handle("comfy.unpack"), self.cancel.clone());
         let r = tokio::task::spawn_blocking(move || {
             un7z(&a, &o, |n| me.set(n), || stop.load(Ordering::SeqCst))
@@ -913,7 +938,7 @@ impl Setup {
             return Err(format!("解壓縮失敗：{e}"));
         }
         // 壓縮檔裡是一個 ComfyUI_windows_portable 資料夾
-        let inner = std::fs::read_dir(&out)
+        let inner = std::fs::read_dir(out)
             .map_err(|e| e.to_string())?
             .flatten()
             .map(|e| e.path())
@@ -926,7 +951,7 @@ impl Setup {
             .map_err(|e| format!("搬到 {} 失敗：{e}", p.comfy_dir.display()))?;
         self.set_status("comfy.unpack", "done", None);
         self.stash(&[archive], &p.data_root);
-        let _ = std::fs::remove_dir(&out);
+        drop(workspace);
         let _ = std::fs::remove_dir(&dl);
         Ok(())
     }
@@ -947,12 +972,18 @@ impl Setup {
     }
 
     /// src 底下的每個檔案，dst 沒有的才複製（保留子資料夾）
-    /// 程式附帶的檔放進 dst：沒有的補上、不一樣的換新（舊檔先搬到 bak），__pycache__ 不放
-    pub(super) fn sync_into(&self, key: &str, src: &Path, dst: &Path, bak: &Path) {
-        let keep = |f: &Path| !f.components().any(|c| c.as_os_str() == "__pycache__") && f.extension().is_none_or(|x| x != "pyc");
-        match overlay(src, dst, bak, true, keep) {
-            Ok((n, backed)) => {
-                self.set_status(key, if n > 0 { "done" } else { "skip" }, None);
+    /// 補缺件；自行編輯的檔案和 Git 管理的節點不可覆蓋。
+    pub(super) fn sync_into(&self, choice:&managed::Consent, base:&Path, key: &str, src: &Path, dst: &Path, bak: &Path) {
+        match managed::sync(base,src,dst,bak,true,choice) {
+            Ok((n, backed, protected)) => {
+                if protected>0 {
+                    let hint=format!("已保留 {protected} 個本機修改或自行管理的項目：{}。{}",dst.display(),
+                        if choice.copy {"可另存的新版放在 ComfyUI 的「繪匣新版附檔」。"}else{""});
+                    self.set_status(key,"preserved",Some(hint.clone()));
+                    self.say(hint);
+                } else {
+                    self.set_status(key, if n > 0 { "done" } else { "existing" }, None);
+                }
                 if !backed.is_empty() {
                     self.say(format!("換成新版的 {} 個檔，舊的搬到 {}", backed.len(), bak.display()));
                 }
@@ -1073,8 +1104,6 @@ pub(super) enum FetchErr {
     Down(String),
     /// 這個來源回應了但不給檔（要登入、404、大小不對）：有別的來源就換，沒有就照 Fatal
     NoFile(String),
-    /// 來源的檔大小（第一個值）跟清單不一樣：上傳的人換了新版。fetch_core 照 adopt 決定改下載新版或當 NoFile
-    Changed(u64, String),
 }
 
 /// 跑 pip（python -s -m pip …）：代理照 net.rs（跟 ComfyUI 一樣），輸出用 UTF-8。
@@ -1190,32 +1219,19 @@ pub(super) fn pip_error(out: &str) -> String {
     }
 }
 
-/// ComfyUI 壓縮檔的暫時解壓位置。Windows 路徑超過 260 字元會出錯，ComfyUI 裡的路徑本來就很深，
-/// 所以暫存要比最後的位置短：放在同一顆硬碟的根目錄底下、取短名字（D:\_anima_u）；根目錄不能寫就放在 ComfyUI 旁邊（上一層\_anima_u）。
-/// 兩種都在同一顆硬碟，解完搬到最後位置是改名，不用複製。
-pub(super) fn unpack_dir(comfy_dir: &Path, parent: &Path) -> PathBuf {
-    unpack_dir_in(comfy_dir.ancestors().last().filter(|r| is_drive_root(r)), parent)
+/// 優先在短的目標同層解壓，太長時才退到同磁碟的根目錄。
+/// 每次原子建立全新短目錄，絕不接管或清空同名舊目錄；正常返回、失敗或取消都由 TempDir 回收。
+pub(super) fn unpack_dir(comfy_dir:&Path,parent:&Path)->Result<tempfile::TempDir,String>{
+    let root = comfy_dir.ancestors().last().filter(|r|is_drive_root(r)&&parent.as_os_str().len()>20);
+    unpack_dir_in(root,parent).map_err(|e|format!("無法建立獨立解壓資料夾：{e}"))
 }
 
-/// root＝磁碟根目錄（不是磁碟、例如網路路徑，就是 None）
-pub(super) fn unpack_dir_in(root: Option<&Path>, parent: &Path) -> PathBuf {
-    let cands = root.map(|r| r.join(UNPACK_NAME)).into_iter().chain([parent.join(UNPACK_NAME)]);
-    for c in cands {
-        // 已經有東西、又不是我們上次留下的（裡面只會有 ComfyUI_windows_portable）：不去動使用者的資料夾
-        let ours = match std::fs::read_dir(&c) {
-            Ok(rd) => rd.flatten().all(|e| e.file_name() == "ComfyUI_windows_portable"),
-            Err(_) => !c.exists(),
-        };
-        if ours && std::fs::create_dir_all(&c).is_ok() {
-            return c;
-        }
-    }
-    parent.join(UNPACK_NAME)
+pub(super) fn unpack_dir_in(root: Option<&Path>, parent:&Path)->std::io::Result<tempfile::TempDir>{
+    let create=|dir:&Path|tempfile::Builder::new().prefix("_pd").rand_bytes(6).tempdir_in(dir);
+    if let Some(path)=root.and_then(|d|create(d).ok()){return Ok(path);}
+    create(parent)
 }
 
-pub(super) const UNPACK_NAME: &str = "_anima_u";
-
-/// 像 D:\ 這樣的磁碟根目錄（網路路徑不算）
 pub(super) fn is_drive_root(p: &Path) -> bool {
     let s = p.to_string_lossy();
     let b = s.as_bytes();
@@ -1249,11 +1265,22 @@ fn discard_broken_zip(path: &Path) {
 pub(super) fn unzip_all(zips: &[PathBuf], dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for z in zips {
-        let f = std::fs::File::open(z).map_err(|e| format!("{}：{e}", z.display()))?;
-        let mut a = zip::ZipArchive::new(std::io::BufReader::new(f))
-            .map_err(|e| format!("{}：{e}", z.display()))?;
-        a.extract(dir)
-            .map_err(|e| format!("{}：{e}", z.display()))?;
+        // A scanner may hold the archive or the first freshly extracted DLL. Reopen
+        // the same verified archive, retry only sharing violations, never retry bad ZIPs.
+        let extract=|| -> zip::result::ZipResult<()> {
+            let f=std::fs::File::open(z)?;
+            let mut archive=zip::ZipArchive::new(std::io::BufReader::new(f))?;
+            archive.extract(dir)
+        };
+        for delay in crate::install_fs::DELAYS.into_iter().chain([0]) {
+            match extract() {
+                Ok(())=>break,
+                Err(zip::result::ZipError::Io(ref e)) if delay>0 && crate::install_fs::transient(e)=>{
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(e)=>return Err(format!("{}：{e}",z.display())),
+            }
+        }
     }
     Ok(())
 }
@@ -1289,7 +1316,7 @@ pub(super) fn seven_zip() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
-/// 解 7z 到 dir（先清掉上次解到一半的）；progress(百分比)；stop() 回傳 true 就中止
+/// 只解到這次建立的空資料夾；progress(百分比)；stop() 回傳 true 就中止
 pub(super) fn un7z(
     archive: &Path,
     dir: &Path,
@@ -1298,11 +1325,9 @@ pub(super) fn un7z(
 ) -> Result<(), String> {
     use std::io::Read;
     let exe = seven_zip().ok_or("找不到 7-Zip 的解壓程式（7zr.exe），請重新安裝 繪匣 PaintDeck")?;
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)
-            .map_err(|e| format!("清掉上次解到一半的 {} 失敗：{e}", dir.display()))?;
+    if dir.is_symlink() || std::fs::read_dir(dir).map_err(|e|e.to_string())?.next().is_some() {
+        return Err("解壓位置不是獨立空資料夾，已保留現有檔案。".into());
     }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("x")
         .arg(archive)

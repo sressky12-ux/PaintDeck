@@ -139,7 +139,7 @@ function note() {
   if (cur.kind !== "workflow" && fam && !fam.usable) parts.push(`${fam.label}生圖站內建的流程畫不了，下載後要配匯入的工作流才用得到（影片的到「設定 → 影片模型」匯入）。`);
   if (cur.kind !== "workflow" && fam?.id === "h3") parts.push("H3 的主模型、LoRA 下載後到 H3 影片台的進階設定選；生成頁「動起來」的影片模型也選得到主模型。");
   if (cur.source === "civitai" && !s?.has_key) parts.push("有些模型要登入才能下載：到設定頁填 Civitai API key。");
-  if (cur.source === "runninghub" && !s?.has_key) parts.push("要先填 RunningHub 的 API Key（H3 影片台「在哪跑 → RunningHub」）才能匯入或跑。");
+  if (cur.source === "runninghub" && !s?.has_key) parts.push("要先填 RunningHub 的 API Key（API 頁「其他金鑰 → RunningHub」）才能匯入或跑。");
   $("#hubNote").textContent = parts.join("");
 }
 
@@ -583,7 +583,7 @@ async function openRun(it) {
     const d = await api("/api/hub/rh_run", { json: { id: it.id, dry: true }, timeout: 90000 });
     if (run?.it !== it) return;
     run.dry = d;
-    const where = `會用 RunningHub 的 ${MACHINE[d.instance] || d.instance} 機器跑，每秒約 ${d.coins_per_sec} RH 幣，跑多久扣多久（失敗不扣）；成品放進圖庫。機器大小在 H3 影片台「在哪跑 → RunningHub」改。`;
+    const where = `會用 RunningHub 的 ${MACHINE[d.instance] || d.instance} 機器跑，每秒約 ${d.coins_per_sec} RH 幣，跑多久扣多久（失敗不扣）；成品放進圖庫。機器大小在 API 頁「其他金鑰 → RunningHub」改。`;
     const lines = d.understood
       ? [d.has_prompt ? "生圖站看得懂這個工作流：下面寫的提示詞會換掉它原本的（留空＝照它原本的）。" : "這個工作流沒有寫提示詞的地方。", d.needs_image ? "它要一張輸入圖。" : "", where]
       : [`生圖站看不懂這個工作流（${d.why}）：只能照原樣跑（用作者原本的提示詞和圖），或到 RunningHub 網頁上跑。`, where];

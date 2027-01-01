@@ -162,16 +162,30 @@ async function refreshScriptModels() {
   select.onchange();
 }
 
-export async function show() {
+let openingShelf=null;
+export function show() {
+  if (openingShelf) return openingShelf;
+  const retry=F("cmLoadRetry");
+  retry.hidden=true;
+  openingShelf=openShelf().catch(e=>{
+    status("讀取失敗","r");
+    retry.hidden=false;
+    toast("漫畫台沒有載入作品："+e.message+"。可按「重新載入」重試。","err");
+  }).finally(()=>{openingShelf=null;});
+  return openingShelf;
+}
+
+async function openShelf() {
   shown = true;
   if (!META) {
-    try { META = await api("/api/comic/meta"); } catch (e) { return toast("讀不到漫畫台設定：" + e.message, "err"); }
+    META = await api("/api/comic/meta");
     fillStatic();
   }
   if (META.comic_api) await refreshScriptModels();
   if (running) return reload();
   if (dirty && !await save()) return;
   await loadProjects(store.get("cmProject", null));
+  if (F("cmStatus").textContent==="讀取失敗") status("待機");
 }
 
 function fillStatic() {
@@ -996,6 +1010,7 @@ export function onEvent(m) {
 
 // ---------------------------------------------------------------- 初始化
 export function init() {
+  F("cmLoadRetry").onclick=show;
   initBoard();
   const layout=()=>F("cbSettings").setAttribute("aria-expanded",String(!!F("cbSide").offsetWidth));
   new ResizeObserver(layout).observe(F("cbSide"));

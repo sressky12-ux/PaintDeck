@@ -98,8 +98,18 @@ where
 }
 
 /// 每顆硬碟往下找三層（X:\a\b\c），收集看起來是生圖站資料、ComfyUI 的資料夾；再加上掃不到的固定位置（known_installs）
-pub(super) fn find_installs() -> Found {
-    let mut f = find_installs_in(&fixed_drives(), FIND_BUDGET);
+pub(super) fn find_installs(wide: bool) -> Found {
+    let drives = fixed_drives();
+    let mut f = if wide { find_installs_in(&drives, FIND_BUDGET) } else { Found::default() };
+    if !wide {
+        for drive in &drives {
+            let base = drive.join("AnimaStudio");
+            let data = base.join("anima_data");
+            if data.join("data/anima.db").is_file() { f.data.push(data); }
+            let comfy = base.join(if cfg!(windows) {"ComfyUI_windows_portable"} else {"ComfyUI"});
+            if comfy_install(&comfy) { f.comfy.push(comfy); }
+        }
+    }
     for k in known_installs() {
         if comfy_install(&k) && !f.comfy.iter().any(|c| crate::model_dirs::same(c, &k)) {
             f.comfy.push(k);
@@ -233,9 +243,13 @@ pub(super) fn detect_guarded(fresh: bool) -> Option<(Vec<Value>, bool)> {
 }
 
 pub fn scan(current: Option<&Config>) -> Value {
+    scan_scope(current, false)
+}
+
+pub(super) fn scan_scope(current: Option<&Config>, wide: bool) -> Value {
     // 偵測顯示卡（最多 DETECT_TIMEOUT）跟掃硬碟同時做，以前一個接一個，最慢要加起來
     let gpu_job = std::thread::spawn(|| detect_guarded(true));
-    let Found { mut data, mut comfy, unfinished } = find_installs();
+    let Found { mut data, mut comfy, unfinished } = find_installs(wide);
     let installations = reuse::installations();
     let program_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     reuse::include_known(current, &installations, program_dir.as_deref(), &mut data, &mut comfy);
@@ -450,6 +464,13 @@ pub(super) fn rel_path(base: &Path, rel: &str) -> PathBuf {
 /// 清單裡還缺的模型。外部模型資料夾（model_dirs.rs，電腦裡本來就有的）和使用者自己 ComfyUI 的 extra_model_paths.yaml
 /// 指到的資料夾裡檔名、大小、子資料夾都對的也算有
 pub(super) fn missing_models(res: &Path, models: &Path, which: &str, extra: &[crate::model_dirs::Dir]) -> Vec<ModelFile> {
+    locate_models(res, models, which, extra).into_iter()
+        .filter(|(m, path)| !path.as_ref().is_some_and(|p| integrity::candidate(p, m.size, m.sha256.as_deref())))
+        .map(|(m, _)| m).collect()
+}
+
+/// 清點與驗證必須讀同一個檔，包含外接資料夾、LoRA 別名和同組的 GGUF 分片。
+pub(super) fn locate_models(res: &Path, models: &Path, which: &str, extra: &[crate::model_dirs::Dir]) -> Vec<(ModelFile, Option<PathBuf>)> {
     let mut all: Vec<crate::model_dirs::Dir> = extra.to_vec();
     if let Some(c) = models.parent() {
         all.extend(crate::model_dirs::comfy_extra(c).into_iter().filter(|d| d.path.is_dir()).map(|d| crate::model_dirs::Dir {
@@ -459,7 +480,6 @@ pub(super) fn missing_models(res: &Path, models: &Path, which: &str, extra: &[cr
             added: String::new(),
         }));
     }
-    let newer = adopted_sizes(models);
     let alias = aliases(models);
     let files = manifest(res, which);
     let wanted: Vec<_> = files.iter().filter(|m| m.rel.starts_with("LLM/") && m.rel.to_lowercase().contains("35b"))
@@ -468,47 +488,16 @@ pub(super) fn missing_models(res: &Path, models: &Path, which: &str, extra: &[cr
         let extra = all.iter().filter(|d| d.kind.eq_ignore_ascii_case("LLM")).map(|d| d.path.clone()).collect();
         crate::pe::Core::installed_qwen(models, extra, &wanted)
     };
-    files.into_iter()
-        .filter(|m| !known.contains(&m.rel))
-        .filter(|m| !alias.get(&m.rel).is_some_and(|f| std::fs::metadata(f).is_ok_and(|md| md.len() == m.size)))
-        .filter(|m| {
-            // 清單的版本，或之前照來源新版下載的版本（adopted_sizes），哪個都算有
-            let sizes = [Some(m.size), newer.get(&m.rel).copied()];
-            let (kind, sub) = m.rel.split_once('/').unwrap_or((&m.rel, ""));
-            !sizes.into_iter().flatten().any(|s| {
-                std::fs::metadata(rel_path(models, &m.rel)).is_ok_and(|md| md.len() == s)
-                    || crate::model_dirs::find(&all, kind, sub, Some(s)).is_some()
-            })
-        })
-        .collect()
-}
-
-/// 精靈照來源新版下載的模型（上傳的人換了檔，大小跟清單不同）記在模型資料夾這個檔：{"loras/x.safetensors": {"size":…, "url":…, "at":…}}。
-/// 記在模型旁邊（不是資料夾的 data），換資料位置或用別的方式開精靈也找得到
-pub(super) const ADOPTED_FILE: &str = "anima_model_versions.json";
-
-/// 模型相對路徑 → 照來源新版下載的大小
-pub(super) fn adopted_sizes(models: &Path) -> std::collections::HashMap<String, u64> {
-    let v: Value = std::fs::read(models.join(ADOPTED_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(json!({}));
-    v.as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, e)| Some((k.clone(), e["size"].as_u64()?)))
-        .collect()
-}
-
-pub(super) fn remember_adopted(models: &Path, rel: &str, size: u64, url: &str) -> std::io::Result<()> {
-    let p = models.join(ADOPTED_FILE);
-    let mut v: Value = std::fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(Value::is_object)
-        .unwrap_or(json!({}));
-    v[rel] = json!({"size": size, "url": url, "at": chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()});
-    std::fs::write(&p, serde_json::to_vec_pretty(&v).unwrap_or_default())
+    files.into_iter().map(|m| {
+        let local = rel_path(models, &m.rel);
+        let (kind, sub) = m.rel.split_once('/').unwrap_or((&m.rel, ""));
+        // 有同名檔時先檢查它，不用其他位置的好檔掩蓋損壞。
+        let path = local.is_file().then_some(local)
+            .or_else(|| known.iter().find(|(rel,_)| rel == &m.rel).map(|(_,p)|p.clone()))
+            .or_else(|| alias.get(&m.rel).filter(|p|p.is_file()).cloned())
+            .or_else(|| crate::model_dirs::find(&all, kind, sub, Some(m.size)));
+        (m,path)
+    }).collect()
 }
 
 /// 清單裡的 LoRA 在別的地方已經有一模一樣的檔（same_lora_elsewhere 找到的）：{"loras/x.safetensors": "D:\…\實際的檔"}，記在模型資料夾。
@@ -690,17 +679,14 @@ pub(crate) fn listed_file(res: &Path, rel: &str) -> Option<(u64, String, Option<
     manifest(res, "full").into_iter().find(|m| m.rel == rel).and_then(|m| Some((m.size, m.url?, m.sha256)))
 }
 
-/// 開站時把程式附帶、已經裝進這份 ComfyUI 的東西換成這一版的（2026-10-31 使用者：「不管更新了什麼，能上的就直接上。
-/// 儘量讓別人用到的跟我是一樣的」）：AI 改寫節點（有裝才換）、工作流程、附帶 LoRA、MOSS 補丁（moss_support＝Patchable 才蓋）。
-/// 內容不一樣的舊檔（舊版，或使用者自己改過的）先搬到 ComfyUI 旁邊的 待刪除\繪匣更新備份_<時間>\。
-/// 回傳換了哪幾樣（給畫面提醒重開 ComfyUI）；都一樣＝空的。在 ComfyUI 開起來之前呼叫（main.rs start_main）
+/// 只更新原本已裝、指紋仍是繪匣原檔的元件。新增、搬移節點及核心修補交給精靈明選。
 pub fn sync_bundled(comfy_dir: &Path, res: &Path) -> Vec<String> {
     let Some(layout) = comfy_layout(comfy_dir) else { return vec![] };
+    if layout.desktop || !layout.portable { return vec![]; }
     let code = comfy_code(comfy_dir);
     let comfyui = layout.root.clone();
     let extras = res.join("extras");
     let backup = code.parent().unwrap_or(&code).join("待刪除").join(format!("繪匣更新備份_{}", chrono::Local::now().format("%Y%m%d_%H%M%S")));
-    let not_cache = |f: &Path| !f.components().any(|c| c.as_os_str() == "__pycache__") && f.extension().is_none_or(|x| x != "pyc");
     let node = comfyui.join("custom_nodes").join(NODE);
     let mut jobs: Vec<(&str, PathBuf, PathBuf, PathBuf)> = vec![];
     for &(_,label,folder) in BUNDLED_NODES {
@@ -713,28 +699,13 @@ pub fn sync_bundled(comfy_dir: &Path, res: &Path) -> Vec<String> {
     jobs.push(("附帶 LoRA", extras.join("loras"), comfyui.join("models").join("loras"), backup.join("models").join("loras")));
     let mut done = vec![];
     for (label, src, dst, bak) in jobs {
-        match overlay(&src, &dst, &bak, true, not_cache) {
-            Ok((0, _)) => {}
-            Ok((n, _)) => {
+        match managed::sync(&comfyui, &src, &dst, &bak, false,&Default::default()) {
+            Ok((0, _, _)) => {}
+            Ok((n, _, _)) => {
                 eprintln!("[更新元件] {label}：換了 {n} 個檔");
                 done.push(label.to_string());
             }
             Err(e) => eprintln!("[更新元件] {label} 失敗：{e}"),
-        }
-    }
-    let retired = retire_nodes(&comfyui.join("custom_nodes"), &backup);
-    if !retired.is_empty() {
-        eprintln!("[更新元件] 舊的 Tela 節點搬到 {}：{}", backup.display(), retired.join("、"));
-        done.push("舊 Tela 節點".to_string());
-    }
-    if !layout.desktop && moss_support(comfy_dir) == MossSupport::Patchable {
-        match moss_apply(&extras.join("comfy_moss"), &code, &backup, true) {
-            Ok((0, _)) => {}
-            Ok((n, _)) => {
-                eprintln!("[更新元件] MOSS-Image 支援：換了 {n} 個檔");
-                done.push("MOSS-Image 支援".to_string());
-            }
-            Err(e) => eprintln!("[更新元件] MOSS-Image 支援失敗：{e}"),
         }
     }
     done

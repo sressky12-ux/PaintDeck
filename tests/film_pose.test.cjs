@@ -116,12 +116,18 @@ test("有釘格的圖就不送 Spectral，勾了仍要開才送", async () => {
 });
 
 test("缺件清單只算這一鏡真的會用到的", async () => {
-  global.document = { getElementById: () => ({}) };
-  const { lacking } = await import("../ui/js/film/board.js");
-  const cap = { ffmpeg: true, engine_size: 0, default: "a.safetensors", fast: [{ name: "a.safetensors", size: 10 }, { name: "vae", size: 5 }] };
-  assert.deepEqual(lacking(cap, ""), { names: ["a.safetensors", "vae"], bytes: 15 });
-  assert.deepEqual(lacking(cap, "b.safetensors"), { names: ["vae"], bytes: 5 });
-  assert.throws(() => lacking({ ...cap, fast: { error: "找不到模型" } }, ""), /找不到模型/);
+  const { requirements }=await import("../ui/js/tela-catalog.js");
+  const api=async(path,{json:q})=>{
+    assert.equal(path,"/api/film/tela/requirements");
+    if(q.checkpoint==="gone.safetensors")throw Error("找不到模型");
+    const checkpoint=q.checkpoint||"a.safetensors";
+    return {checkpoint,ffmpeg:false,engine:0,missing:[...(checkpoint==="a.safetensors"?[{name:checkpoint,size:10}]:[]),{name:"vae",size:5}]};
+  };
+  const plan=async selected=>{const {names,bytes}=await requirements(api,selected);return {names,bytes};};
+  assert.deepEqual(await plan(""), { names: ["a.safetensors", "vae"], bytes: 15 });
+  assert.deepEqual(await plan("b.safetensors"), { names: ["vae"], bytes: 5 });
+  assert.deepEqual(await plan("a.safetensors"), { names: ["a.safetensors", "vae"], bytes: 15 });
+  await assert.rejects(plan("gone.safetensors"),/找不到模型/);
 });
 
 test("舊作品：塞進每鏡的 5500 改為自動，手動預算和舊底模選擇保留", async () => {

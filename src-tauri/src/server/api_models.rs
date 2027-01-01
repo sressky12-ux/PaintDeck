@@ -654,7 +654,7 @@ fn header_triggers(meta: &Map<String, Value>) -> Vec<String> {
         if !n.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        // 「10_xiaokechr 1girl」這種「觸發詞 類別」的寫法：整串找不到就試第一個詞
+        // 「10_examplechr 1girl」這種「觸發詞 類別」的寫法：整串找不到就試第一個詞
         let word = word.trim();
         let first = word.split_whitespace().next().unwrap_or("");
         let hit = [word, first].into_iter().find(|w| !w.is_empty() && tags.get(*w).is_some());
@@ -938,6 +938,9 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
     }
     let reporter=Listed(id,&client);
     let listed=sha256.filter(|h|h.len()==64 && h.bytes().all(|b|b.is_ascii_hexdigit())).map(|h|(&reporter as &dyn crate::setup::setup_sources::Reporter,h));
+    // 分段修復失敗保留的完整 .verify，重試時直接驗證，不重新下載整片。
+    if !sha256.is_some_and(crate::setup::repair::indexed)
+        || !tokio::fs::symlink_metadata(&tmp).await.is_ok_and(|m| m.is_file() && m.len() == size) {
     dl::fetch_inner(&job, dl::Dest::Path(tmp.clone()), &mut |done, total| {
         dl_set(id, |d| {
             d.insert("done".into(), json!(done));
@@ -947,6 +950,7 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
         });
     },listed)
     .await?;
+    }
     dl_set(id,|d|{
         for key in ["sources","source_note","switch_to","rate"]{d.remove(key);}
     });
@@ -954,12 +958,16 @@ async fn fetch_to(id: u64, url: &str, dest: &Path, size: u64, sha256: Option<&st
         dl_set(id, |d| {
             d.insert("note".into(), json!("核對檔案內容中…"));
         });
-        let t = tmp.clone();
-        let got = blocking(move || crate::setup::sha256_file(&t).map_err(|e| e.to_string())).await?;
+        let got = crate::setup::repair::verify(&tmp, want, &client, &crate::net::candidates(url), &stop, |msg| {
+            dl_set(id, |d| { d.insert("note".into(), json!(msg)); });
+        }).await?;
         if !got.eq_ignore_ascii_case(want) {
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err("下載完了，但內容跟來源公布的檔案核對不上（SHA256 不同），可能是下載途中壞掉：已經丟掉，再按一次會重新下載".into());
         }
+    }
+    if dest.try_exists().map_err(|e|e.to_string())? {
+        return Err("已出現同名檔案，請重新檢查，原檔未變更".into());
     }
     crate::install_fs::publish(&tmp, dest).await.map_err(|e| format!("改名成 {} 失敗：{e}", dest.display()))
 }
@@ -1268,10 +1276,18 @@ pub async fn fetch_listed(State(app): State<Shared>, Body(body): Body) -> ApiRes
     }
     let rel = body["rel"].as_str().unwrap_or_default();
     let (size, url, sha) = crate::setup::listed_file(&app.paths.res, rel).ok_or_else(|| bad(format!("安裝清單裡沒有 {rel}")))?;
+    let expected=sha.as_deref().ok_or_else(||bad("清單缺少 SHA-256，請更新後重試"))?;
     let dest = models_root(&app).join(rel);
     if dest.is_file() {
         if std::fs::metadata(&dest).map_or(true, |m| m.len() != size) {
             return Err(bad(format!("{rel} 已存在但大小不同，請到安裝與修復檢查，原檔未變更")));
+        }
+        if body["check"]==true {
+            if !crate::setup::integrity::candidate(&dest,size,Some(expected)) {
+                return Err(bad("檔案內容不同，請到安裝與修復檢查，原檔未變更"));
+            }
+        } else {
+            crate::setup::integrity::check(&dest,expected,&Default::default(),false).await.map_err(bad)?;
         }
         return ok(json!({"ok": true, "have": true}));
     }
@@ -1372,8 +1388,8 @@ mod tests {
     fn header_trigger_guess() {
         let m = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>();
         assert_eq!(header_triggers(&m(&[("modelspec.trigger_phrase", "abc style, xyz")])), vec!["abc style", "xyz"]);
-        let freq = r#"{"10_xiaokechr 1girl": {"xiaokechr": 30, "1girl": 30}, "5_misc": {"1girl": 3}}"#;
-        assert_eq!(header_triggers(&m(&[("ss_tag_frequency", freq)])), vec!["xiaokechr"]);
+        let freq = r#"{"10_examplechr 1girl": {"examplechr": 30, "1girl": 30}, "5_misc": {"1girl": 3}}"#;
+        assert_eq!(header_triggers(&m(&[("ss_tag_frequency", freq)])), vec!["examplechr"]);
         assert!(header_triggers(&m(&[("ss_tag_frequency", r#"{"img": {"1girl": 9}}"#)])).is_empty());
         assert!(header_triggers(&m(&[("modelspec.trigger_phrase", "None")])).is_empty());
     }

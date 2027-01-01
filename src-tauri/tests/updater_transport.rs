@@ -1,4 +1,5 @@
 //! 真正使用官方 updater，連本機假 Release；只驗下載和簽章，不執行安裝檔。
+#![cfg(feature = "desktop")]
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

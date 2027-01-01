@@ -67,12 +67,22 @@ function collect() {
   const aliases = {
     gen: "生圖 畫圖 文生圖", taglib: "詞庫 抽詞", director: "影片 分鏡 長片",
     comic: "漫畫台 拆格 氣泡 上色", agent: "生圖助手 對話", gallery: "相簿 收藏 回收區",
-    assets: "配方 整套設定 角色 素材", posewear: "姿勢 穿搭", booru: "找圖",
+    assets: "配方 整套設定 角色 素材 資產庫 男角 女角 角色卡工坊 角色性別 參考圖", posewear: "姿勢 穿搭", booru: "找圖",
     loras: "卡匣", civitai: "Civitai 模型下載", train: "煉 LoRA 訓練台",
     api: "外接 串接", settings: "偏好 設置",
   };
   // 放最前面：設定頁也有同名的一段，同分時要直接打開，不是跳去設定
   add({ label: "維修空間", where: "掃描畫面", kind: "run", run: () => $("[data-repair-open]").click(), keywords: "看不清 字色 對比 太小 切掉 重疊 主題 修畫面 檢查" });
+  // 不把私人資產名稱放進全域索引，只在選定後開啟相應篩選。
+  for(const [label,feature,keywords] of [
+    ["搜尋資產庫","","角色 場景 圖片 標籤 資料夾 角色卡"],
+    ["找性別未指定的角色","unassigned","男角 女角 性別 選角 角色卡工坊"],
+    ["找缺少圖片的資產","missing","無圖 補圖 圖片"],
+  ]) add({label,where:"資產庫",keywords,kind:"run",run:async()=>{
+    const {focusAssets}=await import("./assets.js");
+    app.showPage("assets");
+    focusAssets(feature);
+  }});
   for (const b of $$("#tabs button[data-page]:not(:disabled):not([hidden])")) {
     const page = b.dataset.page;
     const label = clean(b.getAttribute("aria-label") || b.querySelector(".sn-name")?.textContent);
@@ -213,7 +223,7 @@ export function init(api) {
   // 頂列找功能的快捷鍵，獨立助手和已開啟的對話框保留自己的鍵盤操作。
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "k") return;
-    if (document.documentElement.classList.contains("solo") || document.querySelector(".modal:not([hidden]):not(#finder)")) return;
+    if (document.documentElement.classList.contains("solo") || document.querySelector("dialog[open],.modal:not([hidden]):not(#finder)")) return;
     e.preventDefault();
     if ($("#finder").hidden) open(); else close();
   });

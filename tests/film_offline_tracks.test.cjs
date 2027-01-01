@@ -91,6 +91,27 @@ test("多軌清單：素材去重、隱藏靜音不上傳、軌道順序與關�
   assert.deepEqual(band.lines, [["第一行", 606], ["第二行", 660]]);
 });
 
+test("主片聲音剪點：單鏡和停用不寫入；多鏡傳入毫秒值", async () => {
+  const { manifest } = await import("../ui/js/film/offline.js");
+  const p=project(), render=()=>manifest(p,720,k=>new Blob([k]));
+  p.seamMs=5;
+  assert.equal((await render()).plan.seam_ms,undefined);
+  p.clips.push({...p.clips[0],clipId:"c2",in:60,out:92});
+  assert.equal((await render()).plan.seam_ms,5);
+  p.seamMs=0;
+  assert.equal((await render()).plan.seam_ms,undefined);
+  p.seamMs=50;
+  await assert.rejects(render(),/剪點淡化/);
+});
+test("剪點淡化遇到舊後端，不能拿沒有淡化的成片冒充",async()=>{
+  const {renderMP4}=await import("../ui/js/film/offline.js");
+  const p=project(),orig=globalThis.fetch;
+  p.seamMs=3;p.clips.push({...p.clips[0],clipId:"c2",in:64,out:92});
+  try {
+    globalThis.fetch=async()=>new Response(new Blob(["test"]),{headers:{"x-paintdeck-film":"tracks,subtitles,grade"}});
+    await assert.rejects(renderMP4(p,720,k=>new Blob([k])),/剪點淡化/);
+  } finally {globalThis.fetch=orig}
+});
 test("舊專案沒有 tracks／subtitles／grade 時清單不變", async () => {
   const { manifest } = await import("../ui/js/film/offline.js");
   const p = project();
